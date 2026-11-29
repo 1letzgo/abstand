@@ -31,6 +31,8 @@ enum MiniPlayerMetrics {
   static let coverSide: CGFloat = AppTheme.Layout.libraryRowCoverSide * 1.5
   static let controlMinHeight: CGFloat = 30
   static let controlCorner: CGFloat = 7
+  /// Erst nach dieser Zeit zeigt der Vollbild-Player den Lade-Spinner im Play-Knopf (s).
+  static let bufferingIndicatorDelaySeconds: Double = 0.2
 
   /// Mini-Player: ±Seek, Kapitel (ohne Play-Orb).
   static let miniPlayerTransportHeight: CGFloat = 44
@@ -1224,22 +1226,30 @@ struct NowPlayingDetailView: View {
         }
         refreshChromeSnapshot()
       }
-      .onReceive(player.$activeBook) { book in
+      .onReceive(player.$activeBook.receive(on: DispatchQueue.main)) { book in
         activeBook = book
         refreshChromeSnapshot()
       }
-      .onReceive(player.$isPlaying) { _ in refreshChromeSnapshot() }
-      .onReceive(player.$isBuffering) { _ in refreshChromeSnapshot() }
-      .onReceive(player.$chapterCount) { _ in refreshChromeSnapshot() }
-      .onReceive(player.$playbackRate) { _ in refreshChromeSnapshot() }
-      .onReceive(player.$eqPreset.receive(on: RunLoop.main)) { _ in refreshChromeSnapshot() }
-      .onReceive(player.$skipBackwardSeconds) { _ in refreshChromeSnapshot() }
-      .onReceive(player.$skipForwardSeconds) { _ in refreshChromeSnapshot() }
-      .onReceive(player.$sleepTimerMode) { _ in refreshChromeSnapshot() }
+      // `@Published` meldet im `willSet`: ohne `receive(on:)` liest `refreshChromeSnapshot()` noch den
+      // alten Wert — der Snapshot hing dann einen Wechsel hinterher (Spinner blieb nach dem
+      // Nachpuffern eines Sprungs stehen, obwohl der Ton lief).
+      .onReceive(player.$isPlaying.receive(on: DispatchQueue.main)) { _ in refreshChromeSnapshot() }
+      // Entprellt: das kurze Nachpuffern nach Sprung/Kapitelwechsel lässt den Play-Knopf nicht aufblitzen.
+      .onReceive(
+        player.$isBuffering
+          .removeDuplicates()
+          .debounce(for: .seconds(MiniPlayerMetrics.bufferingIndicatorDelaySeconds), scheduler: DispatchQueue.main)
+      ) { _ in refreshChromeSnapshot() }
+      .onReceive(player.$chapterCount.receive(on: DispatchQueue.main)) { _ in refreshChromeSnapshot() }
+      .onReceive(player.$playbackRate.receive(on: DispatchQueue.main)) { _ in refreshChromeSnapshot() }
+      .onReceive(player.$eqPreset.receive(on: DispatchQueue.main)) { _ in refreshChromeSnapshot() }
+      .onReceive(player.$skipBackwardSeconds.receive(on: DispatchQueue.main)) { _ in refreshChromeSnapshot() }
+      .onReceive(player.$skipForwardSeconds.receive(on: DispatchQueue.main)) { _ in refreshChromeSnapshot() }
+      .onReceive(player.$sleepTimerMode.receive(on: DispatchQueue.main)) { _ in refreshChromeSnapshot() }
       .onReceive(model.downloads.objectWillChange.receive(on: DispatchQueue.main)) { _ in
         refreshChromeSnapshot()
       }
-      .onReceive(model.$downloadedItemIds) { _ in refreshChromeSnapshot() }
+      .onReceive(model.$downloadedItemIds.receive(on: DispatchQueue.main)) { _ in refreshChromeSnapshot() }
       .onReceive(player.liveTranscription.objectWillChange.receive(on: DispatchQueue.main)) { _ in
         isTeleprompterActive = player.liveTranscription.isTeleprompterModeActive
       }
