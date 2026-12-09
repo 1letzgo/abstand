@@ -1,5 +1,6 @@
 package de.letzgo.abstand.player
 
+import de.letzgo.abstand.data.AbsAudioBookmark
 import de.letzgo.abstand.data.AbsApiClient
 import de.letzgo.abstand.data.AbsPodcastEpisodeListItem
 import de.letzgo.abstand.data.AbsStartShelfMergedRow
@@ -106,4 +107,19 @@ interface BrowseSource {
      * (iOS: Launch-Restore `play(book:autoPlay: false)`). `false`, wenn nichts wiederherstellbar ist.
      */
     suspend fun restoreLastPlayback(): Boolean = false
+
+    /** iOS: `model.bookmarks` (alle Bücher; gefiltert wird in [AutoBrowseTree.bookmarks]). */
+    fun allBookmarks(): List<AbsAudioBookmark> = emptyList()
+
+    /** iOS: `defaultBookmarkTitle(atSeconds:)` — Zeitangabe einer Lesezeichen-Zeile. */
+    fun bookmarkTimeLabel(time: Int): String = time.toString()
+
+    /**
+     * iOS: `addBookmarkFromCarPlay` — Lesezeichen an der aktuellen Position des laufenden Hörbuchs,
+     * ohne Namen (Titel = Zeit, keine Tastatur im Auto). `false` = nicht gespeichert.
+     */
+    suspend fun addBookmarkFromCar(): Boolean = false
+
+    /** iOS: `jumpToBookmark(_:autoPlay: true)` — kehrt zurück, wenn gesprungen (bzw. das Buch geladen) ist. */
+    suspend fun jumpToBookmark(bookmark: AbsAudioBookmark) {}
 }
