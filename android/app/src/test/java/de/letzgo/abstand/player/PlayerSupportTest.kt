@@ -1,5 +1,6 @@
 package de.letzgo.abstand.player
 
+import de.letzgo.abstand.data.AbsAudioBookmark
 import de.letzgo.abstand.data.AbsBook
 import de.letzgo.abstand.data.AbsBookMedia
 import de.letzgo.abstand.data.AbsBookMediaMetadata
@@ -162,4 +163,33 @@ class PlayerSupportTest {
         assertTrue(gate.shouldRecord(80_000, isPlaying = false, key = "b", position = 120.0))
     }
 
+    @Test
+    fun autoBrowseTreeBookmarks() {
+        val a = AbsAudioBookmark(libraryItemId = "li-1", title = "", time = 90)
+        val b = AbsAudioBookmark(libraryItemId = "li-1", title = "Kapitelanfang", time = 30)
+        val other = AbsAudioBookmark(libraryItemId = "li-2", title = "x", time = 10)
+        // iOS `bookmarks(for:)`: nur dieses Buch, nach Zeit sortiert.
+        assertEquals(listOf(b, a), AutoBrowseTree.bookmarks(listOf(a, other, b), "li-1"))
+        // Media-ID hin und zurück; kaputte Zeiten werden verworfen.
+        assertEquals("bookmark|li-1|90", AutoBrowseTree.bookmarkMediaId(a))
+        assertEquals(AutoBrowseTree.MediaRef.Bookmark("li-1", 90), AutoBrowseTree.parse("bookmark|li-1|90"))
+        assertNull(AutoBrowseTree.parse("bookmark|li-1|x"))
+        assertNull(AutoBrowseTree.parse("bookmark|li-1|-5"))
+        assertNull(AutoBrowseTree.parse("bookmark||5"))
+        // Zeile: ohne Titel die Zeit, mit Titel die Zeit als Detail.
+        assertEquals("1:30", AutoBrowseTree.bookmarkTitle(a, "1:30"))
+        assertNull(AutoBrowseTree.bookmarkSubtitle(a, "1:30"))
+        assertEquals("Kapitelanfang", AutoBrowseTree.bookmarkTitle(b, "0:30"))
+        assertEquals("0:30", AutoBrowseTree.bookmarkSubtitle(b, "0:30"))
+        // Ordner nur bei laufendem Hörbuch, direkt nach „Continue“.
+        assertEquals(
+            listOf(AutoBrowseTree.CONTINUE_ID, AutoBrowseTree.DOWNLOADS_ID),
+            AutoBrowseTree.rootChildIds(hasBooks = false, hasPodcasts = false),
+        )
+        assertEquals(
+            listOf(AutoBrowseTree.CONTINUE_ID, AutoBrowseTree.BOOKMARKS_ID, AutoBrowseTree.BOOKS_ID, AutoBrowseTree.DOWNLOADS_ID),
+            AutoBrowseTree.rootChildIds(hasBooks = true, hasPodcasts = false, hasActiveAudiobook = true),
+        )
+        assertEquals("Bookmarks", AutoBrowseTree.tabTitle(AutoBrowseTree.BOOKMARKS_ID))
+    }
 }

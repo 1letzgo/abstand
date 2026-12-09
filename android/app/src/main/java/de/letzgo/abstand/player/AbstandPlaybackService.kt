@@ -24,11 +24,15 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
+import de.letzgo.abstand.data.AbsAudioBookmark
 import de.letzgo.abstand.data.AbsStartShelfMergedRow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -48,6 +52,11 @@ class AbstandPlaybackService : MediaLibraryService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     /** Zuletzt gelieferte Zeilen je Media-ID — Abspielwünsche aus dem Auto ohne zweiten Netz-Roundtrip. */
     private val rowsByMediaId = ConcurrentHashMap<String, AbsStartShelfMergedRow>()
+    /** Zuletzt gelieferte Lesezeichen je Media-ID (Ordner „Bookmarks“). */
+    private val bookmarksByMediaId = ConcurrentHashMap<String, AbsAudioBookmark>()
+    /** iOS: `updateNowPlayingBookmarkControls(confirmed: true)` — gefülltes Lesezeichen für [BOOKMARK_CONFIRM_MS]. */
+    private val bookmarkConfirmed = MutableStateFlow(false)
+    private var bookmarkConfirmJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -60,11 +69,24 @@ class AbstandPlaybackService : MediaLibraryService() {
             .setMediaButtonPreferences(mediaButtons(controller))
         launch?.let { builder.setSessionActivity(it) }
         session = builder.build()
-        // Skip-Intervalle / Tempo im Knopf-Layout aktuell halten.
+        // Skip-Intervalle / Tempo / Lesezeichen-Knopf im Knopf-Layout aktuell halten.
         scope.launch {
-            combine(controller.skipBackwardSeconds, controller.skipForwardSeconds, controller.playbackRate) { _, _, _ -> }
+            combine(
+                combine(controller.skipBackwardSeconds, controller.skipForwardSeconds, controller.playbackRate) { _, _, _ -> },
+                combine(controller.activeBook, controller.activePlaybackEpisodeId) { _, _ -> activeAudiobookId(controller) },
+                bookmarkConfirmed,
+            ) { _, audiobook, confirmed -> audiobook to confirmed }
                 .distinctUntilChanged()
                 .collect { session?.setMediaButtonPreferences(mediaButtons(controller)) }
+        }
+        // Ordner „Bookmarks“ erscheint/verschwindet mit dem laufenden Hörbuch (iOS: `isUpNextButtonEnabled`).
+        scope.launch {
+            combine(controller.activeBook, controller.activePlaybackEpisodeId) { _, _ -> activeAudiobookId(controller) }
+                .distinctUntilChanged()
+                .collect {
+                    session?.notifyChildrenChanged(AutoBrowseTree.ROOT_ID, Int.MAX_VALUE, null)
+                    session?.notifyChildrenChanged(AutoBrowseTree.BOOKMARKS_ID, Int.MAX_VALUE, null)
+                }
         }
     }
 
@@ -88,6 +110,7 @@ class AbstandPlaybackService : MediaLibraryService() {
         override fun onConnect(session: MediaSession, controllerInfo: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(SessionCommand(COMMAND_PLAYBACK_RATE, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_ADD_BOOKMARK, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -105,6 +128,7 @@ class AbstandPlaybackService : MediaLibraryService() {
                 controller.advancePlaybackRate()
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
+            if (customCommand.customAction == COMMAND_ADD_BOOKMARK) return future { addBookmark() }
             return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
         }
 
@@ -126,6 +150,9 @@ class AbstandPlaybackService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             mediaId: String,
         ): ListenableFuture<LibraryResult<MediaItem>> {
+            bookmarksByMediaId[mediaId]?.let { mark ->
+                return Futures.immediateFuture(LibraryResult.ofItem(bookmarkItem(mark), null))
+            }
             val row = rowsByMediaId[mediaId]
                 ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
             return Futures.immediateFuture(LibraryResult.ofItem(playableItem(row), null))
@@ -145,7 +172,8 @@ class AbstandPlaybackService : MediaLibraryService() {
                 parentId == AutoBrowseTree.ROOT_ID -> {
                     val hasBooks = !source.libraryBookRows().isNullOrEmpty()
                     val hasPodcasts = !source.podcastEpisodeRows().isNullOrEmpty()
-                    AutoBrowseTree.rootChildIds(hasBooks, hasPodcasts).map { folderItem(it, AutoBrowseTree.tabTitle(it), null) }
+                    val hasAudiobook = activeAudiobookId(controller) != null
+                    AutoBrowseTree.rootChildIds(hasBooks, hasPodcasts, hasAudiobook).map { folderItem(it, AutoBrowseTree.tabTitle(it), null) }
                 }
                 parentId == AutoBrowseTree.CONTINUE_ID ->
                     rowItems(source.continueListeningRows(), AutoBrowseTree.CONTINUE_SECTION_TITLE, AutoBrowseTree.MESSAGE_NOTHING_IN_PROGRESS)
@@ -155,6 +183,7 @@ class AbstandPlaybackService : MediaLibraryService() {
                     rowItems(source.libraryBookRows().orEmpty(), null, AutoBrowseTree.MESSAGE_EMPTY)
                 parentId == AutoBrowseTree.PODCASTS_ID ->
                     rowItems(source.podcastEpisodeRows().orEmpty(), null, AutoBrowseTree.MESSAGE_EMPTY)
+                parentId == AutoBrowseTree.BOOKMARKS_ID -> bookmarkItems(source)
                 else -> emptyList()
             }
             LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
@@ -198,11 +227,64 @@ class AbstandPlaybackService : MediaLibraryService() {
         private suspend fun startRequested(item: MediaItem?) {
             val mediaId = item?.mediaId ?: return
             if (AutoBrowseTree.isMessageId(mediaId)) return
+            val bookmarkRef = AutoBrowseTree.parse(mediaId) as? AutoBrowseTree.MediaRef.Bookmark
+            if (bookmarkRef != null) {
+                val mark = bookmarksByMediaId[mediaId]
+                    ?: AbsAudioBookmark(libraryItemId = bookmarkRef.libraryItemId, title = "", time = bookmarkRef.time)
+                browseSource?.jumpToBookmark(mark)
+                return
+            }
             // Bereits laufender Titel: nur fortsetzen (Session ruft danach `play()`).
             if (mediaId == controller.sessionPlayer.currentMediaItem?.mediaId) return
             val row = rowsByMediaId[mediaId] ?: return
             browseSource?.play(row)
         }
+    }
+
+    // MARK: - Lesezeichen (iOS: `CarPlayCoordinator` Now Playing)
+
+    /** iOS: `activeAudiobookId` — laufendes Hörbuch (keine Podcast-Folge), sonst `null`. */
+    private fun activeAudiobookId(controller: PlaybackController): String? {
+        val id = controller.activeBook.value?.id ?: return null
+        return id.takeIf { controller.activePlaybackEpisodeId.value.isNullOrBlank() }
+    }
+
+    /** iOS: `addBookmarkFromCarPlay` + `flashBookmarkConfirmation`. */
+    private suspend fun addBookmark(): SessionResult {
+        val source = browseSource ?: return SessionResult(SessionError.ERROR_SESSION_DISCONNECTED)
+        if (!source.addBookmarkFromCar()) return SessionResult(SessionError.ERROR_UNKNOWN)
+        bookmarkConfirmJob?.cancel()
+        bookmarkConfirmed.value = true
+        bookmarkConfirmJob = scope.launch {
+            delay(BOOKMARK_CONFIRM_MS)
+            bookmarkConfirmed.value = false
+        }
+        session?.notifyChildrenChanged(AutoBrowseTree.BOOKMARKS_ID, Int.MAX_VALUE, null)
+        return SessionResult(SessionResult.RESULT_SUCCESS)
+    }
+
+    /** iOS: `showBookmarks` — Lesezeichen des laufenden Hörbuchs; Antippen springt hin und spielt. */
+    private fun bookmarkItems(source: BrowseSource): List<MediaItem> {
+        val itemId = activeAudiobookId(PlaybackController.shared(this)) ?: return listOf(messageItem(AutoBrowseTree.MESSAGE_NO_BOOKMARKS))
+        val marks = AutoBrowseTree.clamped(AutoBrowseTree.bookmarks(source.allBookmarks(), itemId))
+        if (marks.isEmpty()) return listOf(messageItem(AutoBrowseTree.MESSAGE_NO_BOOKMARKS))
+        return marks.map { mark ->
+            bookmarksByMediaId[AutoBrowseTree.bookmarkMediaId(mark)] = mark
+            bookmarkItem(mark)
+        }
+    }
+
+    private fun bookmarkItem(mark: AbsAudioBookmark): MediaItem {
+        val timeLabel = browseSource?.bookmarkTimeLabel(mark.time) ?: mark.time.toString()
+        val metadata = MediaMetadata.Builder()
+            .setTitle(AutoBrowseTree.bookmarkTitle(mark, timeLabel))
+            .setArtist(AutoBrowseTree.bookmarkSubtitle(mark, timeLabel))
+            .setArtworkUri(browseSource?.coverUrl(mark.libraryItemId)?.let(Uri::parse))
+            .setIsPlayable(true)
+            .setIsBrowsable(false)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER)
+            .build()
+        return MediaItem.Builder().setMediaId(AutoBrowseTree.bookmarkMediaId(mark)).setMediaMetadata(metadata).build()
     }
 
     // MARK: - Items
@@ -277,6 +359,16 @@ class AbstandPlaybackService : MediaLibraryService() {
                 .setDisplayName("Speed ${formatRate(controller.playbackRate.value)}×")
                 .setSlots(CommandButton.SLOT_OVERFLOW)
                 .build(),
+        ) + listOfNotNull(
+            // iOS: `CPNowPlayingImageButton(bookmark/bookmark.fill)` — nur bei laufendem Hörbuch.
+            activeAudiobookId(controller)?.let {
+                val confirmed = bookmarkConfirmed.value
+                CommandButton.Builder(if (confirmed) CommandButton.ICON_BOOKMARK_FILLED else CommandButton.ICON_BOOKMARK_UNFILLED)
+                    .setSessionCommand(SessionCommand(COMMAND_ADD_BOOKMARK, Bundle.EMPTY))
+                    .setDisplayName(if (confirmed) "Bookmark added" else "Add bookmark")
+                    .setSlots(CommandButton.SLOT_OVERFLOW)
+                    .build()
+            },
         )
     }
 
@@ -297,6 +389,10 @@ class AbstandPlaybackService : MediaLibraryService() {
         @Volatile var browseSource: BrowseSource? = null
 
         const val COMMAND_PLAYBACK_RATE = "de.letzgo.abstand.PLAYBACK_RATE"
+        const val COMMAND_ADD_BOOKMARK = "de.letzgo.abstand.ADD_BOOKMARK"
+
+        /** iOS: `bookmarkConfirmSeconds` (2 s). */
+        private const val BOOKMARK_CONFIRM_MS = 2_000L
 
         private fun skipBackIcon(seconds: Int): Int = when (seconds) {
             5 -> CommandButton.ICON_SKIP_BACK_5

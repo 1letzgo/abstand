@@ -17,6 +17,7 @@ import de.letzgo.abstand.data.Prefs
 import de.letzgo.abstand.data.swiftTrim
 import de.letzgo.abstand.downloads.DownloadMaintenance
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.logic.BookDetailLogic
 import de.letzgo.abstand.player.AbstandPlaybackService
 import de.letzgo.abstand.player.BrowseSource
 import de.letzgo.abstand.player.LocalDownloadSwitch
@@ -674,6 +675,23 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
     override suspend fun restoreLastPlayback(): Boolean {
         restoreLastPlayedOnLaunch()
         return player.activeBook.value != null
+    }
+
+    override fun allBookmarks(): List<AbsAudioBookmark> = bookmarks.value
+
+    override fun bookmarkTimeLabel(time: Int): String = BookDetailLogic.defaultBookmarkTitle(time)
+
+    /** iOS: `addBookmarkFromCarPlay` → `createBookmark(…, title: "")` → Titel = `defaultBookmarkTitle`. */
+    override suspend fun addBookmarkFromCar(): Boolean {
+        val itemId = activeAudiobookBookmarkId ?: return false
+        val time = player.snapshotPlaybackTimeSeconds()
+        val rejected = progressStore.createBookmark(itemId, time, BookDetailLogic.defaultBookmarkTitle(time)) ?: return true
+        session.publishErrorUnlessBenignCancellation(rejected, forceDisplay = true)
+        return false
+    }
+
+    override suspend fun jumpToBookmark(bookmark: AbsAudioBookmark) {
+        LibraryPlayback.jumpToBookmark(model.appContext, bookmark, autoPlay = true, model = model)
     }
 
     // MARK: - SessionParticipant
