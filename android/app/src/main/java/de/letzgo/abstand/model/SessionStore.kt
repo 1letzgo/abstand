@@ -842,6 +842,74 @@ class SessionStore internal constructor(
 
     // MARK: - Login / Logout / Accounts
 
+    /** Nach Login/SSO-Callback: Credentials, Server-URL und Session-Client setzen (Token-Teil). */
+    private suspend fun adoptLoginResponse(res: AbsLoginResponse, serverInput: String, url: String): AbsApiClient {
+        // Ohne Token keine Session — lieber sauberer Login-Fehler als leerer Bearer.
+        if (res.user.effectiveBearerToken.isEmpty()) throw AbsApiError.Unauthorized("Server returned no session token.")
+        val newRefresh = res.user.refreshToken?.swiftTrim().orEmpty()
+        setCredentials(serverInput.swiftTrim(), res.user.effectiveBearerToken, newRefresh)
+        val c = AbsApiClient(url, token, newRefresh.ifEmpty { null })
+        client = c
+        return c
+    }
+
+    /** Nach Login/SSO-Callback: Authorize-Session, Bibliotheken, Teilnehmer (iOS: `postLoginSetup`). */
+    private suspend fun postLoginSetup(res: AbsLoginResponse, c: AbsApiClient) {
+        _sessionRejected.value = false
+        applyAuthorizeSession(res)
+        syncStoredAccountFromSession()
+        participants.forEach { it.onSessionActivated() }
+        _isServerReachable.value = true
+        applyLibrariesFromServer(c.libraries())
+        if (bootstrapSupersededByOffline || offlineHomeUIActive) return
+        resolveLibrariesAfterServerFetch(res.userDefaultLibraryId)
+    }
+
+    /**
+     * SSO-Login (OpenID Connect): Code/State/Verifier/Cookies aus der Browser-Runde
+     * (`OidcAuth`), der Token-Callback und die Session-Etablierung laufen wie bei [login].
+     */
+    suspend fun loginWithOIDC(server: String, code: String, state: String?, verifier: String, cookies: List<String>) {
+        setErrorMessage(null)
+        val url = AbsApiClient.normalizeServerURL(server) ?: run {
+            setErrorMessage("Please enter a valid server URL.")
+            return
+        }
+        if (_isLoggedIn.value) syncStoredAccountFromSession()
+        bootstrapSupersededByOffline = false
+        _isAppBootstrapInProgress.value = true
+        _offlineHomeModeAuto.value = false
+        var serverSessionEstablished = false
+        try {
+            val res = AbsApiClient.loginWithOIDC(url, code, verifier, state, cookies)
+            if (bootstrapSupersededByOffline || offlineHomeUIActive) return
+            val c = adoptLoginResponse(res, server, url)
+            serverSessionEstablished = true
+            postLoginSetup(res, c)
+            if (bootstrapSupersededByOffline || offlineHomeUIActive) return
+            _mainTab.value = MainTab.start
+            finishLaunchPresentationAfterBootstrap()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (bootstrapSupersededByOffline || offlineHomeUIActive) return
+            publishErrorUnlessBenignCancellation(e)
+            if (serverSessionEstablished) {
+                _isServerReachable.value = true
+                _mainTab.value = MainTab.start
+                finishLaunchPresentationAfterBootstrap()
+                return
+            }
+            _isServerReachable.value = false
+        } finally {
+            if (!bootstrapSupersededByOffline) {
+                _isAppBootstrapInProgress.value = false
+                flushTabVisibilityAfterBootstrap()
+            }
+            bootstrapSupersededByOffline = false
+        }
+    }
+
     suspend fun login(server: String, username: String, password: String) {
         setErrorMessage(null)
         val url = AbsApiClient.normalizeServerURL(server) ?: run {
@@ -856,21 +924,9 @@ class SessionStore internal constructor(
         try {
             val res = AbsApiClient.login(url, username, password)
             if (bootstrapSupersededByOffline || offlineHomeUIActive) return
-            // Ohne Token keine Session — lieber sauberer Login-Fehler als leerer Bearer.
-            if (res.user.effectiveBearerToken.isEmpty()) throw AbsApiError.Unauthorized("Server returned no session token.")
-            val newRefresh = res.user.refreshToken?.swiftTrim().orEmpty()
-            setCredentials(server.swiftTrim(), res.user.effectiveBearerToken, newRefresh)
-            val c = AbsApiClient(url, token, newRefresh.ifEmpty { null })
-            client = c
+            val c = adoptLoginResponse(res, server, url)
             serverSessionEstablished = true
-            _sessionRejected.value = false
-            applyAuthorizeSession(res)
-            syncStoredAccountFromSession()
-            participants.forEach { it.onSessionActivated() }
-            _isServerReachable.value = true
-            applyLibrariesFromServer(c.libraries())
-            if (bootstrapSupersededByOffline || offlineHomeUIActive) return
-            resolveLibrariesAfterServerFetch(res.userDefaultLibraryId)
+            postLoginSetup(res, c)
             if (bootstrapSupersededByOffline || offlineHomeUIActive) return
             _mainTab.value = MainTab.start
             finishLaunchPresentationAfterBootstrap()
@@ -1003,6 +1059,32 @@ class SessionStore internal constructor(
         val preserveActiveKey = _activeAccountKey.value
         return try {
             val res = AbsApiClient.login(url, username, password)
+            SessionLogic.upsertStoredAccountFromUser(_storedAccounts.value, res.user, server.swiftTrim(), System.currentTimeMillis())
+                ?.let { (list, _) -> _storedAccounts.value = list }
+            _activeAccountKey.value = preserveActiveKey
+            AbsStoredAccountsPersistence.saveActiveAccountKey(preserveActiveKey)
+            persistStoredAccounts()
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (AbstandErrorFilter.isBenignCancellation(e)) "" else (e.message ?: e.toString())
+        }
+    }
+
+    /** Neuen Account per SSO speichern — Ablauf wie [addStoredAccount], Token-Callback SSO. */
+    suspend fun addStoredAccountViaOIDC(
+        server: String,
+        code: String,
+        state: String?,
+        verifier: String,
+        cookies: List<String>,
+    ): String? {
+        val url = AbsApiClient.normalizeServerURL(server) ?: return "Please enter a valid server URL."
+        syncStoredAccountFromSession()
+        val preserveActiveKey = _activeAccountKey.value
+        return try {
+            val res = AbsApiClient.loginWithOIDC(url, code, verifier, state, cookies)
             SessionLogic.upsertStoredAccountFromUser(_storedAccounts.value, res.user, server.swiftTrim(), System.currentTimeMillis())
                 ?.let { (list, _) -> _storedAccounts.value = list }
             _activeAccountKey.value = preserveActiveKey
