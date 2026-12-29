@@ -1119,6 +1119,36 @@ class AbsApiClient(
             }
         }
 
+        /**
+         * SSO-Callback (iOS: `ABSAPIClient.loginWithOIDC`): `{server}/auth/openid/callback` mit Code +
+         * PKCE-Verifier + den Cookies aus Schritt 1 (`OidcAuth.fetchIDPRedirect`). Antwort ist dasselbe
+         * `AbsLoginResponse` wie bei `POST /login`.
+         */
+        suspend fun loginWithOIDC(
+            server: String,
+            code: String,
+            verifier: String,
+            state: String?,
+            cookies: List<String>,
+            http: OkHttpClient = Net.client,
+        ): AbsLoginResponse {
+            val url = OidcAuth.callbackURL(server, code, verifier, state)
+            val req = Request.Builder().url(url)
+                .get()
+                // ABS erwartet für den Flow-Abschluss die Cookies der ersten `/auth/openid`-Runde.
+                .header("Cookie", OidcAuth.joinCookies(cookies))
+                .header("x-return-tokens", "true")
+                .build()
+            val res = loginClient(http).awaitResult(req)
+            // Wie `login()`: kein `throwForStatus`, kein Session-Unauthorized-Event — Klartext für die Login-UI.
+            if (!res.isSuccess) throw AbsApiError.HttpStatus(res.code, res.text)
+            return try {
+                AbsJson.decoder.decodeFromString(AbsLoginResponseSerializer, res.text)
+            } catch (e: Exception) {
+                throw AbsApiError.Decoding(e)
+            }
+        }
+
         /** `POST /logout` mit `x-refresh-token` — Fehler werden ignoriert (offline abmelden muss funktionieren). */
         suspend fun logout(server: String, refreshToken: String, http: OkHttpClient = Net.client) {
             val url = joinPath(server, "logout") ?: return

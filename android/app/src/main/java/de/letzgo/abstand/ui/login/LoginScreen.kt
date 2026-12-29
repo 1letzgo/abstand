@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -27,10 +30,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import de.letzgo.abstand.BuildConfig
+import de.letzgo.abstand.data.AbsApiClient
+import de.letzgo.abstand.data.AbsApiError
 import de.letzgo.abstand.data.CustomHeadersStore
+import de.letzgo.abstand.data.OidcAuth
+import de.letzgo.abstand.data.OidcCallbackHub
+import de.letzgo.abstand.data.OidcError
 import de.letzgo.abstand.data.ServerHTTPHeader
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.SessionStore
@@ -104,6 +113,10 @@ private fun LoginForm(session: SessionStore, addAccountMode: Boolean, onFinished
     var username by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    // Anmeldeart wie iOS: Segment-Auswahl zu Beginn (Passwort oder SSO).
+    var ssoMode by rememberSaveable { mutableStateOf(false) }
+    // Für Custom Tabs (SSO): Activity-Kontext zum Zeitpunkt der Komposition.
+    val context = LocalContext.current
     // Custom-Header für diesen Server (verschlüsselt) — vor dem Login gespeichert, damit schon der Login-Request sie trägt.
     var customHeaders by remember { mutableStateOf<List<ServerHTTPHeader>>(emptyList()) }
 
@@ -144,6 +157,41 @@ private fun LoginForm(session: SessionStore, addAccountMode: Boolean, onFinished
         }
     }
 
+    /** SSO-Login (OpenID Connect): Browser-Runde (`OidcAuth`) + Token-Callback (iOS: `LoginView`). */
+    fun signInWithSSO() {
+        if (busy || server.isEmpty()) return
+        scope.launch {
+            busy = true
+            try {
+                // Header-Werte gehören in den verschlüsselten Speicher, nie in die normalen Prefs.
+                CustomHeadersStore.save(customHeaders, server)
+                val url = AbsApiClient.normalizeServerURL(server) ?: throw AbsApiError.InvalidUrl()
+                val pkce = OidcAuth.pkce()
+                val redirect = OidcAuth.fetchIDPRedirect(url, pkce.challenge)
+                OidcAuth.launchBrowser(context, redirect.idpURL)
+                val callback = OidcCallbackHub.await()
+                val (code, state) = OidcAuth.parseCallback(callback, pkce.verifier, redirect.cookies)
+                if (addAccountMode) {
+                    addAccountError = null
+                    val failure =
+                        session.addStoredAccountViaOIDC(url, code, state, pkce.verifier, redirect.cookies)
+                    if (failure.isNullOrEmpty()) onFinished() else addAccountError = failure
+                } else {
+                    session.loginWithOIDC(url, code, state, pkce.verifier, redirect.cookies)
+                }
+            } catch (_: OidcError.Canceled) {
+                // Benutzer hat Custom Tabs / die IdP-Anmeldung abgebrochen — still zurück zum Formular.
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = (e as? OidcError)?.errorDescription ?: e.message ?: e.toString()
+                if (addAccountMode) addAccountError = message else session.setErrorMessage(message)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.blockSpacing)) {
         Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.compactSpacing)) {
             if (!addAccountMode) {
@@ -157,30 +205,61 @@ private fun LoginForm(session: SessionStore, addAccountMode: Boolean, onFinished
             )
         }
 
+        // Anmeldeart wie iOS: Segment-Auswahl zu Beginn.
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            SegmentedButton(
+                selected = !ssoMode,
+                onClick = { ssoMode = false },
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+            ) { Text("Password") }
+            SegmentedButton(
+                selected = ssoMode,
+                onClick = { ssoMode = true },
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+            ) { Text("SSO") }
+        }
+
         Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.cardPadding)) {
             AbstandLabeledTextField(
                 title = "Server URL", value = server, onValueChange = { server = it },
                 keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next, enabled = !busy,
             )
-            AbstandLabeledTextField(
-                title = "Username", value = username, onValueChange = { username = it },
-                keyboardType = KeyboardType.Email, imeAction = ImeAction.Next, enabled = !busy,
-            )
-            AbstandLabeledTextField(
-                title = "Password", value = password, onValueChange = { password = it }, isSecure = true,
-                imeAction = ImeAction.Go, onSubmit = ::submit, enabled = !busy,
-            )
+            if (!ssoMode) {
+                AbstandLabeledTextField(
+                    title = "Username", value = username, onValueChange = { username = it },
+                    keyboardType = KeyboardType.Email, imeAction = ImeAction.Next, enabled = !busy,
+                )
+                AbstandLabeledTextField(
+                    title = "Password", value = password, onValueChange = { password = it }, isSecure = true,
+                    imeAction = ImeAction.Go, onSubmit = ::submit, enabled = !busy,
+                )
+            }
             ServerCustomHeadersDisclosure(customHeaders) { customHeaders = it }
         }
 
         val err = if (addAccountMode) addAccountError else globalError
         if (!err.isNullOrEmpty()) Text(err, style = AppType.bodySmall, color = AppTheme.danger)
 
-        AbstandPrimaryButton(
-            text = if (addAccountMode) "Add account" else "Sign in",
-            onClick = ::submit,
-            enabled = server.isNotEmpty() && username.isNotEmpty() && password.isNotEmpty(),
-            isBusy = busy,
-        )
+        if (ssoMode) {
+            // SSO (OpenID Connect) — IdP-Anmeldung in Custom Tabs, kein Passwort in der App.
+            AbstandPrimaryButton(
+                text = "Sign in with SSO",
+                onClick = ::signInWithSSO,
+                enabled = server.isNotEmpty(),
+                isBusy = busy,
+            )
+            Text(
+                "Add abstand://oauth to the Allowed Mobile Redirect URIs of your Audiobookshelf server.",
+                style = AppType.bodySmall,
+                color = palette.textSecondary,
+            )
+        } else {
+            AbstandPrimaryButton(
+                text = if (addAccountMode) "Add account" else "Sign in",
+                onClick = ::submit,
+                enabled = server.isNotEmpty() && username.isNotEmpty() && password.isNotEmpty(),
+                isBusy = busy,
+            )
+        }
     }
 }

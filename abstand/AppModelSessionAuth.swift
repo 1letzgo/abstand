@@ -622,6 +622,88 @@ extension AppModel {
     Self.cachedSessionClient = (key, c)
   }
 
+  /// SSO-Login (OpenID Connect): `result` kommt aus der Browser-Runde (`OIDCAuthentication.start()`),
+  /// der Token-Callback und die Session-Etablierung laufen wie bei `login(server:username:password:)`.
+  func loginWithOIDC(server: String, result: OIDCLoginResult) async {
+    errorMessage = nil
+    guard let url = ABSAPIClient.normalizeServerURL(server) else {
+      errorMessage = "Please enter a valid server URL."
+      return
+    }
+    if isLoggedIn {
+      syncStoredAccountFromSession()
+    }
+    defer { refreshDownloadedShelfFromManifests() }
+    bootstrapSupersededByOffline = false
+    isAppBootstrapInProgress = true
+    defer {
+      if !bootstrapSupersededByOffline {
+        isAppBootstrapInProgress = false
+        flushTabVisibilityAfterBootstrap()
+      }
+      bootstrapSupersededByOffline = false
+    }
+    offlineHomeModeAuto = false
+    var serverSessionEstablished = false
+    do {
+      let res = try await ABSAPIClient.loginWithOIDC(
+        server: url,
+        code: result.code,
+        verifier: result.verifier,
+        state: result.state,
+        cookies: result.cookies)
+      if bootstrapSupersededByOffline || offlineHomeUIActive { return }
+      let c = try await adoptLoginResponse(res, serverInput: server, normalizedURL: url)
+      serverSessionEstablished = true
+      try await postLoginSetup(res, client: c)
+      if bootstrapSupersededByOffline || offlineHomeUIActive { return }
+      mainTab = .start
+      await finishLaunchPresentationAfterBootstrap()
+    } catch {
+      if bootstrapSupersededByOffline || offlineHomeUIActive { return }
+      isRestoringLaunchPlayback = false
+      player.setMiniPlayerPlaceholder(false)
+      publishErrorUnlessBenignCancellation(error)
+      if serverSessionEstablished {
+        isServerReachable = true
+        mainTab = .start
+        await finishLaunchPresentationAfterBootstrap()
+        return
+      }
+      isServerReachable = false
+    }
+  }
+
+  /// Nach Login/SSO-Callback: Credentials, Server-URL und Session-Client setzen (Token-Teil).
+  private func adoptLoginResponse(
+    _ res: ABSLoginResponse, serverInput: String, normalizedURL: URL
+  ) async throws -> ABSAPIClient {
+    // Ohne Token keine Session — lieber sauberer Login-Fehler als leerer Bearer.
+    guard !res.user.effectiveBearerToken.isEmpty else { throw ABSAPIError.unauthorized("Server returned no session token.") }
+    // Neues JWT-Auth: Access-Token als Bearer + Refresh-Token; alte Server liefern nur `token`.
+    token = res.user.effectiveBearerToken
+    refreshToken = res.user.refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    UserDefaults.standard.set(refreshToken, forKey: Keys.refreshToken)
+    serverURL = serverInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    UserDefaults.standard.set(serverURL, forKey: Keys.server)
+    UserDefaults.standard.set(token, forKey: Keys.token)
+    let c = ABSAPIClient(baseURL: normalizedURL, token: token, refreshToken: refreshToken)
+    client = c
+    return c
+  }
+
+  /// Nach Login/SSO-Callback: Authorize-Session, Bibliotheken, Downloads-Index ( wirft ggf. wie
+  /// vorher im `do`-Block, nachdem `serverSessionEstablished` gesetzt wurde).
+  private func postLoginSetup(_ res: ABSLoginResponse, client c: ABSAPIClient) async throws {
+    applyAuthorizeSession(res)
+    syncStoredAccountFromSession()
+    loadDownloadedItemIdsForActiveAccount()
+    isServerReachable = true
+    applyLibrariesFromServer(try await c.libraries())
+    if bootstrapSupersededByOffline || offlineHomeUIActive { return }
+    await resolveLibrariesAfterServerFetch(userDefaultLibraryId: res.userDefaultLibraryId)
+  }
+
   func login(server: String, username: String, password: String) async {
     errorMessage = nil
     guard let url = ABSAPIClient.normalizeServerURL(server) else {
@@ -646,25 +728,9 @@ extension AppModel {
     do {
       let res = try await ABSAPIClient.login(server: url, username: username, password: password)
       if bootstrapSupersededByOffline || offlineHomeUIActive { return }
-      // Ohne Token keine Session — lieber sauberer Login-Fehler als leerer Bearer.
-      guard !res.user.effectiveBearerToken.isEmpty else { throw ABSAPIError.unauthorized("Server returned no session token.") }
-      // Neues JWT-Auth: Access-Token als Bearer + Refresh-Token; alte Server liefern nur `token`.
-      token = res.user.effectiveBearerToken
-      refreshToken = res.user.refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      UserDefaults.standard.set(refreshToken, forKey: Keys.refreshToken)
-      serverURL = server.trimmingCharacters(in: .whitespacesAndNewlines)
-      UserDefaults.standard.set(serverURL, forKey: Keys.server)
-      UserDefaults.standard.set(token, forKey: Keys.token)
-      let c = ABSAPIClient(baseURL: url, token: token, refreshToken: refreshToken)
-      client = c
+      let c = try await adoptLoginResponse(res, serverInput: server, normalizedURL: url)
       serverSessionEstablished = true
-      applyAuthorizeSession(res)
-      syncStoredAccountFromSession()
-      loadDownloadedItemIdsForActiveAccount()
-      isServerReachable = true
-      applyLibrariesFromServer(try await c.libraries())
-      if bootstrapSupersededByOffline || offlineHomeUIActive { return }
-      await resolveLibrariesAfterServerFetch(userDefaultLibraryId: res.userDefaultLibraryId)
+      try await postLoginSetup(res, client: c)
       if bootstrapSupersededByOffline || offlineHomeUIActive { return }
       mainTab = .start
       await finishLaunchPresentationAfterBootstrap()
@@ -984,6 +1050,35 @@ extension AppModel {
     let preserveActiveKey = activeAccountKey
     do {
       let res = try await ABSAPIClient.login(server: url, username: username, password: password)
+      upsertStoredAccountFromUser(
+        res.user,
+        serverURL: server.trimmingCharacters(in: .whitespacesAndNewlines),
+        markActive: false
+      )
+      activeAccountKey = preserveActiveKey
+      ABSStoredAccountsPersistence.saveActiveAccountKey(preserveActiveKey)
+      persistStoredAccounts()
+      return nil
+    } catch {
+      if AbstandErrorFilter.isBenignCancellation(error) { return "" }
+      return error.localizedDescription
+    }
+  }
+
+  /// Neuen Account per SSO speichern — Ablauf wie `addStoredAccount`, Token-Callback SSO.
+  func addStoredAccountViaOIDC(server: String, result: OIDCLoginResult) async -> String? {
+    guard let url = ABSAPIClient.normalizeServerURL(server) else {
+      return "Please enter a valid server URL."
+    }
+    syncStoredAccountFromSession()
+    let preserveActiveKey = activeAccountKey
+    do {
+      let res = try await ABSAPIClient.loginWithOIDC(
+        server: url,
+        code: result.code,
+        verifier: result.verifier,
+        state: result.state,
+        cookies: result.cookies)
       upsertStoredAccountFromUser(
         res.user,
         serverURL: server.trimmingCharacters(in: .whitespacesAndNewlines),

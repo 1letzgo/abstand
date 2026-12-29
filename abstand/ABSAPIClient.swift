@@ -366,6 +366,55 @@ actor ABSAPIClient {
     }
   }
 
+  /// SSO-Callback (iOS: `loginWithOIDC` in audiobooth): `{server}/auth/openid/callback` mit Code +
+  /// PKCE-Verifier + den Cookies aus Schritt 1 (`OIDCAuthentication.fetchIDPRedirect`). Antwort ist
+  /// dasselbe `ABSLoginResponse` wie bei `POST /login`.
+  static func loginWithOIDC(
+    server: URL, code: String, verifier: String, state: String?, cookies: [HTTPCookie]
+  ) async throws -> ABSLoginResponse {
+    let url = try oidcCallbackURL(
+      server: server, code: code, verifier: verifier, state: state)
+    var req = URLRequest(url: url)
+    req.httpMethod = "GET"
+    // ABS erwartet für den Flow-Abschluss die Cookies der ersten `/auth/openid`-Runde.
+    req.setValue(
+      cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; "),
+      forHTTPHeaderField: "Cookie")
+    req.setValue("true", forHTTPHeaderField: "x-return-tokens")
+    AbstandCustomHeadersStore.apply(to: &req)
+    let (data, resp) = try await loginSession.data(for: req)
+    guard let http = resp as? HTTPURLResponse else { throw ABSAPIError.emptyBody }
+    // Wie `login()`: kein `throwForStatus`, keine Unauthorized-Notification — Klartext für die Login-UI.
+    guard (200 ..< 300).contains(http.statusCode) else {
+      throw ABSAPIError.httpStatus(http.statusCode, String(data: data, encoding: .utf8))
+    }
+    do {
+      return try ABSJSON.decoder().decode(ABSLoginResponse.self, from: data)
+    } catch {
+      throw ABSAPIError.decoding(error)
+    }
+  }
+
+  /// `{server}/auth/openid/callback?code=…&code_verifier=…[&state=…]`.
+  static func oidcCallbackURL(
+    server: URL, code: String, verifier: String, state: String?
+  ) throws -> URL {
+    var components = URLComponents(
+      url: server.appendingPathComponent("auth/openid/callback"),
+      resolvingAgainstBaseURL: false
+    )
+    var query = [
+      URLQueryItem(name: "code", value: code),
+      URLQueryItem(name: "code_verifier", value: verifier),
+    ]
+    if let state, !state.isEmpty {
+      query.append(URLQueryItem(name: "state", value: state))
+    }
+    components?.queryItems = query
+    guard let url = components?.url else { throw ABSAPIError.emptyBody }
+    return url
+  }
+
   /// `POST /logout` mit `x-refresh-token` — invalidiert die Server-Session. Fehler werden ignoriert
   /// (offline abmelden muss funktionieren).
   static func logout(server: URL, refreshToken: String) async {

@@ -137,6 +137,8 @@ dependencies {
     implementation("androidx.fragment:fragment-ktx:1.8.7")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    // SSO (OpenID Connect): IdP-Anmeldung in Custom Tabs (data/OidcAuth.kt).
+    implementation("androidx.browser:browser:1.8.0")
     // Read Along: Vosk-Spracherkennung auf dem Gerät (Modelle nur nach ausdrücklichem Download-Tap).
     implementation("com.alphacephei:vosk-android:0.3.75")
     testImplementation("junit:junit:4.13.2")
