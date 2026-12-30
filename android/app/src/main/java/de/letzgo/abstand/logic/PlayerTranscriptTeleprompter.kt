@@ -99,7 +99,7 @@ object PlayerTeleprompterMetrics {
 
 /**
  * Zeit → Zeile/Wort des Teleprompters (iOS: `activeWordHit`, `fractionalActiveLinePosition`,
- * `activeLineIndex` und `merged(display:recognized:)` aus `PlayerLiveTranscriptionController`).
+ * `activeLineIndex` aus `PlayerLiveTranscriptionController`).
  */
 object PlayerTranscriptTimeline {
     data class WordHit(val lineIndex: Int, val word: PlayerTranscriptWord)
@@ -255,6 +255,26 @@ object PlayerTranscriptTimeline {
             )
         }
         return if (cache.isOnsetRefined) words else ReadAlongWordTiming.corrected(words)
+    }
+
+    /**
+     * eBook-Text in seinen lückenlosen Spannen, dazwischen und davor/dahinter die erkannten Wörter
+     * ([recognized] nach Startzeit sortiert).
+     */
+    fun merged(display: EbookDisplayWords, recognized: List<PlayerTranscriptWord>): List<PlayerTranscriptWord> {
+        if (display.words.isEmpty()) return recognized
+        val out = ArrayList<PlayerTranscriptWord>(display.words.size + recognized.size)
+        var span = 0
+        var next = 0
+        for (word in recognized) {
+            val middle = (word.globalStart + word.globalEnd) / 2
+            while (span < display.spans.size && display.spans[span].end <= middle) span += 1
+            if (span < display.spans.size && display.spans[span].start <= middle) continue
+            while (next < display.words.size && display.words[next].globalStart <= word.globalStart) out.add(display.words[next++])
+            out.add(word)
+        }
+        while (next < display.words.size) out.add(display.words[next++])
+        return out
     }
 }
 

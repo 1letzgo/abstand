@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.SF
@@ -112,7 +113,7 @@ class AbstandMenuScope internal constructor(private val dismiss: () -> Unit) {
                 modifier = Modifier.weight(1f),
             )
             if (selected) {
-                Icon(SF.checkmark, contentDescription = "Selected", tint = Theme.accent, modifier = Modifier.size(AbstandMenuMetrics.iconSize))
+                Icon(SF.checkmark, contentDescription = tr("Selected"), tint = Theme.accent, modifier = Modifier.size(AbstandMenuMetrics.iconSize))
             } else if (hasSelectableItems) {
                 Spacer(Modifier.width(AbstandMenuMetrics.iconSize))
             }

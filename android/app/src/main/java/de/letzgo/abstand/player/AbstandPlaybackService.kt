@@ -26,6 +26,8 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import de.letzgo.abstand.data.AbsAudioBookmark
 import de.letzgo.abstand.data.AbsStartShelfMergedRow
+import de.letzgo.abstand.l10n.tr
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +37,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
@@ -44,8 +47,8 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * Hostet die `MediaLibrarySession` um [PlaybackController.sessionPlayer]. Media3 hält den Dienst
  * beim Abspielen im Vordergrund (Standard-Benachrichtigung mit Cover über [CoverBitmapLoader]).
- * Browse-Baum für Android Auto wie die CarPlay-Tabs: „Continue“ und „Downloads“ (plus optionale
- * Bücher/Podcasts, wenn [BrowseSource] sie liefert).
+ * Browse-Baum für Android Auto wie die CarPlay-Tabs: „Continue“, „Library“ und „Downloads“, dazu
+ * „Bookmarks“, solange ein Hörbuch geladen ist.
  */
 class AbstandPlaybackService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
@@ -69,13 +72,33 @@ class AbstandPlaybackService : MediaLibraryService() {
             .setMediaButtonPreferences(mediaButtons(controller))
         launch?.let { builder.setSessionActivity(it) }
         session = builder.build()
-        // Skip-Intervalle / Tempo / Lesezeichen-Knopf im Knopf-Layout aktuell halten.
+        // Chromecast an/aus: Benachrichtigung und Sperrbildschirm bedienen den neuen Player.
+        scope.launch { controller.outputChanges.collect { session?.player = controller.sessionPlayer } }
+        // Übergang vorbei: die zurückgehaltene Aktualisierung nachholen (nächster Titel oder Ende).
+        scope.launch {
+            controller.isHandingOver.drop(1).collect { active ->
+                val current = session
+                if (!active && current != null) onUpdateNotification(current, current.player.playWhenReady && current.player.mediaItemCount > 0)
+            }
+        }
+        // Wieder online: Ordner, die im Auto nur einen Hinweis zeigen, neu laden lassen.
+        scope.launch {
+            browseSource?.canLoadLibrary?.collect { online ->
+                if (!online) return@collect
+                val waiting = foldersWithMessage.toList()
+                foldersWithMessage.clear()
+                waiting.forEach { session?.notifyChildrenChanged(it, AutoBrowseTree.MAX_ITEMS, null) }
+            }
+        }
+        // Skip-Intervalle / Tempo / Sleep-Timer / Lesezeichen-Knopf im Knopf-Layout aktuell halten.
         scope.launch {
             combine(
-                combine(controller.skipBackwardSeconds, controller.skipForwardSeconds, controller.playbackRate) { _, _, _ -> },
+                combine(
+                    controller.skipBackwardSeconds, controller.skipForwardSeconds, controller.playbackRate, controller.sleepTimerMode,
+                ) { back, forward, rate, sleep -> listOf(back, forward, rate, sleep) },
                 combine(controller.activeBook, controller.activePlaybackEpisodeId) { _, _ -> activeAudiobookId(controller) },
                 bookmarkConfirmed,
-            ) { _, audiobook, confirmed -> audiobook to confirmed }
+            ) { layout, audiobook, confirmed -> listOf(layout, audiobook, confirmed) }
                 .distinctUntilChanged()
                 .collect { session?.setMediaButtonPreferences(mediaButtons(controller)) }
         }
@@ -88,6 +111,22 @@ class AbstandPlaybackService : MediaLibraryService() {
                     session?.notifyChildrenChanged(AutoBrowseTree.BOOKMARKS_ID, Int.MAX_VALUE, null)
                 }
         }
+    }
+
+    /**
+     * Beim Wechsel zum nächsten Playlist-Titel ist der Player kurz leer. Media3 würde den Vordergrunddienst dann
+     * beenden und ihn bei ausgeschaltetem Display nicht wieder starten dürfen — letzte Benachrichtigung stehen lassen.
+     */
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        if (PlaybackController.shared(this).isHandingOver.value) return
+        super.onUpdateNotification(session, startInForegroundRequired)
+    }
+
+    /** Ordner, die zuletzt nur einen Hinweis (offline, nicht geladen) gezeigt haben. Nur auf dem Main-Thread. */
+    private val foldersWithMessage = mutableSetOf<String>()
+
+    private fun noteMessage(folderId: String, page: AutoFolderPage) {
+        if (page.message != null) foldersWithMessage += folderId else foldersWithMessage -= folderId
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
@@ -111,6 +150,8 @@ class AbstandPlaybackService : MediaLibraryService() {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(SessionCommand(COMMAND_PLAYBACK_RATE, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_ADD_BOOKMARK, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_SLEEP_EXTEND, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_SLEEP_CANCEL, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -123,13 +164,15 @@ class AbstandPlaybackService : MediaLibraryService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction == COMMAND_PLAYBACK_RATE) {
+            when (customCommand.customAction) {
                 // iOS: `CPNowPlayingPlaybackRateButton` → nächstes Tempo-Preset.
-                controller.advancePlaybackRate()
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                COMMAND_PLAYBACK_RATE -> controller.advancePlaybackRate()
+                COMMAND_ADD_BOOKMARK -> return future { addBookmark() }
+                COMMAND_SLEEP_EXTEND -> controller.extendSleepTimer(SLEEP_EXTEND_MINUTES)
+                COMMAND_SLEEP_CANCEL -> controller.applySleepTimer(minutes = 0)
+                else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }
-            if (customCommand.customAction == COMMAND_ADD_BOOKMARK) return future { addBookmark() }
-            return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
 
         override fun onGetLibraryRoot(
@@ -149,13 +192,44 @@ class AbstandPlaybackService : MediaLibraryService() {
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
             mediaId: String,
-        ): ListenableFuture<LibraryResult<MediaItem>> {
-            bookmarksByMediaId[mediaId]?.let { mark ->
-                return Futures.immediateFuture(LibraryResult.ofItem(bookmarkItem(mark), null))
+        ): ListenableFuture<LibraryResult<MediaItem>> = future {
+            bookmarksByMediaId[mediaId]?.let { return@future LibraryResult.ofItem(bookmarkItem(it), null) }
+            AutoFolder.parse(mediaId)?.let { return@future LibraryResult.ofItem(folderItem(it.id, it.title, null), null) }
+            AutoBrowseTree.tabTitle(mediaId).takeIf { it.isNotEmpty() }?.let { return@future LibraryResult.ofItem(folderItem(mediaId, it, null), null) }
+            val (playlist, rowId) = AutoPlaylistRef.unwrap(mediaId)
+            resolveRow(rowId)?.let { LibraryResult.ofItem(playableItem(it, playlist = playlist), null) }
+                ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+        }
+
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> {
+            scope.launch {
+                val count = try {
+                    searchResults(query, refresh = true).size
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    0
+                }
+                session.notifySearchResultChanged(browser, query, count, params)
             }
-            val row = rowsByMediaId[mediaId]
-                ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
-            return Futures.immediateFuture(LibraryResult.ofItem(playableItem(row), null))
+            return Futures.immediateFuture(LibraryResult.ofVoid())
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = future {
+            val rows = AutoBrowseTree.page(searchResults(query), page, pageSize)
+            LibraryResult.ofItemList(ImmutableList.copyOf(rows.map { playableItem(it) }), params)
         }
 
         override fun onGetChildren(
@@ -169,24 +243,18 @@ class AbstandPlaybackService : MediaLibraryService() {
             val source = browseSource
             val items: List<MediaItem> = when {
                 source == null || !source.isLoggedIn -> listOf(messageItem(AutoBrowseTree.MESSAGE_SIGN_IN))
-                parentId == AutoBrowseTree.ROOT_ID -> {
-                    val hasBooks = !source.libraryBookRows().isNullOrEmpty()
-                    val hasPodcasts = !source.podcastEpisodeRows().isNullOrEmpty()
-                    val hasAudiobook = activeAudiobookId(controller) != null
-                    AutoBrowseTree.rootChildIds(hasBooks, hasPodcasts, hasAudiobook).map { folderItem(it, AutoBrowseTree.tabTitle(it), null) }
-                }
+                parentId == AutoBrowseTree.ROOT_ID ->
+                    AutoBrowseTree.rootChildIds(hasActiveAudiobook = activeAudiobookId(controller) != null)
+                        .map { folderItem(it, AutoBrowseTree.tabTitle(it), null) }
                 parentId == AutoBrowseTree.CONTINUE_ID ->
                     rowItems(source.continueListeningRows(), AutoBrowseTree.CONTINUE_SECTION_TITLE, AutoBrowseTree.MESSAGE_NOTHING_IN_PROGRESS)
                 parentId == AutoBrowseTree.DOWNLOADS_ID ->
                     rowItems(source.downloadedRows(), AutoBrowseTree.DOWNLOADS_SECTION_TITLE, AutoBrowseTree.MESSAGE_NO_DOWNLOADS)
-                parentId == AutoBrowseTree.BOOKS_ID ->
-                    rowItems(source.libraryBookRows().orEmpty(), null, AutoBrowseTree.MESSAGE_EMPTY)
-                parentId == AutoBrowseTree.PODCASTS_ID ->
-                    rowItems(source.podcastEpisodeRows().orEmpty(), null, AutoBrowseTree.MESSAGE_EMPTY)
                 parentId == AutoBrowseTree.BOOKMARKS_ID -> bookmarkItems(source)
-                else -> emptyList()
+                parentId == AutoBrowseTree.LIBRARY_ID -> libraryItems(source.libraryRoot().also { noteMessage(parentId, it) }, null)
+                else -> AutoFolder.parse(parentId)?.let { f -> libraryItems(source.libraryFolder(f).also { noteMessage(parentId, it) }, f) }.orEmpty()
             }
-            LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
+            LibraryResult.ofItemList(ImmutableList.copyOf(AutoBrowseTree.page(items, page, pageSize)), params)
         }
 
         override fun onSetMediaItems(
@@ -219,13 +287,23 @@ class AbstandPlaybackService : MediaLibraryService() {
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = future {
             val source = browseSource
             if (mediaSession.player.currentMediaItem == null && source != null) source.restoreLastPlayback()
-            val item = mediaSession.player.currentMediaItem ?: throw UnsupportedOperationException("Nothing to resume")
+            val item = mediaSession.player.currentMediaItem ?: throw UnsupportedOperationException(tr("Nothing to resume"))
             MediaSession.MediaItemsWithStartPosition(listOf(item), 0, mediaSession.player.currentPosition)
         }
 
         /** iOS: `item.handler` → `model.play(book:)` / `playPodcastEpisode`. */
         private suspend fun startRequested(item: MediaItem?) {
-            val mediaId = item?.mediaId ?: return
+            if (item == null) return
+            // Sprachwunsch („Spiele … in abstand“): bester Treffer; ohne Suchtext zuletzt Gehörtes.
+            item.requestMetadata.searchQuery?.let { query ->
+                if (query.isBlank()) {
+                    if (controller.sessionPlayer.currentMediaItem == null) browseSource?.restoreLastPlayback()
+                } else {
+                    searchResults(query).firstOrNull()?.let { browseSource?.play(it) }
+                }
+                return
+            }
+            val mediaId = item.mediaId
             if (AutoBrowseTree.isMessageId(mediaId)) return
             val bookmarkRef = AutoBrowseTree.parse(mediaId) as? AutoBrowseTree.MediaRef.Bookmark
             if (bookmarkRef != null) {
@@ -236,8 +314,10 @@ class AbstandPlaybackService : MediaLibraryService() {
             }
             // Bereits laufender Titel: nur fortsetzen (Session ruft danach `play()`).
             if (mediaId == controller.sessionPlayer.currentMediaItem?.mediaId) return
-            val row = rowsByMediaId[mediaId] ?: return
-            browseSource?.play(row)
+            val (playlist, rowId) = AutoPlaylistRef.unwrap(mediaId)
+            val row = resolveRow(rowId) ?: return
+            if (playlist != null && browseSource?.playInPlaylist(playlist, row) == true) return
+            if (rowId != controller.sessionPlayer.currentMediaItem?.mediaId) browseSource?.play(row)
         }
     }
 
@@ -287,6 +367,32 @@ class AbstandPlaybackService : MediaLibraryService() {
         return MediaItem.Builder().setMediaId(AutoBrowseTree.bookmarkMediaId(mark)).setMediaMetadata(metadata).build()
     }
 
+    // MARK: - Suche und Zuordnung
+
+    /** Letztes Suchergebnis: Auto fragt nach [LibraryCallback.onSearch] seitenweise nach. */
+    private var lastSearch: Pair<String, List<AbsStartShelfMergedRow>>? = null
+
+    private suspend fun knownRows(source: BrowseSource): List<AbsStartShelfMergedRow> =
+        source.continueListeningRows() + source.downloadedRows() + source.libraryBookRows().orEmpty() + source.podcastEpisodeRows().orEmpty()
+
+    /** Zeile aus dem Speicher; nach einem Kaltstart aus den Quellen nachladen. */
+    private suspend fun resolveRow(mediaId: String): AbsStartShelfMergedRow? {
+        rowsByMediaId[mediaId]?.let { return it }
+        val ref = AutoBrowseTree.parse(mediaId) ?: return null
+        val source = browseSource?.takeIf { it.isLoggedIn } ?: return null
+        return (AutoBrowseTree.findRow(mediaId, knownRows(source)) ?: source.row(ref))?.also { rowsByMediaId[mediaId] = it }
+    }
+
+    private suspend fun searchResults(query: String, refresh: Boolean = false): List<AbsStartShelfMergedRow> {
+        if (!refresh) lastSearch?.takeIf { it.first == query }?.let { return it.second }
+        val source = browseSource?.takeIf { it.isLoggedIn } ?: return emptyList()
+        val local = AutoBrowseTree.search(query, knownRows(source))
+        val rows = AutoBrowseTree.clamped(AutoBrowseTree.deduped(local + source.searchRows(query)))
+        rows.forEach { rowsByMediaId[AutoBrowseTree.mediaId(it)] = it }
+        lastSearch = query to rows
+        return rows
+    }
+
     // MARK: - Items
 
     private fun rowItems(rows: List<AbsStartShelfMergedRow>, groupTitle: String?, emptyMessage: String): List<MediaItem> {
@@ -298,7 +404,26 @@ class AbstandPlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun playableItem(row: AbsStartShelfMergedRow, groupTitle: String? = null): MediaItem {
+    private fun libraryItems(page: AutoFolderPage, folder: AutoFolder?): List<MediaItem> {
+        page.message?.let { return listOf(messageItem(it)) }
+        val items = page.entries.map { entry ->
+            when (entry) {
+                is AutoEntry.Title -> {
+                    rowsByMediaId[AutoBrowseTree.mediaId(entry.row)] = entry.row
+                    playableItem(entry.row, playlist = entry.playlist)
+                }
+                is AutoEntry.Folder -> folderItem(
+                    entry.folder.id, entry.folder.title,
+                    entry.group?.let { Bundle().apply { putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, it) } },
+                    entry.subtitle, entry.coverUrl,
+                )
+            }
+        }
+        val more = folder?.takeIf { page.hasMore }?.let { folderItem(it.copy(page = it.page + 1).id, tr("Show more"), null) }
+        return (items + listOfNotNull(more)).ifEmpty { listOf(messageItem(AutoBrowseTree.MESSAGE_EMPTY)) }
+    }
+
+    private fun playableItem(row: AbsStartShelfMergedRow, groupTitle: String? = null, playlist: AutoPlaylistRef? = null): MediaItem {
         val source = browseSource
         val progress = source?.progress(AutoBrowseTree.progressKey(row))
         val extras = Bundle().apply {
@@ -316,15 +441,19 @@ class AbstandPlaybackService : MediaLibraryService() {
             .setMediaType(if (isEpisode) MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE else MediaMetadata.MEDIA_TYPE_AUDIO_BOOK)
             .setExtras(extras)
             .build()
-        return MediaItem.Builder().setMediaId(AutoBrowseTree.mediaId(row)).setMediaMetadata(metadata).build()
+        val id = AutoBrowseTree.mediaId(row)
+        return MediaItem.Builder().setMediaId(playlist?.mediaId(id) ?: id).setMediaMetadata(metadata).build()
     }
 
-    private fun folderItem(id: String, title: String, extras: Bundle?): MediaItem =
+    private fun folderItem(id: String, title: String, extras: Bundle?, subtitle: String? = null, coverUrl: String? = null): MediaItem =
         MediaItem.Builder()
             .setMediaId(id)
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(title)
+                    // Als `artist`: `subtitle` allein reicht Media3 nicht an Android Auto weiter.
+                    .setArtist(subtitle)
+                    .setArtworkUri(coverUrl?.let(Uri::parse))
                     .setIsBrowsable(true)
                     .setIsPlayable(false)
                     .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
@@ -343,7 +472,8 @@ class AbstandPlaybackService : MediaLibraryService() {
     private fun mediaButtons(controller: PlaybackController): List<CommandButton> {
         val back = controller.skipBackwardSeconds.value
         val forward = controller.skipForwardSeconds.value
-        return listOf(
+        val sleep = controller.sleepTimerMode.value
+        return listOfNotNull(
             CommandButton.Builder(skipBackIcon(back))
                 .setPlayerCommand(Player.COMMAND_SEEK_BACK)
                 .setDisplayName(PlaybackSkipDefaults.accessibilityLabel(backward = true, seconds = back))
@@ -356,21 +486,30 @@ class AbstandPlaybackService : MediaLibraryService() {
                 .build(),
             CommandButton.Builder(CommandButton.ICON_PLAYBACK_SPEED)
                 .setSessionCommand(SessionCommand(COMMAND_PLAYBACK_RATE, Bundle.EMPTY))
-                .setDisplayName("Speed ${formatRate(controller.playbackRate.value)}×")
+                .setDisplayName(tr("Speed %1\$s×", formatRate(controller.playbackRate.value)))
                 .setSlots(CommandButton.SLOT_OVERFLOW)
                 .build(),
-        ) + listOfNotNull(
             // iOS: `CPNowPlayingImageButton(bookmark/bookmark.fill)` — nur bei laufendem Hörbuch.
             activeAudiobookId(controller)?.let {
                 val confirmed = bookmarkConfirmed.value
                 CommandButton.Builder(if (confirmed) CommandButton.ICON_BOOKMARK_FILLED else CommandButton.ICON_BOOKMARK_UNFILLED)
                     .setSessionCommand(SessionCommand(COMMAND_ADD_BOOKMARK, Bundle.EMPTY))
-                    .setDisplayName(if (confirmed) "Bookmark added" else "Add bookmark")
+                    .setDisplayName(if (confirmed) tr("Bookmark added") else tr("Add bookmark"))
                     .setSlots(CommandButton.SLOT_OVERFLOW)
                     .build()
             },
+            // Sleep-Timer nur, solange er läuft; ein Kapitel-Timer lässt sich nur beenden.
+            if (sleep is SleepTimerMode.Minutes) sleepButton(CommandButton.ICON_PLUS_CIRCLE_FILLED, COMMAND_SLEEP_EXTEND, tr("Sleep timer +%1\$s min", SLEEP_EXTEND_MINUTES)) else null,
+            if (sleep != SleepTimerMode.Off) sleepButton(CommandButton.ICON_MINUS_CIRCLE_FILLED, COMMAND_SLEEP_CANCEL, tr("Turn off sleep timer")) else null,
         )
     }
+
+    private fun sleepButton(icon: Int, command: String, name: String): CommandButton =
+        CommandButton.Builder(icon)
+            .setSessionCommand(SessionCommand(command, Bundle.EMPTY))
+            .setDisplayName(name)
+            .setSlots(CommandButton.SLOT_OVERFLOW)
+            .build()
 
     private fun <T> future(block: suspend () -> T): ListenableFuture<T> {
         val f = SettableFuture.create<T>()
@@ -393,6 +532,9 @@ class AbstandPlaybackService : MediaLibraryService() {
 
         /** iOS: `bookmarkConfirmSeconds` (2 s). */
         private const val BOOKMARK_CONFIRM_MS = 2_000L
+        const val COMMAND_SLEEP_EXTEND = "de.letzgo.abstand.SLEEP_EXTEND"
+        const val COMMAND_SLEEP_CANCEL = "de.letzgo.abstand.SLEEP_CANCEL"
+        private const val SLEEP_EXTEND_MINUTES = 5
 
         private fun skipBackIcon(seconds: Int): Int = when (seconds) {
             5 -> CommandButton.ICON_SKIP_BACK_5

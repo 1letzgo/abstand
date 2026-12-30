@@ -3,6 +3,7 @@ package de.letzgo.abstand.transcript
 import android.content.Context
 import de.letzgo.abstand.data.Keys
 import de.letzgo.abstand.data.Prefs
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.PlayerTranscriptCacheStore
 import de.letzgo.abstand.logic.speech.SpeechModelCatalog
 import de.letzgo.abstand.logic.speech.SpeechModelStore
@@ -45,10 +46,10 @@ object TranscriptSettings {
         if (!enabled) return null
         if (pausedReason != null) return pausedReason
         if (isRunning) {
-            val progress = "$done of $total tracks"
-            return if (title != null) "Preparing $title · $progress" else "Preparing… $progress"
+            val progress = tr("%1\$s of %2\$s tracks", done, total)
+            return if (title != null) tr("Preparing %1\$s · %2\$s", title, progress) else tr("Preparing… %1\$s", progress)
         }
-        return "Downloaded titles are up to date. More is prepared overnight while charging."
+        return tr("Downloaded titles are up to date. More is prepared overnight while charging.")
     }
 
     // MARK: Sprachmodelle

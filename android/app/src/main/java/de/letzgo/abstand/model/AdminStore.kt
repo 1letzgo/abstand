@@ -19,6 +19,7 @@ import de.letzgo.abstand.data.M4BEncodeProgressStore
 import de.letzgo.abstand.data.Prefs
 import de.letzgo.abstand.data.ServerM4BEncodeJob
 import de.letzgo.abstand.data.ServerM4BEncodeJobSerializer
+import de.letzgo.abstand.l10n.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -93,7 +94,7 @@ class AdminStore private constructor(private val model: AppModel) : SessionParti
     /** iOS: `fetchServerUserDetail` inkl. Nachladen fehlender Titel/Autoren (lokal, sonst Item-API). */
     suspend fun fetchServerUserDetail(userId: String): AbsAdminUserDetail {
         val c = client
-        if (!session.isServerRoot.value || c == null) throw AbsApiError.HttpStatus(0, "Not available")
+        if (!session.isServerRoot.value || c == null) throw AbsApiError.HttpStatus(0, tr("Not available"))
         val detail = AbsAdminUserDetail.decode(c.serverUserDetailData(userId))
         return detail.copy(mediaProgress = enrichAdminMediaProgressRows(detail.mediaProgress, c))
     }
@@ -170,19 +171,19 @@ class AdminStore private constructor(private val model: AppModel) : SessionParti
 
     suspend fun fetchServerLibraryStats(libraryId: String): AbsLibraryStatsResponse {
         val c = client
-        if (!session.isServerRoot.value || c == null) throw AbsApiError.HttpStatus(0, "Not available")
+        if (!session.isServerRoot.value || c == null) throw AbsApiError.HttpStatus(0, tr("Not available"))
         return c.serverLibraryStats(libraryId)
     }
 
     suspend fun fetchServerLibraryDetail(libraryId: String): AbsLibraryDetailEnvelope {
         val c = client
-        if (!session.isServerRoot.value || c == null) throw AbsApiError.HttpStatus(0, "Not available")
+        if (!session.isServerRoot.value || c == null) throw AbsApiError.HttpStatus(0, tr("Not available"))
         return c.libraryDetail(libraryId, includeFilterData = true)
     }
 
     suspend fun fetchServerLibraryEpisodeDownloads(libraryId: String): AbsLibraryEpisodeDownloadsPayload {
         val c = client
-        if (!session.isServerRoot.value || c == null) throw AbsApiError.HttpStatus(0, "Not available")
+        if (!session.isServerRoot.value || c == null) throw AbsApiError.HttpStatus(0, tr("Not available"))
         return c.libraryEpisodeDownloads(libraryId)
     }
 
@@ -197,7 +198,7 @@ class AdminStore private constructor(private val model: AppModel) : SessionParti
     /** iOS: `changeAccountPassword` — `null` bei Erfolg, sonst Fehlermeldung. */
     suspend fun changeAccountPassword(current: String, new: String, confirm: String): String? {
         val c = client
-        if (!session.mayUseServerNetwork || c == null) return "Password change is not available in offline mode."
+        if (!session.mayUseServerNetwork || c == null) return tr("Password change is not available in offline mode.")
         AdminLogic.validatePasswordChange(current, new, confirm, session.isServerRoot.value)?.let { return it }
         return try {
             c.changePassword(current, new)
@@ -205,9 +206,9 @@ class AdminStore private constructor(private val model: AppModel) : SessionParti
         } catch (e: CancellationException) {
             throw e
         } catch (e: AbsApiError.HttpStatus) {
-            e.body?.trim()?.ifEmpty { null } ?: "Could not change password."
+            e.body?.trim()?.ifEmpty { null } ?: tr("Could not change password.")
         } catch (e: Exception) {
-            e.message ?: "Could not change password."
+            e.message ?: tr("Could not change password.")
         }
     }
 
@@ -218,11 +219,11 @@ class AdminStore private constructor(private val model: AppModel) : SessionParti
         val c = client
         if (!isAdminOrRoot || c == null) return
         if (!session.isNetworkReachable.value) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return
         }
         if (_m4bEncodeJobs.value.any { it.id == book.id && it.isActive }) {
-            session.setErrorMessage("Conversion already in progress for this title.")
+            session.setErrorMessage(tr("Conversion already in progress for this title."))
             return
         }
         try {
@@ -248,7 +249,7 @@ class AdminStore private constructor(private val model: AppModel) : SessionParti
         if (!isAdminOrRoot || c == null) return
         try {
             c.cancelLibraryItemM4BEncode(libraryItemId)
-            updateM4BEncodeJob(libraryItemId) { it.copy(status = ServerM4BEncodeJob.Status.cancelled, message = "Cancelled") }
+            updateM4BEncodeJob(libraryItemId) { it.copy(status = ServerM4BEncodeJob.Status.cancelled, message = tr("Cancelled")) }
             m4bEncodeProgressStore.clear(libraryItemId)
             stopM4BAdminSocketIfIdle()
         } catch (e: CancellationException) {
@@ -263,7 +264,7 @@ class AdminStore private constructor(private val model: AppModel) : SessionParti
         val c = client
         if (!isAdminOrRoot || c == null) return false
         if (!session.isNetworkReachable.value) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return false
         }
         return try {
@@ -345,7 +346,7 @@ class AdminStore private constructor(private val model: AppModel) : SessionParti
                 updateM4BEncodeJob(event.libraryItemId) {
                     it.copy(
                         status = if (event.failed) ServerM4BEncodeJob.Status.failed else ServerM4BEncodeJob.Status.finished,
-                        message = if (event.failed) (it.message ?: "Failed") else "Done",
+                        message = if (event.failed) (it.message ?: tr("Failed")) else tr("Done"),
                     )
                 }
                 stopM4BAdminSocketIfIdle()
@@ -377,14 +378,14 @@ class AdminStore private constructor(private val model: AppModel) : SessionParti
             val item = c.item(jobId, expanded = true)
             if (item.isSingleM4BAudiobook) {
                 m4bEncodeProgressStore.setPercent(jobId, 100.0)
-                updateM4BEncodeJob(jobId) { it.copy(status = ServerM4BEncodeJob.Status.finished, message = "Done") }
+                updateM4BEncodeJob(jobId) { it.copy(status = ServerM4BEncodeJob.Status.finished, message = tr("Done")) }
                 stopM4BAdminSocketIfIdle()
                 return
             }
             // Nach 6 Stunden ohne M4B: als fehlgeschlagen markieren.
             val started = _m4bEncodeJobs.value.firstOrNull { it.id == jobId }?.startedAt
             if (started != null && System.currentTimeMillis() - started > TIMEOUT_MS) {
-                updateM4BEncodeJob(jobId) { it.copy(status = ServerM4BEncodeJob.Status.failed, message = "Timed out waiting for conversion") }
+                updateM4BEncodeJob(jobId) { it.copy(status = ServerM4BEncodeJob.Status.failed, message = tr("Timed out waiting for conversion")) }
                 m4bEncodeProgressStore.clear(jobId)
                 stopM4BAdminSocketIfIdle()
             }
@@ -413,9 +414,9 @@ class AdminStore private constructor(private val model: AppModel) : SessionParti
 object AdminLogic {
     /** iOS: `validateAccountPasswordChange` — `null` = gültig. */
     fun validatePasswordChange(current: String, new: String, confirm: String, isServerRoot: Boolean): String? {
-        if (new != confirm) return "New password and confirmation do not match."
-        if (new.isNotEmpty() && current == new) return "New password must be different from the current password."
-        if (!isServerRoot && new.trim().isEmpty()) return "Please enter a new password."
+        if (new != confirm) return tr("New password and confirmation do not match.")
+        if (new.isNotEmpty() && current == new) return tr("New password must be different from the current password.")
+        if (!isServerRoot && new.trim().isEmpty()) return tr("Please enter a new password.")
         return null
     }
 

@@ -9,6 +9,7 @@ import de.letzgo.abstand.data.BooksBrowseGenreListItem
 import de.letzgo.abstand.data.BooksBrowseTagListItem
 import de.letzgo.abstand.data.EntityDetailAuthorSeriesSection
 import de.letzgo.abstand.data.swiftTrim
+import de.letzgo.abstand.l10n.trCount
 import java.text.Collator
 import java.util.Base64
 import java.util.Locale
@@ -393,7 +394,7 @@ object CatalogLogic {
     fun booksCountLine(count: Int?): String? = count?.takeIf { it > 0 }?.toString()
 
     /** iOS: `bookCountLabel` im Entity-Detail. */
-    fun bookCountLabel(n: Int?): String? = n?.takeIf { it > 0 }?.let { if (it == 1) "1 book" else "$it books" }
+    fun bookCountLabel(n: Int?): String? = n?.takeIf { it > 0 }?.let { trCount(it, "%d book", "%d books") }
 
     /** iOS: `browseSeriesCoverBookIds` — bis zu [maxCount] Buch-IDs für das Multi-Cover. */
     fun seriesCoverBookIds(books: List<AbsBook>?, maxCount: Int = 4): List<String> {

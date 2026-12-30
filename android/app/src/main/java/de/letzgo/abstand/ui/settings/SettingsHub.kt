@@ -17,6 +17,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import de.letzgo.abstand.model.AdminStore
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.SessionStore
@@ -30,14 +32,16 @@ import de.letzgo.abstand.ui.stats.statsHubSections
 import kotlinx.coroutines.launch
 
 /** iOS: `SettingsHubSection` — Bereiche der Settings-Icon-Leiste (Raw-Value = Label). */
-enum class SettingsHubSection(val label: String, val icon: ImageVector) {
-    appearance("Appearance", SF.paintbrushFill),
-    playback("Playback", SF.playCircle),
-    downloads("Downloads", SF.arrowDownCircle),
-    account("Account", SF.personCropCircle),
-    stats("Stats", SF.chartBarFill),
-    server("Server", SF.serverRack),
-    debug("Debug", SF.ladybug);
+enum class SettingsHubSection(private val labelKey: String, val icon: ImageVector) {
+    appearance(trKey("Appearance"), SF.paintbrushFill),
+    playback(trKey("Playback"), SF.playCircle),
+    downloads(trKey("Downloads"), SF.arrowDownCircle),
+    account(trKey("Account"), SF.personCropCircle),
+    stats(trKey("Stats"), SF.chartBarFill),
+    server(trKey("Server"), SF.serverRack),
+    debug(trKey("Debug"), SF.ladybug);
+
+    val label: String get() = tr(labelKey)
 
     companion object {
         /** iOS: `stripOrder` — Stats zuerst in der Leiste und zugleich Startseite. */
@@ -86,7 +90,7 @@ fun SettingsTabRoot(model: AppModel = AppModel.shared) {
     }
 
     TabRootScaffold(
-        title = "Settings",
+        title = tr("Settings"),
         header = {
             SettingsIconStrip(
                 items = sections.map { SettingsStripItem(it, it.label, it.icon) },

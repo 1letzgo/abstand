@@ -37,9 +37,12 @@ import de.letzgo.abstand.data.AbsBook
 import de.letzgo.abstand.data.AbsUserMediaProgress
 import de.letzgo.abstand.data.CoverImageTier
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trCount
 import de.letzgo.abstand.logic.BooksBrowseSection
 import de.letzgo.abstand.logic.LibraryRowLiveState
 import de.letzgo.abstand.model.AppModel
+import de.letzgo.abstand.model.UpNextItem
 import de.letzgo.abstand.player.PlaybackController
 import de.letzgo.abstand.store.CoverImageCache
 import de.letzgo.abstand.ui.AppTheme
@@ -50,6 +53,11 @@ import de.letzgo.abstand.ui.SF
 import de.letzgo.abstand.ui.Theme
 import de.letzgo.abstand.ui.components.AbstandCard
 import de.letzgo.abstand.ui.components.AbstandCardBottomProgress
+import de.letzgo.abstand.ui.components.AbstandCoverCornerBadge
+import de.letzgo.abstand.ui.components.AbstandCoverPillMetrics
+import de.letzgo.abstand.ui.components.AbstandCoverPillText
+import de.letzgo.abstand.ui.components.AbstandPlayPill
+import de.letzgo.abstand.ui.components.AbstandStatusBadges
 import de.letzgo.abstand.ui.components.CoverImage
 import de.letzgo.abstand.ui.components.CoverImageContentMode
 import de.letzgo.abstand.ui.components.LibraryRowCollapsedMetaLine
@@ -58,16 +66,12 @@ import de.letzgo.abstand.ui.components.SquareCoverImage
 import de.letzgo.abstand.ui.components.abstandCardChrome
 import de.letzgo.abstand.ui.detail.BookDetailDestination
 import de.letzgo.abstand.ui.formatPlaybackTime
+import de.letzgo.abstand.ui.player.UpNextLongPress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import de.letzgo.abstand.ui.components.AbstandCoverCornerBadge
-import de.letzgo.abstand.ui.components.AbstandCoverPillMetrics
-import de.letzgo.abstand.ui.components.AbstandCoverPillText
-import de.letzgo.abstand.ui.components.AbstandPlayPill
-import de.letzgo.abstand.ui.components.AbstandStatusBadges
 
 /** iOS: `LibraryRowLayout` — Konstanten der Library-Zeilen. */
 object LibraryRowLayout {
@@ -210,9 +214,9 @@ fun BookRowCard(
     val supplementaryBadge = showEbookBadge || AppModel.shared.catalog.bookShowsSupplementaryEbookBadge(book)
     val revision = coverRevisionFor(book.updatedAt)
 
-    CompositionLocalProvider(LocalAbstandCardShadowEnabled provides false) {
+    UpNextLongPress(UpNextItem.of(book).takeIf { !isPureEbook }, modifier) { CompositionLocalProvider(LocalAbstandCardShadowEnabled provides false) {
         AbstandCard(
-            modifier = modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth(),
             shape = LibraryRowLayout.cardShape,
             onClick = onOpen,
         ) {
@@ -225,7 +229,7 @@ fun BookRowCard(
                             SquareCoverImage(itemId = book.id, cacheRevision = revision, modifier = Modifier.fillMaxSize())
                         }
                         if (isPureEbook) AbstandCoverCornerBadge(SF.bookClosedFill, null, Modifier.align(Alignment.BottomStart))
-                        if (supplementaryBadge) AbstandCoverCornerBadge(SF.bookClosedFill, "eBook available", Modifier.align(Alignment.BottomEnd))
+                        if (supplementaryBadge) AbstandCoverCornerBadge(SF.bookClosedFill, tr("eBook available"), Modifier.align(Alignment.BottomEnd))
                     }
                     Column(
                         Modifier.weight(1f).fillMaxSize().padding(
@@ -247,7 +251,7 @@ fun BookRowCard(
                                 downloadProgress = live.downloadProgress,
                             )
                         }
-                        LibraryRowCollapsedMetaLine("Author", book.displayAuthorsCardLine, valueMaxLines = 1, valueColor = if (isFinished) titleColor else null)
+                        LibraryRowCollapsedMetaLine(tr("Author"), book.displayAuthorsCardLine, valueMaxLines = 1, valueColor = if (isFinished) titleColor else null)
                         Spacer(Modifier.weight(1f))
                         Row(verticalAlignment = Alignment.Bottom) {
                             Box(Modifier.weight(1f)) {
@@ -272,7 +276,7 @@ fun BookRowCard(
                 }
             }
         }
-    }
+    } }
 }
 
 /**
@@ -382,7 +386,7 @@ fun BrowseEntityRowCard(
             verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.hairlineSpacing),
         ) {
             Text(title, style = AppType.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (authorLine != null) LibraryRowCollapsedMetaLine("Author", authorLine, valueMaxLines = 1)
+            if (authorLine != null) LibraryRowCollapsedMetaLine(tr("Author"), authorLine, valueMaxLines = 1)
             Spacer(Modifier.weight(1f))
             LibraryRowCollapsedMetaLine(detailLabel, detailValue)
         }
@@ -397,9 +401,10 @@ val BooksBrowseSection.icon: ImageVector get() = SF.named(systemImage) ?: SF.boo
  * unten, „n Books"-Pille oben rechts. Feste Höhe 93 dp (Raster-Mathematik).
  */
 @Composable
-fun FacetBrowseTileCard(kind: BooksBrowseSection, title: String, count: Int?, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun FacetBrowseTileCard(kind: BooksBrowseSection, title: String, count: Int?, onClick: () -> Unit, modifier: Modifier = Modifier, countsEpisodes: Boolean = false) {
     val palette = Theme.palette
-    val label = if (count != null && count > 0) "${kind.rawValue}: $title, $count books" else "${kind.rawValue}: $title"
+    val countText = count?.let { if (countsEpisodes) trCount(it, "%d Episode", "%d Episodes") else trCount(it, "%d Book", "%d Books") }.orEmpty()
+    val label = if (count != null && count > 0) "${kind.title}: $title, $countText" else "${kind.title}: $title"
     AbstandCard(
         modifier = modifier.fillMaxWidth().height(FacetTileMetrics.tileHeight).semantics { contentDescription = label },
         shape = LibraryRowLayout.cardShape,
@@ -412,7 +417,7 @@ fun FacetBrowseTileCard(kind: BooksBrowseSection, title: String, count: Int?, on
                 modifier = Modifier.align(Alignment.BottomStart).padding(AppTheme.Layout.cardPadding),
             )
             if (count != null && count > 0) {
-                AbstandCoverPillText("$count Books", Modifier.align(Alignment.TopEnd))
+                AbstandCoverPillText(countText, Modifier.align(Alignment.TopEnd))
             }
         }
     }

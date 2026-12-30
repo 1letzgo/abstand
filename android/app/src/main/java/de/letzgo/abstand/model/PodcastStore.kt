@@ -2,6 +2,7 @@ package de.letzgo.abstand.model
 
 import android.util.Log
 import de.letzgo.abstand.data.AbsBook
+import de.letzgo.abstand.data.AbsItemMediaMetadataPatch
 import de.letzgo.abstand.data.AbsLibrary
 import de.letzgo.abstand.data.AbsListeningSession
 import de.letzgo.abstand.data.AbsListeningSessionsPayload
@@ -19,6 +20,8 @@ import de.letzgo.abstand.data.AbstandErrorFilter
 import de.letzgo.abstand.data.Keys
 import de.letzgo.abstand.data.Prefs
 import de.letzgo.abstand.data.swiftTrim
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.transcript.PlaybackTranscription
 import de.letzgo.abstand.store.LocalLibraryStore
 import de.letzgo.abstand.ui.podcasts.PodcastActions
 import kotlinx.coroutines.CancellationException
@@ -58,6 +61,8 @@ data class PodcastAutoDownloadSettings(
     val interval: PodcastAutoDownloadInterval = PodcastAutoDownloadInterval.default,
     val maxEpisodesToKeep: Int = 0,
     val maxNewEpisodesToDownload: Int = 3,
+    /** Sprache für die Transkription; leer = automatisch (iOS: `podcastTranscriptionLanguage`). */
+    val transcriptionLanguage: String = "",
 )
 
 /** Admin-Zustand je Sendung (iOS: `podcastRss*`, `podcastAutoDownload*`, `podcastCheckNewInProgressShowId`). */
@@ -139,7 +144,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
     val isLoadingPodcastShowEpisodes: StateFlow<Boolean> = _isLoadingShowEpisodes.asStateFlow()
 
     private val _stripSectionId = MutableStateFlow(PodcastCatalogStripSection.newEpisodes)
-    /** Auswahl der Leiste: [PodcastCatalogStripSection.newEpisodes] oder Show-ID. */
+    /** Auswahl der Leiste: [PodcastCatalogStripSection.newEpisodes], [PodcastCatalogStripSection.playlists] oder Show-ID. */
     val podcastCatalogStripSectionId: StateFlow<String> = _stripSectionId.asStateFlow()
 
     private val _progressByItemId = MutableStateFlow<Map<String, AbsUserMediaProgress>>(emptyMap())
@@ -507,6 +512,10 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
     /** iOS: `refreshPodcastsTab` — Pull-to-Refresh (Fortschritt, Shows, „New“ bzw. gewählte Sendung). */
     suspend fun refreshPodcastsTab() {
         session.refreshProgressFromServer()
+        if (_stripSectionId.value == PodcastCatalogStripSection.playlists) {
+            podcastCatalogLibrary?.let { model.playlists.load(it.id, force = true) }
+            return
+        }
         reloadPodcastShowsCatalog()
         reloadPodcastLibrary(reset = true)
         _selectedShowId.value?.let { loadPodcastEpisodesForShowLibraryItem(it) }
@@ -574,7 +583,11 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
 
     /** Leiste: „New“ oder Sendung wählen (iOS: `onSelectSecondary` im Podcast-Strip). */
     fun selectStripSection(sectionId: String) {
-        if (sectionId == PodcastCatalogStripSection.newEpisodes) {
+        if (sectionId == PodcastCatalogStripSection.playlists) {
+            // Lädt der Bereich selbst (`rememberPlaylistsBrowseState`).
+            applyPodcastShowFilterSelection(null)
+            _stripSectionId.value = sectionId
+        } else if (sectionId == PodcastCatalogStripSection.newEpisodes) {
             model.scope.launch { selectPodcastShowFilter(null) }
         } else {
             model.scope.launch { selectPodcastShowFilter(sectionId) }
@@ -685,6 +698,27 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
         var pool = _podcastEpisodes.value
         if (offlineList) pool = pool + actions.downloadedEpisodes(null, libId)
         return PodcastLogic.sortEpisodesNewestFirst(AbsPodcastEpisodeListItem.dedupeRows(pool))
+    }
+
+    /**
+     * Folgenliste mit Filter. „Downloaded“ nimmt auch Downloads dazu, die (noch) nicht in der geladenen
+     * Liste stehen.
+     */
+    fun podcastEpisodesForPodcastsTab(showId: String?, filter: PodcastEpisodeFilter): List<AbsPodcastEpisodeListItem> {
+        val base = podcastEpisodesForPodcastsTab(showId)
+        if (filter == PodcastEpisodeFilter.all) return base
+        val pool = if (filter == PodcastEpisodeFilter.downloaded) {
+            val sid = showId?.swiftTrim()?.ifEmpty { null }
+            val merged = AbsPodcastEpisodeListItem.dedupeRows(base + actions.downloadedEpisodes(sid, podcastCatalogLibrary?.id))
+            if (sid == null) PodcastLogic.sortEpisodesNewestFirst(merged) else sortPodcastShowEpisodes(merged)
+        } else {
+            base
+        }
+        return PodcastLogic.filterEpisodes(
+            pool, filter,
+            isInProgress = { ep -> progress(ep)?.let { !it.isFinished && (it.currentTime > 0 || it.progress > 0) } == true },
+            isDownloaded = { actions.isDownloaded(it.libraryItemId, it.episodeId) },
+        )
     }
 
     fun sortPodcastShowEpisodes(rows: List<AbsPodcastEpisodeListItem>): List<AbsPodcastEpisodeListItem> =
@@ -802,7 +836,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
     suspend fun markPodcastEpisodeFinished(episode: AbsPodcastEpisodeListItem): Boolean {
         val c = session.client ?: return false
         if (!isNetworkReachable) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return false
         }
         return try {
@@ -829,7 +863,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
     suspend fun markPodcastEpisodeUnfinished(episode: AbsPodcastEpisodeListItem): Boolean {
         val c = session.client ?: return false
         if (!isNetworkReachable) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return false
         }
         return try {
@@ -852,7 +886,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
     suspend fun discardPodcastEpisodeProgress(episode: AbsPodcastEpisodeListItem): Boolean {
         val c = session.client ?: return false
         if (!isNetworkReachable) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return false
         }
         return try {
@@ -866,6 +900,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
                 }
             }
             applyLocalProgress(episode.progressLookupKey, null)
+            de.letzgo.abstand.player.OfflineListeningStore.remove(episode.progressLookupKey, model.progress.offlineListeningStorageKey())
             session.currentLocalLibraryStore()?.let { store ->
                 runCatching { store.pruneProgress(_progressByItemId.value.keys) }
                 runCatching { store.replaceListeningSessions(episode.libraryItemId, episode.episodeId, emptyList()) }
@@ -994,7 +1029,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
     /** iOS: `loadPodcastCharts(force:)` — iTunes-Charts (direkt, nicht über den ABS-Server). */
     suspend fun loadPodcastCharts(force: Boolean = false) {
         if (!isNetworkReachable) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return
         }
         val state = _directory.value
@@ -1027,11 +1062,11 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
         if (_directory.value.subscribeInProgressHitId != null) return ""
         val c = session.client
         val lib = podcastCatalogLibrary
-        if (c == null || lib == null || !isNetworkReachable) return "No network connection."
-        if ((hit.feedUrl ?: "").swiftTrim().isEmpty()) return "Missing RSS feed URL for this result."
+        if (c == null || lib == null || !isNetworkReachable) return tr("No network connection.")
+        if ((hit.feedUrl ?: "").swiftTrim().isEmpty()) return tr("Missing RSS feed URL for this result.")
         _directory.update { it.copy(subscribeInProgressHitId = hit.id) }
         return try {
-            val first = c.libraryFolders(lib.id).firstOrNull() ?: return "No library folders found for this podcast library."
+            val first = c.libraryFolders(lib.id).firstOrNull() ?: return tr("No library folders found for this podcast library.")
             c.createPodcastInLibrary(PodcastLogic.buildSubscribeRequestBody(hit, first.id, lib.id, first.fullPath))
             session.refreshProgressFromServer()
             reloadPodcastShowsCatalog()
@@ -1061,7 +1096,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
         podcastDirectoryPreviewKey(hit)?.let { it in _directory.value.previewLoadingFeedURLs } ?: false
 
     fun podcastDirectoryPreviewError(hit: AbsPodcastDirectorySearchHit): String? {
-        val key = podcastDirectoryPreviewKey(hit) ?: return "This result has no RSS feed URL, so its episodes cannot be loaded."
+        val key = podcastDirectoryPreviewKey(hit) ?: return tr("This result has no RSS feed URL, so its episodes cannot be loaded.")
         return _directory.value.previewErrorByFeedURL[key]
     }
 
@@ -1073,7 +1108,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
         if (key in state.previewLoadingFeedURLs) return
         val c = session.client ?: return
         if (!isNetworkReachable) {
-            _directory.update { it.copy(previewErrorByFeedURL = it.previewErrorByFeedURL + (key to "No network connection.")) }
+            _directory.update { it.copy(previewErrorByFeedURL = it.previewErrorByFeedURL + (key to tr("No network connection."))) }
             return
         }
         _directory.update { it.copy(previewLoadingFeedURLs = it.previewLoadingFeedURLs + key, previewErrorByFeedURL = it.previewErrorByFeedURL - key) }
@@ -1124,7 +1159,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
         val show = podcastLibraryShowMatchingDirectoryHit(hit) ?: return false
         val c = session.client ?: return false
         if (!isNetworkReachable) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return false
         }
         val state = _directory.value
@@ -1201,7 +1236,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
         }
         val c = session.client ?: return
         if (!isNetworkReachable) {
-            if (podcastRssFeedCachedDrafts(sid).isEmpty()) session.setErrorMessage("No network connection.")
+            if (podcastRssFeedCachedDrafts(sid).isEmpty()) session.setErrorMessage(tr("No network connection."))
             return
         }
         if (sid in _showAdmin.value.rssFeedLoadInProgressShowIds) return
@@ -1212,7 +1247,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
                 _showAdmin.update {
                     it.copy(
                         rssFeedUnavailableByShowId = it.rssFeedUnavailableByShowId + (sid to
-                            "This show has no RSS feed URL. It may have been added from a folder instead of a feed subscription."),
+                            tr("This show has no RSS feed URL. It may have been added from a folder instead of a feed subscription.")),
                         rssFeedCacheByShowId = it.rssFeedCacheByShowId + (sid to emptyList()),
                     )
                 }
@@ -1235,7 +1270,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
                     Log.w(TAG, "LocalStore replacePodcastRssFeed failed: ${e.message}")
                 }
             }
-            session.setErrorMessage(if (drafts.isEmpty()) "No episodes found in the feed." else null)
+            session.setErrorMessage(if (drafts.isEmpty()) tr("No episodes found in the feed.") else null)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             if (podcastRssFeedCachedDrafts(sid).isEmpty()) session.publishErrorUnlessBenignCancellation(e)
@@ -1276,7 +1311,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
         val sid = podcastLibraryItemId.swiftTrim()
         if (sid.isEmpty()) return
         if (!isNetworkReachable) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return
         }
         if (_selectedShowId.value != sid) applyPodcastShowFilterSelection(sid)
@@ -1362,6 +1397,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
                     interval = PodcastAutoDownloadInterval.from(m.autoDownloadSchedule),
                     maxEpisodesToKeep = m.maxEpisodesToKeep ?: 0,
                     maxNewEpisodesToDownload = m.maxNewEpisodesToDownload ?: 3,
+                    transcriptionLanguage = PodcastTranscriptionLanguage.normalized(m.metadata.language),
                 ),
             )
         }
@@ -1398,13 +1434,40 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
         }
     }
 
+    /** Sprache der Sendung für die Transkription speichern (`PATCH /api/items/:id/media`, `metadata.language`). */
+    suspend fun savePodcastTranscriptionLanguage(showId: String, language: String) {
+        val sid = showId.swiftTrim()
+        val c = session.client
+        if (sid.isEmpty() || c == null || !isNetworkReachable) return
+        val st = _showAdmin.value
+        val current = st.autoDownload?.takeIf { it.showId == sid } ?: return
+        if (st.autoDownloadLoading || st.autoDownloadSaving || current.transcriptionLanguage == language) return
+        _showAdmin.update { it.copy(autoDownload = current.copy(transcriptionLanguage = language), autoDownloadSaving = true) }
+        try {
+            // Leerer Text statt weglassen: sonst bliebe die alte Sprache auf dem Server stehen.
+            c.updateItemMedia(sid, AbsItemMediaMetadataPatch(language = language), coverURL = null)
+            val item = c.item(sid, expanded = true)
+            replacePodcastShowInCatalog(item)
+            applyPodcastAutoDownloadSettings(item, sid)
+            PlaybackTranscription.setTranscriptionLanguageOverride(sid, language)
+            session.setErrorMessage(null)
+        } catch (e: Exception) {
+            // Nicht gespeichert: Auswahl zurück auf den bisherigen Wert.
+            _showAdmin.update { s -> if (s.autoDownload?.showId == sid) s.copy(autoDownload = current) else s }
+            if (e is CancellationException) throw e
+            session.publishErrorUnlessBenignCancellation(e)
+        } finally {
+            _showAdmin.update { it.copy(autoDownloadSaving = false) }
+        }
+    }
+
     /** iOS: `checkAndDownloadNewPodcastEpisodes` — `GET …/checknew`, danach Listen + Feed neu. */
     suspend fun checkAndDownloadNewPodcastEpisodes(showId: String) {
         val sid = showId.swiftTrim()
         val c = session.client
         if (sid.isEmpty() || c == null) return
         if (!isNetworkReachable) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return
         }
         if (_showAdmin.value.checkNewInProgressShowId == sid) return
@@ -1447,7 +1510,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
         val c = session.client
         if (sid.isEmpty() || eid.isEmpty() || c == null || !podcastCanManageShowsOnServer) return
         if (!isNetworkReachable) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return
         }
         try {
@@ -1472,7 +1535,7 @@ class PodcastStore(private val model: AppModel) : SessionParticipant {
     suspend fun removePodcastShowFromLibrary(showLibraryItemId: String): Boolean {
         val c = session.client ?: return false
         if (!isNetworkReachable) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return false
         }
         val sid = showLibraryItemId.swiftTrim()

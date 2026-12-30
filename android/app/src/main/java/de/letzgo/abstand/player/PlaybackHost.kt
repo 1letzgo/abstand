@@ -5,6 +5,8 @@ import de.letzgo.abstand.data.AbsApiClient
 import de.letzgo.abstand.data.AbsPodcastEpisodeListItem
 import de.letzgo.abstand.data.AbsStartShelfMergedRow
 import de.letzgo.abstand.data.AbsUserMediaProgress
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Was der Player-Teil vom App-Zustand braucht (iOS: die Stellen von `AppModel`, die
@@ -49,16 +51,26 @@ interface PlaybackHost {
      * „Fertig“ (`Keys.localFinishedProgressKeys`), Player schließen und
      * [de.letzgo.abstand.downloads.DownloadManager.removeLocalDownloadIfFinishedSetting].
      */
-    suspend fun markPlaybackFinished(libraryItemId: String, episodeId: String?)
+    suspend fun handlePlaybackCompleted(libraryItemId: String, episodeId: String?)
 
     /** Smart-Download hat für den laufenden Titel einen Download gestartet (Speicher-ID). */
     fun onSmartDownloadStarted(storageItemId: String) {}
 
-    /** iOS: `pendingOfflineListeningStorageKey()` — Offline-Hörsekunden je Server + Benutzer. */
-    val pendingOfflineListeningStorageKey: String get() = de.letzgo.abstand.data.Keys.pendingOfflineListeningSeconds
+    /** iOS: `offlineListeningStorageKey()` — Hörzeit ohne Server, je Server + Benutzer. */
+    val offlineListeningStorageKey: String get() = de.letzgo.abstand.data.Keys.offlineListeningLog
 
-    /** Server **und** User stehen fest — Bedingung für die einmalige Migration des globalen Legacy-Keys. */
-    val hasCompleteAccountScope: Boolean get() = false
+    /** Hörzeit aus der früheren Ablage (nur Sekunden je Titel) einmalig übernehmen. */
+    suspend fun migrateLegacyOfflineListening() {}
+
+    /** iOS: `verifyServerReachable()` — nach einer Anfrage ohne Antwort nachsehen, ob der Server noch da ist. */
+    fun verifyServerReachable() {}
+
+    /** iOS: `resolvedStartPosition` — [local] und [session] sagen Verschiedenes: der neuere Stand. */
+    suspend fun resolvedStartPosition(libraryItemId: String, episodeId: String?, local: Double, session: Double): Double =
+        if (session > 0) session else local
+
+    /** iOS: `newerServerPosition` — neuere Stelle von einem anderen Gerät, sonst `null`. */
+    suspend fun newerServerPosition(libraryItemId: String, episodeId: String?, position: Double, since: Long, lastSent: Double?): Double? = null
 
     /** iOS: `accountSessionEpoch`. */
     val accountSessionEpoch: Long get() = 0
@@ -84,11 +96,29 @@ interface BrowseSource {
     /** iOS: `downloadedRowsForCarPlay()` (Default: [de.letzgo.abstand.downloads.DownloadManager.downloadedRows]). */
     suspend fun downloadedRows(): List<AbsStartShelfMergedRow>
 
-    /** Optional (nicht in iOS-CarPlay): Hörbücher der aktiven Bibliothek; `null` = Tab ausblenden. */
+    /** Server erreichbar und nicht im Offline-Modus: Hinweise im Bibliotheksbereich werden dann neu geladen. */
+    val canLoadLibrary: Flow<Boolean> get() = emptyFlow()
+
+    /** Oberste Ebene des Bibliotheksbereichs. */
+    suspend fun libraryRoot(): AutoFolderPage = AutoFolderPage()
+
+    /** Eine Seite eines Bibliotheksordners. */
+    suspend fun libraryFolder(folder: AutoFolder): AutoFolderPage = AutoFolderPage()
+
+    /** Zeile zu einer Media-ID, die in keiner bekannten Liste steht (Kaltstart, Titel aus der Bibliothek). */
+    suspend fun row(ref: AutoBrowseTree.MediaRef): AbsStartShelfMergedRow? = null
+
+    /** Titel aus einer Playlist starten: sie läuft danach weiter. `false`, wenn sie ihn nicht (mehr) enthält. */
+    suspend fun playInPlaylist(playlist: AutoPlaylistRef, row: AbsStartShelfMergedRow): Boolean = false
+
+    /** Bekannte Hörbücher der aktiven Bibliothek (Suche, Zuordnung). */
     suspend fun libraryBookRows(): List<AbsStartShelfMergedRow>? = null
 
-    /** Optional (nicht in iOS-CarPlay): neueste Podcast-Folgen; `null` = Tab ausblenden. */
+    /** Bekannte neue Podcast-Folgen (Suche, Zuordnung). */
     suspend fun podcastEpisodeRows(): List<AbsStartShelfMergedRow>? = null
+
+    /** Serversuche für Sprachwünsche und Auto-Suche; leer ohne Verbindung. */
+    suspend fun searchRows(query: String): List<AbsStartShelfMergedRow> = emptyList()
 
     /** iOS: `progressByItemId[key]` für den Fortschrittsbalken der Zeile. */
     fun progress(progressKey: String): AbsUserMediaProgress?

@@ -256,6 +256,25 @@ class ApiClientAuthTest {
     }
 
     @Test
+    fun reauthenticatedTokensReviveExpiredClientOnly() = runBlocking<Unit> {
+        fake.refreshCode = 401
+        val c = client("stale", "refresh-1")
+        expectUnauthorized { c.libraries() }
+        assertNull(c.currentRefreshToken())
+
+        // Client eines anderen Accounts (anderer Bearer) bleibt unberührt.
+        val other = client("other", "refresh-other")
+        assertEquals(false, other.adoptReauthenticatedTokens("access-9", "refresh-9", "stale"))
+        assertEquals("other", other.currentToken())
+        assertEquals("refresh-other", other.currentRefreshToken())
+
+        fake.validAccess = "access-9"
+        assertEquals(true, c.adoptReauthenticatedTokens("access-9", "refresh-9", "stale"))
+        assertEquals("refresh-9", c.currentRefreshToken())
+        assertEquals("lib1", c.libraries().single().id)
+    }
+
+    @Test
     fun legacySessionWithoutRefreshTokenReportsUnauthorized() = runBlocking<Unit> {
         val unauthorized = AtomicInteger()
         val job = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {

@@ -1,5 +1,7 @@
 package de.letzgo.abstand.logic
 
+import de.letzgo.abstand.l10n.tr
+
 // iOS: EbookReadAlong.swift — eBook-Index (Sätze und Wörter in Lesereihenfolge) für Teleprompter und
 // Abgleich, dazu die reine Logik des Buttons im Reader, der zur Seite der Hörposition springt und die
 // letzten Wörter markiert. Readium-Typen bleiben draußen: Sätze tragen nur ihren Text-Kontext, den
@@ -234,10 +236,10 @@ object EbookNarrationJump {
     /** Nach einem programmatischen Sprung so lange Positionsänderungen nicht als Nutzer-Blättern werten. */
     const val PROGRAMMATIC_NAVIGATION_GRACE_SECONDS = 1.5
 
-    const val NOTICE_DOWNLOAD_REQUIRED = "Download the audiobook to jump between it and the ebook."
-    const val NOTICE_EBOOK_UNREADABLE = "The ebook couldn't be read."
-    const val NOTICE_NOT_MATCHED =
-        "This part of the audiobook can't be matched to the ebook yet. If its transcript is still being prepared, try again later."
+    val NOTICE_DOWNLOAD_REQUIRED: String get() = tr("Download the audiobook to jump between it and the eBook.")
+    val NOTICE_EBOOK_UNREADABLE: String get() = tr("The eBook couldn't be read.")
+    val NOTICE_NOT_MATCHED: String
+        get() = tr("This part of the audiobook can't be matched to the eBook yet. If its transcript is still being prepared, try again later.")
 
     data class Decoration(
         /** `recent-<Satz>` */

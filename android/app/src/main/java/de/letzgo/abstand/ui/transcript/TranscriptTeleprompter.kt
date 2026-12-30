@@ -1,7 +1,12 @@
 package de.letzgo.abstand.ui.transcript
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -45,11 +51,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.letzgo.abstand.data.Prefs
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.PlayerTeleprompterMetrics
 import de.letzgo.abstand.logic.PlayerTranscriptLine
 import de.letzgo.abstand.logic.PlayerTranscriptParagraphs
 import de.letzgo.abstand.logic.PlayerTranscriptTimeline
 import de.letzgo.abstand.logic.PlayerTranscriptWord
+import de.letzgo.abstand.logic.TeleprompterBrowse
 import de.letzgo.abstand.player.PlaybackController
 import de.letzgo.abstand.transcript.PlaybackTranscription
 import de.letzgo.abstand.transcript.PlayerLiveTranscriptionController
@@ -61,9 +69,10 @@ import de.letzgo.abstand.ui.Theme
 import de.letzgo.abstand.ui.components.AbstandLabeledLoadingState
 import de.letzgo.abstand.ui.components.AbstandPrimaryButton
 import de.letzgo.abstand.ui.components.AbstandProminentButton
+import de.letzgo.abstand.ui.components.AbstandProgressBar
 import kotlin.math.floor
 import kotlin.math.roundToInt
-import de.letzgo.abstand.ui.components.AbstandProgressBar
+import kotlinx.coroutines.delay
 
 /**
  * iOS: Schriftgröße des Teleprompters (`PlayerTeleprompterMetrics.savedFontSize`/`persistFontSize`,
@@ -94,7 +103,8 @@ object TeleprompterFontSize {
 /**
  * iOS: `PlayerLiveTranscriptPanelView` — Read-Along-Teleprompter für den `transcriptContent`-Slot von
  * Now Playing. Startet die Session beim Einblenden ([autoStart]) und beendet sie beim Ausblenden
- * ([stopOnDispose]); präsentiert das Wort-Sheet selbst. Hält den Bildschirm an, solange aktiv.
+ * ([stopOnDispose]); präsentiert das Wort-Sheet selbst. Hält den Bildschirm an, solange die Wiedergabe
+ * läuft oder vorbereitet wird. Senkrechtes Wischen blättert, ohne die Wiedergabe zu versetzen.
  */
 @Composable
 fun TranscriptTeleprompter(
@@ -116,8 +126,24 @@ fun TranscriptTeleprompter(
     val fallbackNotice by controller.localeFallbackNotice.collectAsState()
     val selection by controller.wordLookupSelection.collectAsState()
     val activeBook by player.activeBook.collectAsState()
+    val localFolder by player.localFolder.collectAsState()
+    val stalled by controller.isTranscriptionStalled.collectAsState()
+    val isPlaying by player.isPlaying.collectAsState()
 
-    LaunchedEffect(activeBook?.id, autoStart) {
+    var browse by remember { mutableStateOf<TeleprompterBrowse?>(null) }
+    val browsePosition = browse?.position(lines)
+    LaunchedEffect(modeActive, lines) {
+        if (!modeActive || browse?.position(lines) == null) browse = null
+    }
+    // Fehlt an der Hörstelle Text (Sprung in unerkanntes Gebiet), keine alten Zeilen stehen lassen;
+    // kurze Lücken (gespeicherter Text nach einem Sprung) flackern nicht.
+    var contentVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(ready) {
+        if (!ready) delay(CONTENT_HIDE_DELAY_MS)
+        contentVisible = ready
+    }
+
+    LaunchedEffect(activeBook?.id, localFolder, autoStart) {
         if (autoStart && activeBook != null && !controller.isTeleprompterModeActive.value && !controller.isSessionBusy.value &&
             controller.isReadAlongDownloadReady()
         ) {
@@ -129,34 +155,44 @@ fun TranscriptTeleprompter(
     }
     // iOS: `isIdleTimerDisabled` während Read Along.
     val view = LocalView.current
-    DisposableEffect(modeActive) {
-        view.keepScreenOn = modeActive
+    val keepsScreenOn = modeActive && (isPlaying || preparing || downloadProgress != null)
+    DisposableEffect(keepsScreenOn) {
+        view.keepScreenOn = keepsScreenOn
         onDispose { view.keepScreenOn = false }
     }
 
     Box(modifier.fillMaxSize()) {
-        val showsContent = lines.isNotEmpty()
+        val showsContent = lines.isNotEmpty() && (contentVisible || browsePosition != null)
+        val retry = {
+            controller.disable()
+            controller.startTeleprompterMode()
+        }
         if (showsContent) {
-            TeleprompterLines(controller, player, lines, selection?.word?.id)
+            TeleprompterLines(controller, player, lines, isPlaying, selection?.word, browsePosition, onBrowse = { browse = it })
         }
         when {
             offer != null -> SpeechModelOfferCard(offer!!, onDownload = { controller.approveSpeechModelDownload() })
-            !showsContent && error != null -> ErrorOverlay(error!!) {
-                controller.disable()
-                controller.startTeleprompterMode()
-            }
-            !showsContent && modeActive && !ready -> {
+            !showsContent && error != null -> ErrorOverlay(error!!, retry)
+            !showsContent && modeActive && stalled -> ErrorOverlay(tr("Transcription stopped making progress. Try again."), retry)
+            !showsContent && modeActive -> {
                 val progress = downloadProgress
                 if (progress != null) {
                     DownloadingOverlay(progress)
                 } else {
-                    AbstandLabeledLoadingState(text = if (preparing) "Preparing transcript…" else "Transcribing audio…")
+                    AbstandLabeledLoadingState(text = if (preparing) tr("Preparing transcript…") else tr("Transcribing audio…"))
                 }
             }
             !showsContent && !modeActive && error == null -> IdleOverlay(
-                downloadReady = activeBook != null && controller.isReadAlongDownloadReady(),
+                downloadReady = activeBook != null && remember(activeBook?.id, localFolder) { controller.isReadAlongDownloadReady() },
                 hasBook = activeBook != null,
                 onStart = { controller.startTeleprompterMode() },
+            )
+        }
+        if (showsContent && browsePosition != null) {
+            AbstandProminentButton(
+                text = tr("Back to current line"),
+                onClick = { browse = null },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = AppTheme.Layout.withinSectionSpacing),
             )
         }
         fallbackNotice?.let { notice ->
@@ -179,25 +215,42 @@ fun TranscriptTeleprompter(
     }
 }
 
-/** Zeilen-Stack: gesprochene Zeile in der Mitte, kurzer Smoothstep-Übergang um jeden Zeilenstart (60 fps). */
+private const val CONTENT_HIDE_DELAY_MS = 400L
+/** Deckkraft aller Zeilen beim Blättern. */
+private const val BROWSE_OPACITY = 0.72
+
+/**
+ * Zeilen-Stack: gesprochene Zeile in der Mitte, kurzer Smoothstep-Übergang um jeden Zeilenstart (60 fps).
+ * Mit [browsePosition] steht stattdessen die gewählte Zeile in der Mitte: Tippen spielt ab dort, langes
+ * Drücken schlägt nach.
+ */
 @Composable
 private fun TeleprompterLines(
     controller: PlayerLiveTranscriptionController,
     player: PlaybackController,
     lines: List<PlayerTranscriptLine>,
-    selectedWordId: String?,
+    isPlaying: Boolean,
+    selectedWord: PlayerTranscriptWord?,
+    browsePosition: Double?,
+    onBrowse: (TeleprompterBrowse?) -> Unit,
 ) {
     val palette = Theme.palette
     val accent = Theme.accent
     val syncGeneration by controller.teleprompterSyncGeneration.collectAsState()
     var displayTime by remember { mutableDoubleStateOf(PlaybackTranscription.livePosition(player)) }
     // iOS: `TimelineView(.animation)` + `ReadAlongPlaybackClock` — direkt die Player-Zeit je Frame.
-    LaunchedEffect(syncGeneration) {
+    // In der Pause nur bei Positionsänderungen (Sprung), sonst liefe die Bildschleife umsonst.
+    LaunchedEffect(syncGeneration, isPlaying) {
+        if (!isPlaying) {
+            player.globalPosition.collect { displayTime = PlaybackTranscription.livePosition(player) }
+        }
         while (true) {
             withFrameNanos { }
             displayTime = PlaybackTranscription.livePosition(player)
         }
     }
+    val currentBrowsePosition by rememberUpdatedState(browsePosition)
+    val currentLines by rememberUpdatedState(lines)
 
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         val widthDp = maxWidth.value.toDouble()
@@ -215,7 +268,7 @@ private fun TeleprompterLines(
         val rowStridePx = with(density) { layout.rowStride.dp.toPx() }
         val slotHeightPx = with(density) { layout.slotHeight.dp.toPx() }
 
-        val fractional by remember(lines) { derivedStateOf { controller.fractionalActiveLinePosition(displayTime) } }
+        val fractional by remember(lines) { derivedStateOf { currentBrowsePosition ?: controller.fractionalActiveLinePosition(displayTime) } }
         val centerIdx by remember(lines) { derivedStateOf { floor(fractional).toInt() } }
         val paragraphs = remember(lines) { PlayerTranscriptParagraphs.paragraphIndices(lines) }
         // Über die Zeile, nicht das Wort: in Pausen zwischen Wörtern gibt es keinen Treffer,
@@ -228,9 +281,15 @@ private fun TeleprompterLines(
         }
         val style = remember(layout.fontSize) { TextStyle(fontSize = layout.fontSize.sp, fontWeight = FontWeight.Bold, lineHeight = layout.slotHeight.sp) }
 
+        val scrollState = rememberScrollableState { delta ->
+            onBrowse(TeleprompterBrowse.moved(currentLines, fractional, -delta.toDouble() / rowStridePx))
+            delta
+        }
+
         Column(
             Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
+                .scrollable(scrollState, Orientation.Vertical)
                 .wrapContentHeight(Alignment.Top, unbounded = true)
                 .graphicsLayer {
                     // Aktive Zeile (Mitte des Stacks) auf Viewport-Mitte, plus Anteil des laufenden Zeilenübergangs.
@@ -252,11 +311,17 @@ private fun TeleprompterLines(
                             isInActiveParagraph = paragraphs.getOrNull(lineIndex) == activeParagraph,
                             // Nur die aktive Zeile hängt am Wortfortschritt — die übrigen bleiben überspringbar.
                             spokenWordIndex = if (isActiveLine) spokenWordIndex else null,
-                            selectedWordId = selectedWordId,
+                            selectedWord = selectedWord,
                             style = style,
                             textColor = palette.textPrimary,
                             accent = accent,
-                            onWordTap = controller::selectWordForLookup,
+                            onLookUp = controller::selectWordForLookup,
+                            onPlayFrom = if (browsePosition == null) null else {
+                                {
+                                    player.seek(line.globalStart)
+                                    onBrowse(null)
+                                }
+                            },
                         )
                     }
                 }
@@ -265,27 +330,36 @@ private fun TeleprompterLines(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LineText(
     line: PlayerTranscriptLine,
     isActiveLine: Boolean,
     isInActiveParagraph: Boolean,
     spokenWordIndex: Int?,
-    selectedWordId: String?,
+    selectedWord: PlayerTranscriptWord?,
     style: TextStyle,
     textColor: androidx.compose.ui.graphics.Color,
     accent: androidx.compose.ui.graphics.Color,
-    onWordTap: (PlayerTranscriptWord) -> Unit,
+    onLookUp: (PlayerTranscriptWord) -> Unit,
+    onPlayFrom: (() -> Unit)?,
 ) {
     // Nur die Farbe (Tinte, abgestufte Deckkraft) ändert sich — Gewicht und Breite bleiben, kein Umbruch.
-    Row(Modifier.fillMaxWidth()) {
+    val rowModifier = if (onPlayFrom == null) Modifier else {
+        Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = tr("Play from here"), onClick = onPlayFrom)
+    }
+    Row(rowModifier.fillMaxWidth()) {
         for ((wordIndex, word) in line.words.withIndex()) {
             if (word.isWhitespaceOnly) {
                 Text(word.text, style = style, color = androidx.compose.ui.graphics.Color.Transparent, maxLines = 1, softWrap = false)
                 continue
             }
-            val selected = word.id == selectedWordId
-            val opacity = PlayerTeleprompterMetrics.wordTextOpacity(isActiveLine, isInActiveParagraph, wordIndex, spokenWordIndex)
+            // Nicht über die ID: sie wechselt, wenn der eBook-Text die Stelle übernimmt.
+            val selected = selectedWord != null && word.globalStart == selectedWord.globalStart && word.text == selectedWord.text
+            val spokenOpacity = PlayerTeleprompterMetrics.wordTextOpacity(isActiveLine, isInActiveParagraph, wordIndex, spokenWordIndex)
+            val opacity = if (onPlayFrom == null) spokenOpacity else maxOf(spokenOpacity, BROWSE_OPACITY)
+            val interactionSource = remember { MutableInteractionSource() }
+            val lookUpLabel = tr("Look up or translate this word")
             Text(
                 word.text,
                 style = style,
@@ -294,11 +368,18 @@ private fun LineText(
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Clip,
-                modifier = Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClickLabel = "Look up or translate this word",
-                ) { onWordTap(word) },
+                modifier = if (onPlayFrom == null) {
+                    Modifier.clickable(interactionSource, indication = null, onClickLabel = lookUpLabel) { onLookUp(word) }
+                } else {
+                    Modifier.combinedClickable(
+                        interactionSource,
+                        indication = null,
+                        onClickLabel = tr("Play from here"),
+                        onLongClickLabel = lookUpLabel,
+                        onLongClick = { onLookUp(word) },
+                        onClick = onPlayFrom,
+                    )
+                },
             )
         }
     }
@@ -314,15 +395,17 @@ private fun SpeechModelOfferCard(offer: SpeechModelOffer, onDownload: () -> Unit
         verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.screenPadding, Alignment.CenterVertically),
     ) {
         Icon(Icons.Outlined.GraphicEq, contentDescription = null, tint = Theme.accent, modifier = Modifier.size(OverlayIconSize))
-        Text("Speech model needed", style = AppType.titleMedium, color = palette.textPrimary, textAlign = TextAlign.Center)
+        Text(tr("Speech model needed"), style = AppType.titleMedium, color = palette.textPrimary, textAlign = TextAlign.Center)
         Text(
-            "Read along transcribes the audiobook on this device. It needs the ${offer.languageName} speech model " +
-                "(${offer.sizeText}), downloaded once.",
+            tr(
+                "Read along transcribes the audiobook on this device. It needs the %1\$s speech model (%2\$s), downloaded once.",
+                offer.languageName, offer.sizeText,
+            ),
             style = AppType.bodyMedium,
             color = palette.textSecondary,
             textAlign = TextAlign.Center,
         )
-        AbstandProminentButton(text = "Download ${offer.sizeText}", onClick = onDownload, icon = SF.arrowDownCircle)
+        AbstandProminentButton(text = tr("Download %1\$s", offer.sizeText), onClick = onDownload, icon = SF.arrowDownCircle)
     }
 }
 
@@ -336,8 +419,8 @@ private fun DownloadingOverlay(progress: Double) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.rowSpacing, Alignment.CenterVertically),
     ) {
-        Text("Downloading speech model…", style = AppType.bodyMedium, color = palette.textSecondary)
-        AbstandProgressBar(progress, trackColor = palette.card, contentDescription = "Speech model download")
+        Text(tr("Downloading speech model…"), style = AppType.bodyMedium, color = palette.textSecondary)
+        AbstandProgressBar(progress, trackColor = palette.card, contentDescription = tr("Speech model download"))
         Text("${(progress * 100).roundToInt()} %", style = AppType.bodySmall, color = palette.textSecondary)
     }
 }
@@ -350,7 +433,7 @@ private fun ErrorOverlay(message: String, onRetry: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.screenPadding, Alignment.CenterVertically),
     ) {
         Text(message, style = AppType.bodyMedium, color = AppTheme.danger, textAlign = TextAlign.Center)
-        AbstandProminentButton(text = "Try again", onClick = onRetry)
+        AbstandProminentButton(text = tr("Try again"), onClick = onRetry)
     }
 }
 
@@ -366,9 +449,9 @@ private fun IdleOverlay(downloadReady: Boolean, hasBook: Boolean, onStart: () ->
         Icon(SF.textQuote, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(OverlayIconSize))
         Text(
             when {
-                !hasBook -> "Nothing is playing."
-                !downloadReady -> "Download the audiobook to read along."
-                else -> "Read along with the narration."
+                !hasBook -> tr("Nothing is playing.")
+                !downloadReady -> tr("Download the audiobook to read along.")
+                else -> tr("Read along with the narration.")
             },
             style = AppType.bodyMedium,
             color = palette.textSecondary,
@@ -376,7 +459,7 @@ private fun IdleOverlay(downloadReady: Boolean, hasBook: Boolean, onStart: () ->
         )
         if (hasBook && downloadReady) {
             Spacer(Modifier.height(AppTheme.Layout.hairlineSpacing))
-            AbstandPrimaryButton(text = "Read along", onClick = onStart)
+            AbstandPrimaryButton(text = tr("Read along"), onClick = onStart)
         }
     }
 }

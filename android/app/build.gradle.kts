@@ -94,7 +94,11 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
     packaging { jniLibs { useLegacyPackaging = true } }
-    testOptions { unitTests.isReturnDefaultValues = true }
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+        // Die Tests prüfen die englischen Texte, unabhängig von der Sprache des Rechners.
+        unitTests.all { it.systemProperty("user.language", "en"); it.systemProperty("user.country", "US") }
+    }
 }
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
@@ -122,6 +126,12 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-session:$media3")
+    // Chromecast (player/CastOutput.kt). Ohne Google-Play-Dienste auf dem Gerät bleibt die Funktion ausgeblendet.
+    implementation("com.google.android.gms:play-services-cast-framework:21.3.0")
+    // Uhr-App (watch/): Nachrichten und Dateien über die Play-Dienste; ohne sie passiert nichts.
+    implementation(project(":watchlink"))
+    implementation("com.google.android.gms:play-services-wearable:19.0.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
     val room = "2.6.1"
     implementation("androidx.room:room-runtime:$room")
     implementation("androidx.room:room-ktx:$room")

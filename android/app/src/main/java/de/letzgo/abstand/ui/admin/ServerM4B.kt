@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import de.letzgo.abstand.data.ServerM4BEncodeJob
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.AdminStore
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.ui.AppTheme
@@ -56,15 +57,15 @@ fun ServerM4BProgressScreen(onBack: () -> Unit, model: AppModel = AppModel.share
     val active = jobs.filter { it.isActive }
     val recent = jobs.filter { !it.isActive }
 
-    SettingsSubpageScaffold(title = "M4B Converter", onBack = onBack) {
+    SettingsSubpageScaffold(title = tr("M4B Converter"), onBack = onBack) {
         purgeMessage?.let { msg -> item(key = "purgeMessage") { AbstandInlineNotice(msg) } }
         item(key = "mediaCache") {
-            ServerAdminSection("Media Cache") {
+            ServerAdminSection(tr("Media Cache")) {
                 AbstandGroupedCard {
                     SettingsCardActionRow(
                         icon = SF.trash,
-                        title = "Delete media cache",
-                        subtitle = "Clears /metadata/cache/items (originals after M4B merge).",
+                        title = tr("Delete media cache"),
+                        subtitle = tr("Clears /metadata/cache/items (originals after M4B merge)."),
                         tint = AppTheme.danger,
                         enabled = reachable && !purgeBusy,
                         isBusy = purgeBusy,
@@ -74,10 +75,10 @@ fun ServerM4BProgressScreen(onBack: () -> Unit, model: AppModel = AppModel.share
             }
         }
         item(key = "conversions") {
-            ServerAdminSection("Conversions") {
+            ServerAdminSection(tr("Conversions")) {
                 if (jobs.isEmpty()) {
                     AbstandGroupedCard {
-                        AbstandCardEmptyState(title = "No conversions yet.", message = "Start one from a book’s More menu.")
+                        AbstandCardEmptyState(title = tr("No conversions yet."), message = tr("Start one from a book’s More menu."))
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.stackSpacing)) {
@@ -88,7 +89,7 @@ fun ServerM4BProgressScreen(onBack: () -> Unit, model: AppModel = AppModel.share
                         }
                         if (recent.isNotEmpty()) {
                             AbstandTextButton(
-                                "Clear finished", { admin.clearFinishedM4BEncodeJobs() },
+                                tr("Clear finished"), { admin.clearFinishedM4BEncodeJobs() },
                                 Modifier.fillMaxWidth().wrapContentWidth(Alignment.End), compact = true,
                             )
                         }
@@ -100,10 +101,10 @@ fun ServerM4BProgressScreen(onBack: () -> Unit, model: AppModel = AppModel.share
 
     if (confirmPurge) {
         AbstandDialog(
-            title = "Delete media cache?",
+            title = tr("Delete media cache?"),
             onDismiss = { confirmPurge = false },
-            message = "This removes cached item files on the server (including backed-up originals after M4B conversion).",
-            confirmLabel = "Delete",
+            message = tr("This removes cached item files on the server (including backed-up originals after M4B conversion)."),
+            confirmLabel = tr("Delete"),
             destructive = true,
             dismissOnConfirm = false,
             onConfirm = {
@@ -111,7 +112,7 @@ fun ServerM4BProgressScreen(onBack: () -> Unit, model: AppModel = AppModel.share
                 scope.launch {
                     purgeBusy = true
                     val ok = try { admin.purgeServerItemsMediaCache() } finally { purgeBusy = false }
-                    if (ok) purgeMessage = "Media cache purged."
+                    if (ok) purgeMessage = tr("Media cache purged.")
                 }
             },
         )
@@ -132,13 +133,13 @@ private fun M4BJobRow(job: ServerM4BEncodeJob, percent: Double?, onCancel: () ->
             Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.inlineSpacing), verticalAlignment = Alignment.CenterVertically) {
                 Text(M4BLogic.statusLabel(job, percent), style = AppType.labelMedium, color = statusColor(job))
                 val message = job.message
-                if (!job.isActive && !message.isNullOrEmpty() && message != "Done") {
+                if (!job.isActive && !message.isNullOrEmpty() && message != tr("Done")) {
                     Text(message, style = AppType.labelSmall, color = palette.textSecondary)
                 }
             }
         }
         if (job.isActive) {
-            AbstandTextButton("Cancel", onCancel, destructive = true, compact = true)
+            AbstandTextButton(tr("Cancel"), onCancel, destructive = true, compact = true)
         }
     }
 }
@@ -154,10 +155,10 @@ private fun statusColor(job: ServerM4BEncodeJob): Color = when (job.status) {
 object M4BLogic {
     /** iOS: `jobStatusLabel` — „Converting 42%“ / „Converting…“ / Endstatus. */
     fun statusLabel(job: ServerM4BEncodeJob, percent: Double?): String = when (job.status) {
-        ServerM4BEncodeJob.Status.running -> if (percent != null) "Converting ${Math.round(percent)}%" else "Converting…"
-        ServerM4BEncodeJob.Status.finished -> "Finished"
-        ServerM4BEncodeJob.Status.failed -> "Failed"
-        ServerM4BEncodeJob.Status.cancelled -> "Cancelled"
+        ServerM4BEncodeJob.Status.running -> if (percent != null) tr("Converting %1\$s%%", Math.round(percent)) else tr("Converting…")
+        ServerM4BEncodeJob.Status.finished -> tr("Finished")
+        ServerM4BEncodeJob.Status.failed -> tr("Failed")
+        ServerM4BEncodeJob.Status.cancelled -> tr("Cancelled")
     }
 }
 

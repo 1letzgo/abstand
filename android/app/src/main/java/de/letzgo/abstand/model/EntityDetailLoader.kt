@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -208,6 +209,24 @@ class EntityDetailLoader(val nav: BooksEntityDetailNav, private val model: AppMo
             total = result.total,
         )
         page = result.page + 1
+    }
+
+    /** Alle Titel der Liste, auch die noch nicht gescrollten Seiten (ganze Reihe laden oder einreihen). */
+    suspend fun allBooks(): List<AbsBook> {
+        _state.first { !it.loading }
+        val gen = generation
+        while (usesLibraryItemFilter && gen == generation && page * CatalogLogic.LIBRARY_CATALOG_PAGE_LIMIT < _state.value.total) {
+            val before = page
+            _state.value = _state.value.copy(loading = true)
+            try {
+                loadViaLibraryFilter(reset = false, gen = gen)
+            } finally {
+                if (gen == generation) _state.value = _state.value.copy(loading = false)
+            }
+            if (page <= before) break
+        }
+        val books = _state.value.books
+        return if (nav.kind == BooksEntityDetailNav.Kind.SERIES) CatalogLogic.sortBooksBySeriesOrder(books, nav.entityId, nav.title) else books
     }
 
     /** iOS: `loadMoreEntityDetailIfNeeded(nav:currentItemId:)`. */

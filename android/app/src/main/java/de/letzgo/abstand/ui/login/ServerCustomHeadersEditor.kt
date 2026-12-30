@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import de.letzgo.abstand.data.ServerHTTPHeader
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.SF
@@ -58,13 +59,13 @@ fun ServerCustomHeadersEditor(headers: List<ServerHTTPHeader>, onHeadersChange: 
                     val valueProblem = problem != null && header.trimmedName.isNotEmpty() && header.trimmedValue.isEmpty() &&
                         header.trimmedName.lowercase() !in ServerHTTPHeader.reservedNames
                     AbstandOutlinedTextField(
-                        label = "Header name", value = header.name, monospace = true,
+                        label = tr("Header name"), value = header.name, monospace = true,
                         keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Next,
                         errorText = problem.takeUnless { valueProblem },
                         onValueChange = { v -> onHeadersChange(headers.map { if (it.id == header.id) it.copy(name = v) else it }) },
                     )
                     AbstandOutlinedTextField(
-                        label = "Value", value = header.value, isSecure = true,
+                        label = tr("Value"), value = header.value, isSecure = true,
                         errorText = problem.takeIf { valueProblem },
                         onValueChange = { v -> onHeadersChange(headers.map { if (it.id == header.id) it.copy(value = v) else it }) },
                     )
@@ -74,7 +75,7 @@ fun ServerCustomHeadersEditor(headers: List<ServerHTTPHeader>, onHeadersChange: 
                         .size(AppTheme.Layout.minTapTarget)
                         .clip(RoundedCornerShape(AppTheme.Layout.minTapTarget / 2))
                         .clickable { onHeadersChange(headers.filterNot { it.id == header.id }) }
-                        .semantics { contentDescription = "Remove header" },
+                        .semantics { contentDescription = tr("Remove header") },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(SF.minusCircleFill, contentDescription = null, tint = AppTheme.danger, modifier = Modifier.size(RemoveIconSize))
@@ -88,11 +89,11 @@ fun ServerCustomHeadersEditor(headers: List<ServerHTTPHeader>, onHeadersChange: 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(SF.plusCircleFill, contentDescription = null, tint = Theme.accent)
-            Text("Add header", style = AppType.titleMedium, color = Theme.accent)
+            Text(tr("Add header"), style = AppType.titleMedium, color = Theme.accent)
         }
 
         Text(
-            "Sent with every request to this server, e.g. for SSO or a reverse proxy that needs its own token. Stored encrypted on this device.",
+            tr("Sent with every request to this server, e.g. for SSO or a reverse proxy that needs its own token. Stored encrypted on this device."),
             style = AppType.bodySmall,
             color = palette.textSecondary,
         )
@@ -103,10 +104,10 @@ fun ServerCustomHeadersEditor(headers: List<ServerHTTPHeader>, onHeadersChange: 
 internal fun headerProblem(header: ServerHTTPHeader): String? {
     val name = header.trimmedName
     if (name.isEmpty() && header.trimmedValue.isEmpty()) return null
-    if (name.isEmpty()) return "Enter a header name."
-    if (name.lowercase() in ServerHTTPHeader.reservedNames) return "$name is managed by the app and can't be set."
-    if (header.trimmedValue.isEmpty()) return "Enter a value."
-    if (!header.isUsable) return "Header names may only contain letters, digits and - _ . ! # $ % & ' * + ^ ` | ~"
+    if (name.isEmpty()) return tr("Enter a header name.")
+    if (name.lowercase() in ServerHTTPHeader.reservedNames) return tr("%1\$s is managed by the app and can't be set.", name)
+    if (header.trimmedValue.isEmpty()) return tr("Enter a value.")
+    if (!header.isUsable) return tr("Header names may only contain letters, digits and - _ . ! # $ % & ' * + ^ ` | ~")
     return null
 }
 
@@ -128,13 +129,13 @@ fun ServerCustomHeadersDisclosure(headers: List<ServerHTTPHeader>, onHeadersChan
                 .fillMaxWidth()
                 .clickable { isExpanded = !isExpanded }
                 .semantics {
-                    contentDescription = "Custom headers"
-                    stateDescription = if (isExpanded) "Expanded" else "Collapsed"
+                    contentDescription = tr("Custom headers")
+                    stateDescription = if (isExpanded) tr("Expanded") else tr("Collapsed")
                 },
             horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.compactSpacing),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Custom headers", style = AppType.labelMedium, color = palette.textSecondary)
+            Text(tr("Custom headers"), style = AppType.labelMedium, color = palette.textSecondary)
             if (usableCount > 0) Text("$usableCount", style = AppType.labelSmall, color = palette.textSecondary)
             Spacer(Modifier.weight(1f))
             Icon(SF.chevronDown, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(ChevronSize).rotate(chevronRotation))

@@ -3,6 +3,7 @@ package de.letzgo.abstand.data
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import de.letzgo.abstand.l10n.tr
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import okhttp3.ConnectionPool
@@ -35,15 +36,20 @@ object Net {
     /** Liefert Origin + Bearer der aktiven Session (gesetzt vom Session-Store). */
     @Volatile var activeBearer: (() -> Pair<String, String>?)? = null
 
-    private val serverInterceptor = Interceptor { chain ->
+    internal fun serverInterceptor(customHeadersFor: (HttpUrl) -> Map<String, String>) = Interceptor { chain ->
         val request = chain.request()
-        val builder = request.newBuilder()
-        CustomHeadersStore.headers(request.url).forEach { (name, value) ->
+        val target = ServerRoute.resolve(request.url)
+        val builder = request.newBuilder().url(target)
+        // Zweite Adresse: derselbe Server, also auch dessen Header (eigene der Adresse gehen vor).
+        val customHeaders = if (target == request.url) customHeadersFor(target) else customHeadersFor(request.url) + customHeadersFor(target)
+        customHeaders.forEach { (name, value) ->
             if (request.header(name) == null) builder.header(name, value)
         }
         // Login/Logout/Refresh tragen wie auf iOS keinen Bearer (eigene Token-Header).
         val path = request.url.encodedPath
-        val isAuthEndpoint = path.endsWith("/login") || path.endsWith("/logout") || path.endsWith("/auth/refresh")
+        val isAuthEndpoint = path.endsWith("/login") || path.endsWith("/logout") || path.endsWith("/auth/refresh") ||
+            path.endsWith("/auth/openid") || path.endsWith("/auth/openid/callback")
+        builder.tag(RedirectScope::class.java, RedirectScope(target, customHeaders.keys, isAuthEndpoint))
         if (!isAuthEndpoint && request.header("Authorization") == null) {
             activeBearer?.invoke()?.let { (origin, token) ->
                 if (CustomHeadersStore.originKey(request.url) == origin && token.isNotBlank()) {
@@ -51,10 +57,53 @@ object Net {
                 }
             }
         }
+        try {
+            chain.proceed(builder.build())
+        } catch (e: java.io.IOException) {
+            // Verbindung kam nie zustande, die Anfrage ging also nicht raus: einmal über die andere Adresse.
+            if (!isConnectFailure(e) || chain.call().isCanceled()) throw e
+            val other = ServerRoute.reresolve(request.url, failed = target) ?: throw e
+            chain.proceed(
+                builder.url(other).tag(RedirectScope::class.java, RedirectScope(other, customHeaders.keys, isAuthEndpoint)).build(),
+            )
+        }
+    }
+
+    internal fun isConnectFailure(e: java.io.IOException): Boolean = when (e) {
+        is java.net.ConnectException, is java.net.UnknownHostException, is java.net.NoRouteToHostException -> true
+        is java.net.SocketTimeoutException -> e.message.orEmpty().startsWith("failed to connect")
+        else -> false
+    }
+
+    /** Ziel der ursprünglichen Anfrage — bleibt über Umleitungen am Request hängen. */
+    private class RedirectScope(val origin: HttpUrl, val customHeaderNames: Set<String>, val isAuthEndpoint: Boolean)
+
+    /**
+     * Läuft je Sprung einer Umleitung: Custom-Header und Tokens verlassen den ursprünglichen Server nie.
+     * Anmeldung, Abmeldung und Token-Erneuerung (Passwort/Token im Inhalt) folgen gar nicht erst zu einem fremden.
+     */
+    internal val redirectGuard = Interceptor { chain ->
+        val request = chain.request()
+        val scope = request.tag(RedirectScope::class.java)
+        if (scope == null || isSameServer(scope.origin, request.url) || ServerRoute.isOwnAddress(scope.origin, request.url)) return@Interceptor chain.proceed(request)
+        if (scope.isAuthEndpoint) throw java.io.IOException(tr("The server redirected to a different address. Sign-in was stopped."))
+        val builder = request.newBuilder()
+        (scope.customHeaderNames + SENSITIVE_HEADERS).forEach { builder.removeHeader(it) }
         chain.proceed(builder.build())
     }
 
-    private const val CONNECT_TIMEOUT_SECONDS = 10L
+    private val SENSITIVE_HEADERS = listOf("Authorization", "x-refresh-token", "Cookie")
+
+    /** Gleicher Host und Port; nur der Wechsel von http auf https am selben Host zählt noch als derselbe Server. */
+    internal fun isSameServer(origin: HttpUrl, target: HttpUrl): Boolean =
+        origin.host.equals(target.host, ignoreCase = true) &&
+            ((origin.scheme == target.scheme && origin.port == target.port) || (!origin.isHttps && target.isHttps))
+
+    /**
+     * Ein ausgeschalteter Server lehnt nicht ab, er schweigt. Zusammen mit der Prüfung der zweiten Adresse
+     * ([ServerRoute], höchstens 3 s) steht so nach spätestens 8 s fest, dass keine Verbindung zustande kommt.
+     */
+    private const val CONNECT_TIMEOUT_SECONDS = 5L
     private const val READ_TIMEOUT_SECONDS = 60L
 
     private val pool = ConnectionPool()
@@ -86,10 +135,13 @@ object Net {
             .connectionPool(pool)
             .sslSocketFactory(ssl.socketFactory, trust)
             .hostnameVerifier { host, session ->
-                LocalHosts.acceptsSelfSigned(host) ||
-                    javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(host, session)
+                javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(host, session) ||
+                    (LocalHosts.acceptsSelfSigned(host) &&
+                        (runCatching { session.peerCertificates.firstOrNull() }.getOrNull() as? X509Certificate)
+                            ?.let { ServerCertificates.accepts(host, session.peerPort, it) } == true)
             }
-            .addInterceptor(serverInterceptor)
+            .addInterceptor(serverInterceptor(CustomHeadersStore::headers))
+            .addNetworkInterceptor(redirectGuard)
             .build()
     }
 
@@ -122,6 +174,7 @@ object Net {
     private fun onNetworkChanged() {
         pool.evictAll()
         dns.forgetFailures()
+        ServerRoute.recheck()
     }
 
     private fun systemTrustManager(): X509TrustManager {
@@ -161,6 +214,27 @@ object LocalHosts {
         return a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31) || (a == 100 && b in 64..127)
     }
 
+    /**
+     * Adresse, die nur im Heimnetz erreichbar ist (iOS: gleiche Regel) — ohne Tailscale (100.64/10, fd7a:115c:a1e0::/48),
+     * das auch unterwegs geht.
+     */
+    fun isHomeNetworkOnly(rawHost: String): Boolean {
+        val host = rawHost.lowercase().trim('[', ']')
+        if (host.startsWith("100.") || host.startsWith("127.") || host.startsWith("fd7a:115c:a1e0:")) return false
+        if (host == "localhost" || host == "::1") return false
+        return acceptsSelfSigned(host)
+    }
+
+    /** `http://` zu einer Adresse, die nicht erkennbar im eigenen Netz liegt: Passwort ginge offen durchs Internet. */
+    fun isUnencryptedPublicAddress(rawServer: String): Boolean {
+        val url = ServerUrl.normalize(rawServer) ?: return false
+        if (url.isHttps || acceptsSelfSigned(url.host)) return false
+        // Namen ohne Punkt und die üblichen Router-Endungen gibt es nur im lokalen Netz.
+        return url.host.contains('.') && LOCAL_SUFFIXES.none { url.host.endsWith(it) }
+    }
+
+    private val LOCAL_SUFFIXES = listOf(".lan", ".home", ".home.arpa", ".internal", ".fritz.box")
+
     private fun isLocalIPv6(host: String): Boolean {
         if (host == "::1") return true
         val first = host.split(":").firstOrNull()?.toIntOrNull(16) ?: return false
@@ -168,21 +242,26 @@ object LocalHosts {
     }
 }
 
-/** Erst Systemprüfung; eine fehlerhafte Kette wird nur für lokale Hosts akzeptiert (wie iOS). */
+/**
+ * Erst Systemprüfung; eine fehlerhafte Kette wird nur für lokale Hosts akzeptiert (wie iOS) — und dort nur mit
+ * dem beim ersten Verbinden gemerkten Zertifikat ([ServerCertificates]).
+ */
 private class LocalTrustManager(private val system: X509TrustManager) : X509ExtendedTrustManager() {
     override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String, socket: Socket?) {
-        val host = (socket as? javax.net.ssl.SSLSocket)?.handshakeSession?.peerHost ?: socket?.inetAddress?.hostAddress
-        check(chain, authType, host)
+        val session = (socket as? javax.net.ssl.SSLSocket)?.handshakeSession
+        val host = session?.peerHost ?: socket?.inetAddress?.hostAddress
+        check(chain, authType, host, session?.peerPort?.takeIf { it > 0 } ?: socket?.port ?: -1)
     }
     override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String, engine: SSLEngine?) =
-        check(chain, authType, engine?.peerHost)
-    override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) = check(chain, authType, null)
+        check(chain, authType, engine?.peerHost, engine?.peerPort ?: -1)
+    override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) = check(chain, authType, null, -1)
 
-    private fun check(chain: Array<out X509Certificate>, authType: String, host: String?) {
+    private fun check(chain: Array<out X509Certificate>, authType: String, host: String?, port: Int) {
         try {
             system.checkServerTrusted(chain, authType)
         } catch (e: Exception) {
             if (host == null || !LocalHosts.acceptsSelfSigned(host)) throw e
+            if (!ServerCertificates.accepts(host, port, chain.first())) throw ServerCertificateChangedException(e)
         }
     }
 

@@ -1,5 +1,6 @@
 package de.letzgo.abstand.player
 
+import de.letzgo.abstand.l10n.tr
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,14 +21,14 @@ object SleepTimerMetrics {
     const val MAX_RULER_MINUTES = 180
     const val MAJOR_TICK_INTERVAL = 5
 
-    fun offLabel(): String = "Off"
+    fun offLabel(): String = tr("Off")
 
-    fun minutesLabel(minutes: Int): String = if (minutes <= 0) offLabel() else "$minutes min"
+    fun minutesLabel(minutes: Int): String = if (minutes <= 0) offLabel() else tr("%1\$s min", minutes)
 
     fun chaptersMenuLabel(count: Int): String = when {
-        count <= 1 -> "End of this chapter"
-        count == 2 -> "After next chapter"
-        else -> "After ${count - 1} more chapters"
+        count <= 1 -> tr("End of this chapter")
+        count == 2 -> tr("After next chapter")
+        else -> tr("After %1\$s more chapters", count - 1)
     }
 }
 
@@ -110,6 +111,14 @@ class SleepTimer(private val clockMillis: () -> Long = System::currentTimeMillis
             isPaused = true
             setSleepEndDate(null)
         }
+    }
+
+    /** Verlängert einen aktiven Minuten-Timer um [minutes]; `false` ohne Minuten-Timer. */
+    fun extend(minutes: Int, isPlaying: Boolean): Boolean {
+        if (minutes <= 0 || _sleepTimerMode.value !is SleepTimerMode.Minutes || !isActive) return false
+        val left = displaySeconds() ?: return false
+        applyRemaining(left + minutes * 60.0, isPlaying)
+        return true
     }
 
     /** Kapitel-Timer: feuert, sobald die Wiedergabe das Ende des Ziel-Kapitels erreicht. */
@@ -227,6 +236,14 @@ class SleepTimer(private val clockMillis: () -> Long = System::currentTimeMillis
             if (chapterTarget != null) return true
             return (displaySeconds() ?: 0.0) > 0
         }
+
+    /** Schütteln wirkt in den letzten 60 s und, nach dem Ablauf, im selben Fenster wie der Restart. */
+    fun acceptsShake(): Boolean {
+        lastExpiredDate?.let { return clockMillis() - it <= GRACE_SECONDS * 1000 }
+        if (_sleepTimerMode.value !is SleepTimerMode.Minutes || isPaused) return false
+        val left = displaySeconds() ?: return false
+        return left > 0 && left <= GRACE_SECONDS
+    }
 
     /** Minuten-Timer abgelaufen (Tick / Wake)? */
     fun isWallClockExpired(): Boolean {

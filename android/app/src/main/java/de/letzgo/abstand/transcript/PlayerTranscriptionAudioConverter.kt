@@ -5,6 +5,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.util.Log
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.speech.PcmResampler
 import de.letzgo.abstand.ui.settings.DebugLogCollector
 import kotlinx.coroutines.ensureActive
@@ -16,8 +17,8 @@ import kotlin.math.max
 /** iOS: `PlayerTranscriptProducerError`. */
 class PlayerTranscriptProducerException(message: String) : Exception(message) {
     companion object {
-        fun audioUnavailable() = PlayerTranscriptProducerException("No audio source for transcription.")
-        fun conversionFailed() = PlayerTranscriptProducerException("Audio could not be prepared for transcription.")
+        fun audioUnavailable() = PlayerTranscriptProducerException(tr("No audio source for transcription."))
+        fun conversionFailed() = PlayerTranscriptProducerException(tr("Audio could not be prepared for transcription."))
     }
 }
 

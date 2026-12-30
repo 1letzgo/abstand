@@ -31,14 +31,16 @@ import de.letzgo.abstand.ui.TabDestination
 import de.letzgo.abstand.ui.TabNavigator
 import de.letzgo.abstand.ui.Theme
 import de.letzgo.abstand.ui.components.AbstandCardEmptyState
-import de.letzgo.abstand.ui.components.AbstandDialog
 import de.letzgo.abstand.ui.components.AbstandGroupedCard
 import de.letzgo.abstand.ui.components.CoverImage
+import de.letzgo.abstand.ui.components.RemoveDownloadDialog
 import de.letzgo.abstand.ui.components.ServerAdminSection
 import de.letzgo.abstand.ui.components.SettingsCardActionRow
 import de.letzgo.abstand.ui.components.SettingsCardIcon
 import de.letzgo.abstand.ui.components.SettingsCardInfoRow
 import de.letzgo.abstand.ui.components.SettingsCardNavRow
+import de.letzgo.abstand.ui.components.SettingsCardPickerRow
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.components.SettingsCardToggleRow
 import de.letzgo.abstand.ui.components.SettingsSubpageScaffold
 import java.io.File
@@ -59,7 +61,9 @@ fun LazyListScope.settingsDownloadsSections(session: SessionStore) {
 @Composable
 private fun SettingsDownloadsSection(session: SessionStore) {
     val onWifi by AppSettings.smartDownloadOnWiFi.collectAsState()
+    val onlyOnWifi by AppSettings.downloadOnlyOnWiFi.collectAsState()
     val removeFinished by AppSettings.smartDownloadRemoveWhenFinished.collectAsState()
+    val preload by AppSettings.preloadUpcomingCount.flow.collectAsState()
     val active by DownloadManager.activeItemId.collectAsState()
     val queued by DownloadManager.queuedItemIds.collectAsState()
     val completed by DownloadManager.completedDownloadCount.collectAsState()
@@ -69,27 +73,45 @@ private fun SettingsDownloadsSection(session: SessionStore) {
         savedCount = withContext(Dispatchers.IO) { DownloadsLogic.savedDownloads(session).size }
     }
     val navigator = LocalTabNavigator.current
-    ServerAdminSection("Downloads") {
+    ServerAdminSection(tr("Downloads")) {
         AbstandGroupedCard {
             SettingsCardToggleRow(
                 icon = SF.arrowDownCircle,
-                title = "Auto download on Wi‑Fi",
+                title = tr("Auto download on Wi‑Fi"),
                 checked = onWifi,
                 onCheckedChange = { AppSettings.setSmartDownloadOnWiFi(it) },
             )
         }
         AbstandGroupedCard {
             SettingsCardToggleRow(
+                icon = SF.wifi,
+                title = tr("Download over Wi‑Fi only"),
+                checked = onlyOnWifi,
+                onCheckedChange = { AppSettings.setDownloadOnlyOnWiFi(it) },
+            )
+        }
+        AbstandGroupedCard {
+            SettingsCardToggleRow(
                 icon = SF.checkmarkCircle,
-                title = "Remove download when finished",
+                title = tr("Remove download when finished"),
                 checked = removeFinished,
                 onCheckedChange = { AppSettings.setSmartDownloadRemoveWhenFinished(it) },
             )
         }
         AbstandGroupedCard {
+            SettingsCardPickerRow(
+                icon = SF.textInsert,
+                title = tr("Download upcoming titles"),
+                selection = preload,
+                options = listOf(0, 1, 2, 3),
+                label = { if (it == 0) tr("Off") else "$it" },
+                onSelect = { AppSettings.preloadUpcomingCount.set(it) },
+            )
+        }
+        AbstandGroupedCard {
             SettingsCardNavRow(
                 icon = SF.listBulletBelowRectangle,
-                title = "Manage downloads",
+                title = tr("Manage downloads"),
                 subtitle = DownloadsLogic.manageDownloadsSubtitle(savedCount, if (active != null) 1 else 0, queued.size),
                 onClick = { navigator?.push(ManageDownloadsDestination) },
             )
@@ -105,15 +127,15 @@ private fun SettingsCacheSection(session: SessionStore) {
     val hasAccount = session.cacheAccountDir() != null
     LaunchedEffect(revision) { bytes = withContext(Dispatchers.IO) { session.coverImageCacheByteCount() } }
     val label = when {
-        !hasAccount -> "Cover art is cached after you sign in."
-        bytes == 0L -> "No cover cache in use."
+        !hasAccount -> tr("Cover art is cached after you sign in.")
+        bytes == 0L -> tr("No cover cache in use.")
         else -> Formatter.formatFileSize(context, bytes)
     }
-    ServerAdminSection("Cache") {
+    ServerAdminSection(tr("Cache")) {
         AbstandGroupedCard {
             SettingsCardActionRow(
                 icon = SF.photoOnRectangleAngled,
-                title = "Clear cover cache",
+                title = tr("Clear cover cache"),
                 subtitle = label,
                 trailingIcon = SF.trash,
                 enabled = hasAccount,
@@ -142,13 +164,13 @@ data class DownloadManageRow(
 
 /** Reine Hilfen der Download-Verwaltung (testbar). */
 object DownloadsLogic {
-    /** iOS: `manageDownloadsSubtitle` — „3 saved · 1 pending“. */
+    /** iOS: `manageDownloadsSubtitle` — „3 downloaded · 1 pending“. */
     fun manageDownloadsSubtitle(saved: Int, active: Int, queued: Int): String? {
         if (saved == 0 && active == 0 && queued == 0) return null
         val parts = mutableListOf<String>()
-        if (saved > 0) parts += "$saved saved"
+        if (saved > 0) parts += tr("%1\$s downloaded", saved)
         val inFlight = active + queued
-        if (inFlight > 0) parts += "$inFlight pending"
+        if (inFlight > 0) parts += tr("%1\$s pending", inFlight)
         return parts.joinToString(" · ").ifEmpty { null }
     }
 
@@ -182,7 +204,7 @@ object DownloadsLogic {
                     storageId = d.storageItemId,
                     libraryItemId = d.manifest.libraryItemId,
                     episodeId = d.manifest.episodeId,
-                    title = d.manifest.displayTitle ?: "Unknown title",
+                    title = d.manifest.displayTitle ?: tr("Unknown title"),
                     author = d.manifest.displayAuthor,
                     savedAtEpoch = d.manifest.savedAtEpoch,
                     totalDuration = d.manifest.totalDuration,
@@ -220,10 +242,10 @@ fun SettingsDownloadsManageScreen(onBack: () -> Unit, model: AppModel = AppModel
     }
     val totalBytes = rows.sumOf { it.byteCount }
 
-    SettingsSubpageScaffold(title = "Downloads", onBack = onBack) {
+    SettingsSubpageScaffold(title = tr("Downloads"), onBack = onBack) {
         if (active != null || queued.isNotEmpty()) {
             item(key = "inProgress") {
-                ServerAdminSection("In progress") {
+                ServerAdminSection(tr("In progress")) {
                     active?.let { id ->
                         AbstandGroupedCard {
                             DownloadManageActiveRow(id, progress, isQueued = false, onCancel = { remove(id) })
@@ -238,18 +260,18 @@ fun SettingsDownloadsManageScreen(onBack: () -> Unit, model: AppModel = AppModel
             }
         }
         item(key = "savedTitle") {
-            ServerAdminSection("Saved offline") {
+            ServerAdminSection(tr("Downloaded")) {
                 if (rows.isEmpty()) {
                     AbstandGroupedCard {
                         AbstandCardEmptyState(
-                            title = "No downloads yet.",
-                            message = "Downloads appear here once you save an audiobook or episode offline.",
+                            title = tr("No downloads yet."),
+                            message = tr("Download an audiobook or episode to listen without a connection."),
                         )
                     }
                 } else {
                     if (totalBytes > 0) {
                         AbstandGroupedCard {
-                            SettingsCardInfoRow(icon = SF.internaldrive, title = "Total storage", subtitle = Formatter.formatFileSize(context, totalBytes))
+                            SettingsCardInfoRow(icon = SF.internaldrive, title = tr("Total storage"), subtitle = Formatter.formatFileSize(context, totalBytes))
                         }
                     }
                     rows.forEach { row ->
@@ -269,7 +291,7 @@ private fun DownloadManageActiveRow(storageId: String, progress: Double, isQueue
     val palette = Theme.palette
     val entry = remember(storageId) { DownloadManager.catalogEntry(storageId) }
     AbstandListRow(
-        title = entry?.title?.ifEmpty { null } ?: if (isQueued) "Waiting…" else "Downloading…",
+        title = entry?.title?.ifEmpty { null } ?: if (isQueued) tr("Waiting…") else tr("Downloading…"),
         subtitle = entry?.subtitle,
         titleStyle = AppType.titleMedium,
         titleMaxLines = 2,
@@ -279,16 +301,16 @@ private fun DownloadManageActiveRow(storageId: String, progress: Double, isQueue
         },
         below = {
             when {
-                isQueued -> Text("Queued", style = AppType.labelSmall, color = Theme.accent)
+                isQueued -> Text(tr("Queued"), style = AppType.labelSmall, color = Theme.accent)
                 // Balken nur bei Hörbüchern — Podcast-Folgen springen meist von 0 auf fertig.
-                entry?.isPodcastEpisode != true -> AbstandProgressBar(progress, Modifier.padding(top = AppTheme.Layout.hairlineWidth), contentDescription = "Downloading")
-                else -> Text("Downloading…", style = AppType.labelSmall, color = palette.textSecondary)
+                entry?.isPodcastEpisode != true -> AbstandProgressBar(progress, Modifier.padding(top = AppTheme.Layout.hairlineWidth), contentDescription = tr("Downloading"))
+                else -> Text(tr("Downloading…"), style = AppType.labelSmall, color = palette.textSecondary)
             }
         },
     ) {
         AbstandIconButton(
             SF.xmarkCircleFill,
-            if (isQueued) "Remove from queue" else "Cancel download",
+            tr("Cancel download"),
             onClick = onCancel,
             tint = palette.textSecondary,
         )
@@ -314,17 +336,10 @@ private fun DownloadManageSavedRow(row: DownloadManageRow, onDelete: () -> Unit)
         },
     ) {
         Text(Formatter.formatFileSize(context, row.byteCount), style = AppType.bodySmall, color = palette.textSecondary)
-        AbstandIconButton(SF.trash, "Delete download", onClick = { confirm = true }, tint = AppTheme.danger)
+        AbstandIconButton(SF.trash, tr("Remove download"), onClick = { confirm = true }, tint = AppTheme.danger)
     }
     if (confirm) {
-        AbstandDialog(
-            title = "Delete \"${row.title}\"?",
-            onDismiss = { confirm = false },
-            message = "This removes the offline copy from this device. The item stays on your server.",
-            confirmLabel = "Delete",
-            destructive = true,
-            onConfirm = onDelete,
-        )
+        RemoveDownloadDialog(onConfirm = onDelete, onDismiss = { confirm = false })
     }
 }
 

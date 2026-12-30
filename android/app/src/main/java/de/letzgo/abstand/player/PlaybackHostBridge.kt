@@ -5,6 +5,7 @@ import de.letzgo.abstand.data.AbsProgressPatch
 import de.letzgo.abstand.data.AbsUserMediaProgress
 import de.letzgo.abstand.data.swiftTrim
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.l10n.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,16 +36,27 @@ class PlaybackHostBridge(
             maybeRecordActivePlaybackProgressPeriodically()
         }
         player.onLocalPlaybackWithoutSessionSync = { snapshot -> syncLocalDownloadedPlaybackToServer(snapshot) }
+        player.listeningStorageKey = { host.offlineListeningStorageKey }
+        player.onUndeliveredListening = { snapshot ->
+            OfflineListeningStore.add(snapshot, snapshot.storageKey ?: host.offlineListeningStorageKey)
+        }
+        player.onServerRequestFailed = {
+            // Die Stelle gehört ab jetzt zum Ungesendeten, auch wenn die App gleich beendet wird.
+            if (!host.isClearingSessionState) recordActivePlaybackProgressLocally(markPendingServerSync = true)
+            host.verifyServerReachable()
+        }
+        player.resolveStartPosition = host::resolvedStartPosition
+        player.newerServerPosition = host::newerServerPosition
         player.onAudiobookPlaybackCompleted = {
             val bookId = player.activeBook.value?.id
             if (bookId != null && player.activePlaybackEpisodeId.value == null) {
-                scope.launch { host.markPlaybackFinished(bookId, null) }
+                scope.launch { host.handlePlaybackCompleted(bookId, null) }
             }
         }
         player.onPodcastEpisodePlaybackCompleted = {
             val bookId = player.activeBook.value?.id
             val ep = player.activePlaybackEpisodeId.value
-            if (bookId != null && ep != null) scope.launch { host.markPlaybackFinished(bookId, ep) }
+            if (bookId != null && ep != null) scope.launch { host.handlePlaybackCompleted(bookId, ep) }
         }
     }
 
@@ -68,9 +80,9 @@ class PlaybackHostBridge(
             libraryItemId = book.id,
             libraryId = book.libraryId,
             episodeId = ep,
-            episodeTitle = epTitle.ifEmpty { "Episode" },
-            showTitle = "Podcast",
-            authorLine = authors.ifEmpty { "Podcast" },
+            episodeTitle = epTitle.ifEmpty { tr("Episode") },
+            showTitle = tr("Podcast"),
+            authorLine = authors.ifEmpty { tr("Podcast") },
             duration = book.media.duration ?: 0.0,
             publishedAt = null,
         )
@@ -92,7 +104,7 @@ class PlaybackHostBridge(
     fun recordActivePlaybackProgressLocally(markPendingServerSync: Boolean? = null) {
         val book = player.activeBook.value ?: return
         val dur = player.totalDuration.value
-        if (dur <= 0) return
+        if (dur <= 0 || !player.hasLoadedPosition) return
         val key = activePlaybackProgressLookupKey() ?: return
         val ep = player.activePlaybackEpisodeId.value?.swiftTrim()?.ifEmpty { null }
         val position = player.globalPosition.value
@@ -119,7 +131,7 @@ class PlaybackHostBridge(
     }
 
     /**
-     * iOS: `syncLocalDownloadedPlaybackToServer(_:)` — lokal sichern, dann PATCH oder Offline-Hörzeit. Titel und
+     * iOS: `syncLocalDownloadedPlaybackToServer(_:)` — lokal sichern, dann Position und Hörzeit senden. Titel und
      * Werte kommen explizit aus dem [snapshot] — beim Abriss ist der Player schon geleert.
      */
     suspend fun syncLocalDownloadedPlaybackToServer(snapshot: PlaybackController.LocalPlaybackSyncSnapshot) {
@@ -132,38 +144,38 @@ class PlaybackHostBridge(
         val ep = epRaw.ifEmpty { null }
         // Gleicher Trenner wie `progressLookupKey`.
         val progressKey = if (ep == null) itemId else "$itemId-$ep"
-        val timeListened = snapshot.timeListened
         val isStillActive = player.activeBook.value?.id?.swiftTrim() == itemId &&
             player.activePlaybackEpisodeId.value?.swiftTrim().orEmpty() == epRaw
         if (isStillActive) recordActivePlaybackProgressLocally(markPendingServerSync = true)
         // Scope vor dem ersten Suspend festhalten — ein Account-Wechsel währenddessen darf die Sekunden nicht dem
         // neuen Account gutschreiben.
-        val storageKey = host.pendingOfflineListeningStorageKey
+        val storageKey = snapshot.storageKey ?: host.offlineListeningStorageKey
         val epoch = host.accountSessionEpoch
-        val client = host.apiClient
-        if (!host.mayUseServerNetwork || !host.isNetworkReachable || client == null) {
-            PendingOfflineListening.add(progressKey, timeListened, storageKey)
-            return
-        }
-        // Inzwischen läuft für denselben Titel eine Play-Session — die übernimmt Hörzeit und Position.
-        if (isStillActive && player.isRemotePlaySessionActive) return
         val dur = if (snapshot.duration > 0) snapshot.duration else if (isStillActive) player.totalDuration.value else 0.0
-        if (dur <= 0) {
-            PendingOfflineListening.add(progressKey, timeListened, storageKey)
-            return
-        }
         val pos = maxOf(0.0, snapshot.position)
-        val prog = (pos / dur).coerceIn(0.0, 1.0)
-        try {
-            client.patchProgress(itemId, ep, AbsProgressPatch(currentTime = pos, duration = dur, progress = prog))
-            // Pending-Keys sind je Account persistiert — nach einem Wechsel nicht im neuen Set löschen.
-            if (epoch == host.accountSessionEpoch && storageKey == host.pendingOfflineListeningStorageKey) {
-                host.clearPendingLocalProgressSync(progressKey)
+        // Erst merken, dann senden: Hörzeit geht auch dann nicht verloren, wenn der Server gleich ausfällt.
+        OfflineListeningStore.add(snapshot.copy(position = pos, duration = dur), storageKey)
+        val client = host.apiClient
+        if (!host.mayUseServerNetwork || !host.isNetworkReachable || client == null || storageKey != host.offlineListeningStorageKey) return
+        // Inzwischen läuft für denselben Titel eine Play-Session — die übernimmt die Position.
+        if (!(isStillActive && player.isRemotePlaySessionActive) && dur > 0) {
+            try {
+                client.patchProgress(itemId, ep, AbsProgressPatch(currentTime = pos, duration = dur, progress = (pos / dur).coerceIn(0.0, 1.0)))
+                if (isStillActive) player.noteSentPosition(itemId, ep, pos)
+                // Pending-Keys sind je Account persistiert — nach einem Wechsel nicht im neuen Set löschen.
+                if (epoch == host.accountSessionEpoch && storageKey == host.offlineListeningStorageKey) {
+                    host.clearPendingLocalProgressSync(progressKey)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (PlaybackController.isTransientNetworkError(e)) host.verifyServerReachable()
+                return
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            PendingOfflineListening.add(progressKey, timeListened, storageKey)
+        }
+        // Während der Wiedergabe minutenweise, bei Pause oder Titelwechsel sofort.
+        if (!isStillActive || !player.isPlaying.value || OfflineListeningStore.load(storageKey).unsentSeconds >= FLUSH_AFTER_SECONDS) {
+            flushPendingOfflineListeningTime()
         }
     }
 
@@ -174,21 +186,18 @@ class PlaybackHostBridge(
     fun parkLocalPlaybackBeforeSessionClear() {
         if (player.activeBook.value == null || !player.isPlaybackFromOfflineDownload || player.isRemotePlaySessionActive) return
         recordActivePlaybackProgressLocally(markPendingServerSync = true)
-        val leftover = player.consumePendingListenSeconds()
-        val key = activePlaybackProgressLookupKey() ?: return
-        PendingOfflineListening.add(key, leftover, host.pendingOfflineListeningStorageKey)
+        val snapshot = player.consumePendingListening() ?: return
+        OfflineListeningStore.add(snapshot, snapshot.storageKey ?: host.offlineListeningStorageKey)
     }
 
     /** iOS: `flushPendingOfflineListeningTime` — gespeicherte Offline-Hörzeit nachsenden (Scope vorab festgehalten). */
     suspend fun flushPendingOfflineListeningTime() {
         val client = host.apiClient ?: return
         if (!host.isNetworkReachable || !host.mayUseServerNetwork) return
-        val storageKey = host.pendingOfflineListeningStorageKey
+        val storageKey = host.offlineListeningStorageKey
         val epoch = host.accountSessionEpoch
-        PendingOfflineListening.flush(
-            client, storageKey, migrateLegacy = host.hasCompleteAccountScope,
-            isCurrent = { host.accountSessionEpoch == epoch && host.apiClient === client },
-        ) { host.progress(it) }
+        host.migrateLegacyOfflineListening()
+        OfflineListeningStore.flush(client, storageKey) { host.accountSessionEpoch == epoch && host.apiClient === client }
     }
 
     /** iOS: `handleSmartDownloadPlaybackTick` — nach ≥ 3 min Wiedergabe im WLAN einmal herunterladen. */
@@ -218,6 +227,7 @@ class PlaybackHostBridge(
     companion object {
         /** iOS: `periodicPlaybackProgressSaveInterval` (5 s). */
         const val PERIODIC_PROGRESS_SAVE_INTERVAL_MS = 5_000L
+        private const val FLUSH_AFTER_SECONDS = 60
 
         /**
          * iOS: `progressForOptimisticAudiobook` / `…PodcastEpisode` — vorhandene Zeile fortschreiben

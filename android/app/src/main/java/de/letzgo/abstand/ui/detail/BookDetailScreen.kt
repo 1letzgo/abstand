@@ -1,5 +1,11 @@
 package de.letzgo.abstand.ui.detail
 
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
+import de.letzgo.abstand.model.UpNextItem
+import de.letzgo.abstand.ui.player.UpNextMenuItems
+import de.letzgo.abstand.ui.playlists.AddToListSheet
+import de.letzgo.abstand.data.TitleListTarget
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -91,6 +97,8 @@ fun BookDetailScreen(
     var descriptionExpanded by rememberSaveable(itemId) { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<BookDetailConfirm?>(null) }
     var isDeleting by remember { mutableStateOf(false) }
+    var addTarget by remember { mutableStateOf<TitleListTarget?>(null) }
+    addTarget?.let { AddToListSheet(it, onDismiss = { addTarget = null }) }
 
     val progressMap by model.progress.progressByItemId.collectAsState()
     val reachable by session.isNetworkReachable.collectAsState()
@@ -151,6 +159,7 @@ fun BookDetailScreen(
                 onMatchMetadata = onMatchMetadata?.let { cb -> { cb(book) } },
                 onEditChapters = onEditChapters?.let { cb -> { cb(book) } },
                 onDelete = { confirm = BookDetailConfirm.Delete },
+                onAddTo = (book.libraryId?.trim()?.ifEmpty { null } ?: session.booksCatalogLibrary?.id)?.let { lib -> { addTarget = TitleListTarget(lib, book.id, null, book.displayTitle) } },
             )
         },
     ) { padding ->
@@ -179,7 +188,7 @@ fun BookDetailScreen(
                                 DetailHeroMediaAction(
                                     id = "play",
                                     markIcon = if (isListenFinished) SF.arrowUturnBackward else SF.checkmark,
-                                    markAccessibilityLabel = if (isListenFinished) "Mark as not finished" else "Mark as finished",
+                                    markAccessibilityLabel = if (isListenFinished) tr("Mark as not finished") else tr("Mark as finished"),
                                     markEnabled = true,
                                     onMark = { confirm = if (isListenFinished) BookDetailConfirm.MarkUnfinished else BookDetailConfirm.MarkFinished },
                                     kind = if (isCurrent && isPlaying) DetailHeroPrimaryKind.Pause else DetailHeroPrimaryKind.Play,
@@ -201,7 +210,7 @@ fun BookDetailScreen(
                                 DetailHeroMediaAction(
                                     id = "read",
                                     markIcon = if (isEbookReadFinished) SF.arrowUturnBackward else SF.checkmark,
-                                    markAccessibilityLabel = if (isEbookReadFinished) "Mark as not read" else "Mark as read",
+                                    markAccessibilityLabel = if (isEbookReadFinished) tr("Mark as not read") else tr("Mark as read"),
                                     markEnabled = ebookFormat != null,
                                     onMark = { confirm = if (isEbookReadFinished) BookDetailConfirm.ResetEbook else BookDetailConfirm.MarkEbookRead },
                                     kind = DetailHeroPrimaryKind.Read,
@@ -274,25 +283,28 @@ fun BookDetailScreen(
             },
         )
     }
-    if (isDeleting) AbstandBlockingProgressDialog("Deleting book") // iOS: `deletingBookPopup`
+    if (isDeleting) AbstandBlockingProgressDialog(tr("Deleting book")) // iOS: `deletingBookPopup`
 }
 
 /** iOS: die Bestätigungs-Alerts von `BookDetailView`. */
-private enum class BookDetailConfirm(val title: String, val confirmLabel: String, val destructive: Boolean) {
-    DiscardProgress("Reset listening progress?", "Reset", true),
-    MarkFinished("Mark as finished?", "Mark as finished", false),
-    MarkUnfinished("Mark as not finished?", "Mark as not finished", false),
-    MarkEbookRead("Mark as read?", "Mark as read", false),
-    ResetEbook("Mark as not read?", "Mark as not read", true),
-    Delete("Delete book?", "Delete including file", true);
+private enum class BookDetailConfirm(private val titleKey: String, private val confirmLabelKey: String, val destructive: Boolean) {
+    DiscardProgress(trKey("Reset listening progress?"), trKey("Reset"), true),
+    MarkFinished(trKey("Mark as finished?"), trKey("Mark as finished"), false),
+    MarkUnfinished(trKey("Mark as not finished?"), trKey("Mark as not finished"), false),
+    MarkEbookRead(trKey("Mark as read?"), trKey("Mark as read"), false),
+    ResetEbook(trKey("Mark as not read?"), trKey("Mark as not read"), true),
+    Delete(trKey("Delete book?"), trKey("Delete including file"), true);
+
+    val title: String get() = tr(titleKey)
+    val confirmLabel: String get() = tr(confirmLabelKey)
 
     fun message(title: String): String = when (this) {
-        DiscardProgress -> "This removes your saved position and listening sessions for this book. You cannot undo this."
-        MarkFinished -> "Your current position will be saved as complete."
-        MarkUnfinished -> "You can resume from your saved position."
-        MarkEbookRead -> "Your reading progress will be saved as complete."
-        ResetEbook -> "This resets your saved eBook position. You cannot undo this."
-        Delete -> "\"$title\" will be deleted on the server including its files. Local downloads will be removed. You cannot undo this."
+        DiscardProgress -> tr("This removes your saved position and listening sessions for this book. You cannot undo this.")
+        MarkFinished -> tr("Your current position will be saved as complete.")
+        MarkUnfinished -> tr("You can resume from your saved position.")
+        MarkEbookRead -> tr("Your reading progress will be saved as complete.")
+        ResetEbook -> tr("This resets your saved eBook position. You cannot undo this.")
+        Delete -> tr("\"%1\$s\" will be deleted on the server including its files. Local downloads will be removed. You cannot undo this.", title)
     }
 }
 
@@ -312,10 +324,12 @@ private fun androidx.compose.foundation.layout.RowScope.BookDetailToolbar(
     onMatchMetadata: (() -> Unit)?,
     onEditChapters: (() -> Unit)?,
     onDelete: () -> Unit,
+    /** iOS: „Add to…“ — `null`, solange die Bibliothek unbekannt ist. */
+    onAddTo: (() -> Unit)?,
     model: AppModel = AppModel.shared,
 ) {
     val catalog = model.catalog
-    AbstandIconButton(SF.squareAndArrowUp, "Share", onClick = onShare, enabled = enabled, tint = Theme.palette.textSecondary)
+    AbstandIconButton(SF.squareAndArrowUp, tr("Share"), onClick = onShare, enabled = enabled, tint = Theme.palette.textSecondary)
     val storageId = catalog.downloadStorageIdForLibraryItem(book.id) ?: book.id
     if (!isPureEbook) {
         DetailToolbarDownloadItem(
@@ -326,20 +340,25 @@ private fun androidx.compose.foundation.layout.RowScope.BookDetailToolbar(
         )
     }
     AbstandIconButton(
-        SF.clockArrowCirclepath, "Reset listening progress", onClick = onReset, enabled = enabled && canDiscard,
+        SF.clockArrowCirclepath, tr("Reset listening progress"), onClick = onReset, enabled = enabled && canDiscard,
         tint = if (canDiscard) AppTheme.danger else Theme.palette.textSecondary,
     )
     val adminItems = listOfNotNull(
-        onEditMetadata?.let { Triple("Edit Metadata", SF.pencil, it) },
-        onMatchMetadata?.let { Triple("Match Metadata", SF.magnifyingglass, it) },
-        onEditChapters?.let { Triple("Edit Chapters", SF.listBulletBelowRectangle, it) },
+        onEditMetadata?.let { Triple(tr("Edit metadata"), SF.pencil, it) },
+        onMatchMetadata?.let { Triple(tr("Match metadata"), SF.magnifyingglass, it) },
+        onEditChapters?.let { Triple(tr("Edit chapters"), SF.listBulletBelowRectangle, it) },
     )
-    if (showsAdminMenu && (adminItems.isNotEmpty() || isRoot)) {
-        AbstandMenuButton(SF.ellipsisCircle, "More actions", enabled = enabled && reachable, tint = Theme.palette.textSecondary) {
+    val showsAdminItems = showsAdminMenu && (adminItems.isNotEmpty() || isRoot)
+    if (onAddTo != null || showsAdminItems || !isPureEbook) {
+        AbstandMenuButton(SF.ellipsisCircle, tr("More actions"), enabled = enabled, tint = Theme.palette.textSecondary) {
+            if (!isPureEbook) UpNextMenuItems(UpNextItem.of(book))
+            if (onAddTo != null) item(tr("Add to…"), onAddTo, icon = SF.musicNoteList, enabled = reachable)
+            if (!showsAdminItems || !reachable) return@AbstandMenuButton
+            if (onAddTo != null || !isPureEbook) divider()
             adminItems.forEach { (title, icon, action) -> item(title, action, icon = icon) }
             if (isRoot) {
                 if (adminItems.isNotEmpty()) divider()
-                item("Delete book", onDelete, icon = SF.trash, destructive = true)
+                item(tr("Delete book"), onDelete, icon = SF.trash, destructive = true)
             }
         }
     }
@@ -378,11 +397,11 @@ private fun BookDetailMetaSections(
         verticalArrangement = Arrangement.spacedBy(DetailMetaLayoutMetrics.sectionCardSpacing),
     ) {
         if (about != null) {
-            DetailSectionCard { DetailMetaField("Description") { DetailMetaExpandableTextBlock(about, descriptionExpanded, onToggleDescription) } }
+            DetailSectionCard { DetailMetaField(tr("Description")) { DetailMetaExpandableTextBlock(about, descriptionExpanded, onToggleDescription) } }
         }
         if (book.isPlayableAudiobook && narrators.isNotEmpty()) {
             DetailSectionCard {
-                DetailMetaField(if (narrators.size == 1) "Narrator" else "Narrators") {
+                DetailMetaField(if (narrators.size == 1) tr("Narrator") else tr("Narrators")) {
                     Column(verticalArrangement = Arrangement.spacedBy(DetailMetaLayoutMetrics.linkRowSpacing)) {
                         narrators.forEach { n -> DetailMetaLink(n) { onOpenEntity(BooksEntityDetailNav.Kind.NARRATOR, n, n, null) } }
                     }
@@ -391,7 +410,7 @@ private fun BookDetailMetaSections(
         }
         if (BookDetailLogic.hasSeriesContent(m)) {
             DetailSectionCard {
-                DetailMetaField("Series") {
+                DetailMetaField(tr("Series")) {
                     val list = m.series.orEmpty()
                     if (list.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(DetailMetaLayoutMetrics.linkRowSpacing)) {
@@ -404,11 +423,11 @@ private fun BookDetailMetaSections(
             }
         }
         if (publishedLine != null) {
-            DetailSectionCard { DetailMetaField("Published") { DetailMetaTextBlock(publishedLine) } }
+            DetailSectionCard { DetailMetaField(tr("Published")) { DetailMetaTextBlock(publishedLine) } }
         }
         if (genres.isNotEmpty()) {
             DetailSectionCard {
-                DetailMetaField("Genres") {
+                DetailMetaField(tr("Genres")) {
                     Column(verticalArrangement = Arrangement.spacedBy(DetailMetaLayoutMetrics.linkRowSpacing)) {
                         genres.forEach { g ->
                             DetailMetaLink(g) {
@@ -422,7 +441,7 @@ private fun BookDetailMetaSections(
         }
         if (tags.isNotEmpty()) {
             DetailSectionCard {
-                DetailMetaField("Tags") {
+                DetailMetaField(tr("Tags")) {
                     Column(verticalArrangement = Arrangement.spacedBy(DetailMetaLayoutMetrics.linkRowSpacing)) {
                         tags.forEach { t ->
                             DetailMetaLink(t) {
@@ -436,18 +455,18 @@ private fun BookDetailMetaSections(
         }
         if (book.isPlayableAudiobook) {
             if (book.media.chapters.orEmpty().isNotEmpty()) {
-                DetailMetaDisclosure("Chapters", chaptersExpanded, onToggleChapters) {
+                DetailMetaDisclosure(tr("Chapters"), chaptersExpanded, onToggleChapters) {
                     BookChapterList(book, progress) { ch -> onPlayFrom(ch.start) }
                 }
             }
-            DetailMetaDisclosure("Bookmarks", bookmarksExpanded, onToggleBookmarks) {
+            DetailMetaDisclosure(tr("Bookmarks"), bookmarksExpanded, onToggleBookmarks) {
                 AudiobookBookmarkList(book.id, onJumpToBookmark, model)
             }
-            DetailMetaDisclosure("Listening history", sessionsExpanded, onToggleSessions) {
+            DetailMetaDisclosure(tr("Listening history"), sessionsExpanded, onToggleSessions) {
                 ListeningHistorySessionList(
                     sessions, reachable,
-                    emptyOnlineText = "No listening sessions recorded for this book yet.",
-                    emptyOfflineText = "No listening history cached yet.",
+                    emptyOnlineText = tr("No listening sessions recorded for this book yet."),
+                    emptyOfflineText = tr("No listening history cached yet."),
                     onJump = { s -> onPlayFrom(s.startTime) },
                 )
             }

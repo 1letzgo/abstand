@@ -9,6 +9,8 @@ import de.letzgo.abstand.data.AbsSearchResponse
 import de.letzgo.abstand.data.AbsSearchSeriesRow
 import de.letzgo.abstand.data.localizedCaseInsensitiveCompare
 import de.letzgo.abstand.data.swiftTrim
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 
 /**
  * Ergebnis der einheitlichen Suche (iOS: `searchBooks`/`searchAuthors`/`searchNarrators`/
@@ -37,9 +39,11 @@ data class SearchResults(
 enum class SearchStatus { Prompt, TooShort, Loading, NoResults, Results }
 
 /** Sektionen in iOS-Reihenfolge (`BooksSearchBrowseView` + `PodcastLibrarySearchResultsView`). */
-enum class SearchSection(val title: String) {
-    Books("Books"), Authors("Authors"), Series("Series"), Narrators("Narrators"), Tags("Tags"), Genres("Genres"),
-    Shows("Shows"), Episodes("Episodes"),
+enum class SearchSection(private val titleKey: String) {
+    Books(trKey("Books")), Authors(trKey("Authors")), Series(trKey("Series")), Narrators(trKey("Narrators")), Tags(trKey("Tags")), Genres(trKey("Genres")),
+    Shows(trKey("Shows")), Episodes(trKey("Episodes"));
+
+    val title: String get() = tr(titleKey)
 }
 
 /** Reine Such-Logik (Gruppierung, Mehrbibliotheks-Merge, lokale Treffer) — JUnit-testbar. */

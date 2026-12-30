@@ -2,6 +2,7 @@ package de.letzgo.abstand.ui.library
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.LibraryCatalogQuickFilter
 import de.letzgo.abstand.logic.SortMenuField
 import de.letzgo.abstand.ui.SF
@@ -20,13 +21,13 @@ fun <F : SortMenuField> AbstandSortToolbarMenu(
     onSortFieldChange: (F) -> Unit,
     onSortDescendingChange: (Boolean) -> Unit,
 ) {
-    AbstandMenuButton(SF.arrowUpArrowDown, "Sort", pill = true) {
-        picker(fields, sortField, { it.menuTitle }, onSortFieldChange, title = "Sort by")
+    AbstandMenuButton(SF.arrowUpArrowDown, tr("Sort"), pill = true) {
+        picker(fields, sortField, { it.menuTitle }, onSortFieldChange, title = tr("Sort by"))
         if (!sortField.suppressesSortOrderPicker) {
             divider()
             picker(
-                listOf(false, true), sortDescending, { if (it) "Descending" else "Ascending" }, onSortDescendingChange,
-                title = "Order", icon = { if (it) SF.arrowDown else SF.arrowUp },
+                listOf(false, true), sortDescending, { if (it) tr("Descending") else tr("Ascending") }, onSortDescendingChange,
+                title = tr("Order"), icon = { if (it) SF.arrowDown else SF.arrowUp },
             )
         }
     }
@@ -49,11 +50,11 @@ fun BooksCatalogFilterToolbarMenu(
 ) {
     AbstandMenuButton(
         if (isActive) SF.line3HorizontalDecreaseCircleFill else SF.line3HorizontalDecreaseCircle,
-        "Filter",
+        tr("Filter"),
         pill = true,
         active = isActive,
     ) {
-        item("All", onClear, icon = SF.line3HorizontalDecreaseCircle, selected = isAllFilterActive, selectable = true)
+        item(tr("All"), onClear, icon = SF.line3HorizontalDecreaseCircle, selected = isAllFilterActive, selectable = true)
         listOf(LibraryCatalogQuickFilter.IN_PROGRESS, LibraryCatalogQuickFilter.FINISHED, LibraryCatalogQuickFilter.NOT_STARTED).forEach { f ->
             item(f.menuTitle, { onSelect(f) }, icon = f.icon, selected = quickFilter == f, selectable = true)
         }

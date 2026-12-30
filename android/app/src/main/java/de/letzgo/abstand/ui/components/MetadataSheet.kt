@@ -26,6 +26,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppTheme.CardElevation
 import de.letzgo.abstand.ui.DetailMetaLabelIcon
@@ -183,7 +184,7 @@ fun <T> MetadataSheetMenuPicker(
 
 /** iOS: `MetadataSheetSearchButton` — Suchaktion über volle Kartenbreite (Prominent-Stil). */
 @Composable
-fun MetadataSheetSearchButton(onClick: () -> Unit, title: String = "Search", enabled: Boolean = true) {
+fun MetadataSheetSearchButton(onClick: () -> Unit, title: String = tr("Search"), enabled: Boolean = true) {
     AbstandProminentButton(title, onClick, Modifier.fillMaxWidth(), icon = SF.magnifyingglass, enabled = enabled)
 }
 

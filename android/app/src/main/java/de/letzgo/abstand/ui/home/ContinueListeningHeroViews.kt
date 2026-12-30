@@ -1,7 +1,6 @@
 package de.letzgo.abstand.ui.home
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,8 +40,10 @@ import de.letzgo.abstand.data.AbsPodcastEpisodeListItem
 import de.letzgo.abstand.data.AbsStartShelfMergedRow
 import de.letzgo.abstand.data.AbsStartShelfSection
 import de.letzgo.abstand.data.AbsUserMediaProgress
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.NowPlayingState
+import de.letzgo.abstand.model.UpNextItem
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.LocalAbstandCardShadowEnabled
@@ -50,16 +51,19 @@ import de.letzgo.abstand.ui.LocalTabNavigator
 import de.letzgo.abstand.ui.SF
 import de.letzgo.abstand.ui.Theme
 import de.letzgo.abstand.ui.components.AbstandCardBottomProgress
-import de.letzgo.abstand.ui.components.CoverImage
-import de.letzgo.abstand.ui.components.CoverImageContentMode
-import de.letzgo.abstand.ui.components.LibraryRowCollapsedMetaLine
-import de.letzgo.abstand.ui.components.abstandHeroCardOutline
-import de.letzgo.abstand.ui.destinations.BookDetailDestination
-import de.letzgo.abstand.ui.destinations.EpisodeDestination
-import de.letzgo.abstand.ui.formatPlaybackDurationShortHuman
 import de.letzgo.abstand.ui.components.AbstandCoverDownloadBadge
 import de.letzgo.abstand.ui.components.AbstandCoverPillIcon
 import de.letzgo.abstand.ui.components.AbstandPlayPill
+import de.letzgo.abstand.ui.components.CoverImage
+import de.letzgo.abstand.ui.components.CoverImageContentMode
+import de.letzgo.abstand.ui.components.LibraryRowCollapsedMetaLine
+import de.letzgo.abstand.ui.components.LocalCardLongClick
+import de.letzgo.abstand.ui.components.abstandHeroCardOutline
+import de.letzgo.abstand.ui.components.cardClickable
+import de.letzgo.abstand.ui.destinations.BookDetailDestination
+import de.letzgo.abstand.ui.destinations.EpisodeDestination
+import de.letzgo.abstand.ui.formatPlaybackDurationShortHuman
+import de.letzgo.abstand.ui.player.UpNextLongPress
 
 /** Reine Rechenlogik der Continue-Hero-Karten (Restzeit in der Play-Pille, Fortschrittsbalken). */
 object ContinueHeroMath {
@@ -129,7 +133,7 @@ enum class HeroMediaType { Audiobook, Podcast }
 fun ContinueListeningHeroTypePill(type: HeroMediaType) {
     AbstandCoverPillIcon(
         if (type == HeroMediaType.Audiobook) SF.bookFill else SF.micFill,
-        contentDescription = if (type == HeroMediaType.Audiobook) "Audiobook" else "Podcast",
+        contentDescription = if (type == HeroMediaType.Audiobook) tr("Audiobook") else tr("Podcast"),
     )
 }
 
@@ -170,7 +174,7 @@ fun ContinueListeningHeroMetadataBlock(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(AppTheme.Layout.continueHeroMetadataTitleFixedHeight)
-                .clickable(onClick = onTitleTap),
+                .cardClickable(onTitleTap, LocalCardLongClick.current),
         )
         LibraryRowCollapsedMetaLine(
             label = detailLabel,
@@ -257,7 +261,7 @@ private fun ContinueHeroCardScaffold(
                 itemId = coverItemId,
                 contentMode = CoverImageContentMode.Fit,
                 contentDescription = title,
-                modifier = Modifier.fillMaxSize().clip(coverShape).clickable(onClick = onOpen),
+                modifier = Modifier.fillMaxSize().clip(coverShape).cardClickable(onOpen, LocalCardLongClick.current),
             )
             Box(
                 Modifier
@@ -302,25 +306,27 @@ private fun ContinueHeroCardScaffold(
 fun ContinueListeningHeroBookCard(book: AbsBook, cardWidth: Dp) {
     val navigator = LocalTabNavigator.current
     val progress = rememberProgress(book.id)
-    ContinueHeroCardScaffold(
-        coverItemId = book.id,
-        cardWidth = cardWidth,
-        type = HeroMediaType.Audiobook,
-        title = book.displayTitle,
-        detailLabel = "Author",
-        detailValue = ContinueHeroMath.authorLine(book),
-        progress01 = ContinueHeroMath.bookProgress(progress),
-        downloadItemId = book.id,
-        downloadEpisodeId = null,
-        onOpen = { navigator?.push(BookDetailDestination(book.id)) },
-    ) { cardTint ->
-        ContinueHeroPlayPill(
-            itemId = book.id,
-            episodeId = null,
-            caption = formatPlaybackDurationShortHuman(ContinueHeroMath.bookRemainingSeconds(book.media.duration, progress)),
-            isFinished = progress?.isFinished == true,
-            cardTint = cardTint,
-        )
+    UpNextLongPress(UpNextItem.of(book)) {
+        ContinueHeroCardScaffold(
+            coverItemId = book.id,
+            cardWidth = cardWidth,
+            type = HeroMediaType.Audiobook,
+            title = book.displayTitle,
+            detailLabel = tr("Author"),
+            detailValue = ContinueHeroMath.authorLine(book),
+            progress01 = ContinueHeroMath.bookProgress(progress),
+            downloadItemId = book.id,
+            downloadEpisodeId = null,
+            onOpen = { navigator?.push(BookDetailDestination(book.id)) },
+        ) { cardTint ->
+            ContinueHeroPlayPill(
+                itemId = book.id,
+                episodeId = null,
+                caption = formatPlaybackDurationShortHuman(ContinueHeroMath.bookRemainingSeconds(book.media.duration, progress)),
+                isFinished = progress?.isFinished == true,
+                cardTint = cardTint,
+            )
+        }
     }
 }
 
@@ -329,25 +335,27 @@ fun ContinueListeningHeroBookCard(book: AbsBook, cardWidth: Dp) {
 fun ContinueListeningHeroPodcastCard(episode: AbsPodcastEpisodeListItem, cardWidth: Dp) {
     val navigator = LocalTabNavigator.current
     val progress = rememberProgress(episode.progressLookupKey)
-    ContinueHeroCardScaffold(
-        coverItemId = episode.libraryItemId,
-        cardWidth = cardWidth,
-        type = HeroMediaType.Podcast,
-        title = episode.episodeTitle,
-        detailLabel = "Show",
-        detailValue = episode.showTitle,
-        progress01 = ContinueHeroMath.episodeProgress(episode.duration, progress),
-        downloadItemId = episode.libraryItemId,
-        downloadEpisodeId = episode.episodeId,
-        onOpen = { navigator?.push(EpisodeDestination(episode.libraryItemId, episode.episodeId)) },
-    ) { cardTint ->
-        ContinueHeroPlayPill(
-            itemId = episode.libraryItemId,
-            episodeId = episode.episodeId,
-            caption = formatPlaybackDurationShortHuman(ContinueHeroMath.episodeRemainingSeconds(episode.duration, progress)),
-            isFinished = progress?.isFinished == true,
-            cardTint = cardTint,
-        )
+    UpNextLongPress(UpNextItem.of(episode)) {
+        ContinueHeroCardScaffold(
+            coverItemId = episode.libraryItemId,
+            cardWidth = cardWidth,
+            type = HeroMediaType.Podcast,
+            title = episode.episodeTitle,
+            detailLabel = tr("Show"),
+            detailValue = episode.showTitle,
+            progress01 = ContinueHeroMath.episodeProgress(episode.duration, progress),
+            downloadItemId = episode.libraryItemId,
+            downloadEpisodeId = episode.episodeId,
+            onOpen = { navigator?.push(EpisodeDestination(episode.libraryItemId, episode.episodeId)) },
+        ) { cardTint ->
+            ContinueHeroPlayPill(
+                itemId = episode.libraryItemId,
+                episodeId = episode.episodeId,
+                caption = formatPlaybackDurationShortHuman(ContinueHeroMath.episodeRemainingSeconds(episode.duration, progress)),
+                isFinished = progress?.isFinished == true,
+                cardTint = cardTint,
+            )
+        }
     }
 }
 

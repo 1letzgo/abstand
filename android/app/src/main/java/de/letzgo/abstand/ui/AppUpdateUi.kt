@@ -13,6 +13,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import de.letzgo.abstand.data.AppUpdate
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.components.AbstandDialog
 import de.letzgo.abstand.ui.components.AbstandProgressBar
 import kotlinx.coroutines.launch
@@ -54,16 +55,16 @@ fun AppUpdateDialog(release: AppUpdate.Release, onDismiss: () -> Unit) {
     }
 
     AbstandDialog(
-        title = "New version available",
+        title = tr("New version available"),
         onDismiss = {
             if (downloading) return@AbstandDialog
             if (file == null) AppUpdate.skip(release)
             onDismiss()
         },
         confirmLabel = when {
-            file != null -> "Install"
-            error != null -> "Try again"
-            else -> "Update"
+            file != null -> tr("Install")
+            error != null -> tr("Try again")
+            else -> tr("Update")
         },
         onConfirm = {
             val apk = file
@@ -76,13 +77,13 @@ fun AppUpdateDialog(release: AppUpdate.Release, onDismiss: () -> Unit) {
                     progress = null
                     runCatching { AppUpdate.download(context, release) { progress = it } }
                         .onSuccess { file = it; installOrAsk(it) }
-                        .onFailure { error = it.message ?: "The new version could not be downloaded." }
+                        .onFailure { error = it.message ?: tr("The new version could not be downloaded.") }
                     downloading = false
                 }
             }
         },
         confirmEnabled = !downloading,
-        dismissLabel = if (downloading) null else "Later",
+        dismissLabel = if (downloading) null else tr("Later"),
         dismissOnConfirm = false,
     ) {
         Text(release.name, style = AppType.titleSmall, color = palette.textPrimary)
@@ -90,15 +91,15 @@ fun AppUpdateDialog(release: AppUpdate.Release, onDismiss: () -> Unit) {
         when {
             error != null -> Text(error!!, style = AppType.bodyMedium, color = AppTheme.danger)
             downloading -> {
-                Text("Downloading…", style = AppType.bodyMedium, color = palette.textSecondary)
+                Text(tr("Downloading…"), style = AppType.bodyMedium, color = palette.textSecondary)
                 AbstandProgressBar((progress ?: 0f).toDouble())
             }
             waitingForPermission -> Text(
-                "Allow abstand to install apps in the Android settings, then come back.",
+                tr("Allow abstand to install apps in the Android settings, then come back."),
                 style = AppType.bodyMedium, color = palette.textSecondary,
             )
             file != null -> Text(
-                "Downloaded. Android will ask whether to install the new version.",
+                tr("Downloaded. Android will ask whether to install the new version."),
                 style = AppType.bodyMedium, color = palette.textSecondary,
             )
         }

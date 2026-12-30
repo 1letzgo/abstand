@@ -2,33 +2,29 @@ package de.letzgo.abstand.ui.search
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.logic.CatalogLogic
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.MainTab
 import de.letzgo.abstand.model.SearchLogic
 import de.letzgo.abstand.model.SearchResults
 import de.letzgo.abstand.model.SearchSection
 import de.letzgo.abstand.model.SearchStatus
+import de.letzgo.abstand.model.UpNextItem
 import de.letzgo.abstand.ui.AppTheme
-import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.LocalTabNavigator
 import de.letzgo.abstand.ui.SF
 import de.letzgo.abstand.ui.TabNavigator
-import de.letzgo.abstand.ui.Theme
-import de.letzgo.abstand.ui.library.BrowseEntityRowCard
-import de.letzgo.abstand.logic.CatalogLogic
 import de.letzgo.abstand.ui.components.AbstandEmptyScreen
 import de.letzgo.abstand.ui.components.AbstandLoadingSpinner
 import de.letzgo.abstand.ui.components.AbstandSearchField
@@ -44,6 +40,8 @@ import de.letzgo.abstand.ui.destinations.SeriesDestination
 import de.letzgo.abstand.ui.destinations.TagDestination
 import de.letzgo.abstand.ui.formatPlaybackTime
 import de.letzgo.abstand.ui.home.seriesCoverBookIds
+import de.letzgo.abstand.ui.library.BrowseEntityRowCard
+import de.letzgo.abstand.ui.player.UpNextLongPress
 
 /**
  * iOS: `SearchTabRootView` — ein Suchtext durchsucht Bücher und Podcasts zugleich. iOS nutzt das
@@ -68,7 +66,7 @@ fun SearchTabRoot(model: AppModel = AppModel.shared) {
             AbstandSearchField(
                 query = query,
                 onQueryChange = search::updateQuery,
-                placeholder = "Title, author, show, episode…",
+                placeholder = tr("Title, author, show, episode…"),
                 onSubmit = {
                     focus.clearFocus()
                     search.submit()
@@ -83,9 +81,21 @@ fun SearchTabRoot(model: AppModel = AppModel.shared) {
     ) { padding ->
         when (status) {
             SearchStatus.Prompt -> AbstandEmptyScreen(
-                title = "Search",
+                title = tr("Search"),
                 icon = SF.magnifyingglass,
-                description = "Search your audiobooks and podcasts at once.",
+                description = tr("Search your audiobooks and podcasts at once."),
+                modifier = Modifier.padding(padding),
+            )
+            SearchStatus.TooShort -> AbstandEmptyScreen(
+                title = tr("Search"),
+                icon = SF.magnifyingglass,
+                description = tr("Enter at least three characters."),
+                modifier = Modifier.padding(padding),
+            )
+            SearchStatus.NoResults -> AbstandEmptyScreen(
+                title = tr("No results"),
+                icon = SF.magnifyingglass,
+                description = tr("Check the spelling or try another word."),
                 modifier = Modifier.padding(padding),
             )
             else -> LazyColumn(
@@ -94,26 +104,12 @@ fun SearchTabRoot(model: AppModel = AppModel.shared) {
                 verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing),
             ) {
                 when (status) {
-                    SearchStatus.TooShort -> item(key = "too-short") { SearchStatusText("Enter at least three characters.") }
                     SearchStatus.Loading -> item(key = "loading") { AbstandLoadingSpinner() }
-                    SearchStatus.NoResults -> item(key = "no-results") { SearchStatusText("No results.") }
                     else -> searchResultSections(results, showPodcasts, navigator)
                 }
             }
         }
     }
-}
-
-/** iOS: Hinweistext unter dem Suchfeld (`subheadline`, `textSecondary`, zentriert, `blockSpacing`). */
-@Composable
-private fun SearchStatusText(text: String) {
-    Text(
-        text,
-        style = AppType.bodyMedium,
-        color = Theme.palette.textSecondary,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(AppTheme.Layout.blockSpacing),
-    )
 }
 
 /** iOS: `BooksSearchBrowseView` + `PodcastLibrarySearchResultsView`. */
@@ -127,19 +123,21 @@ private fun LazyListScope.searchResultSections(results: SearchResults, showPodca
         }
         when (section) {
             SearchSection.Books -> items(results.books, key = { "book-${it.id}" }) { book ->
-                BrowseEntityRowCard(
-                    title = book.displayTitle,
-                    detailLabel = "Duration",
-                    detailValue = book.media.duration?.takeIf { it > 0 }?.let(::formatPlaybackTime),
-                    authorLine = book.displayAuthorsCardLine,
-                    coverItemId = book.id,
-                    onClick = { navigator?.push(BookDetailDestination(book.id)) },
-                )
+                UpNextLongPress(UpNextItem.of(book).takeIf { !book.isPureEbookLibraryItem }) {
+                    BrowseEntityRowCard(
+                        title = book.displayTitle,
+                        detailLabel = tr("Duration"),
+                        detailValue = book.media.duration?.takeIf { it > 0 }?.let(::formatPlaybackTime),
+                        authorLine = book.displayAuthorsCardLine,
+                        coverItemId = book.id,
+                        onClick = { navigator?.push(BookDetailDestination(book.id)) },
+                    )
+                }
             }
             SearchSection.Authors -> items(results.authors, key = { "author-${it.id}" }) { a ->
                 BrowseEntityRowCard(
                     title = a.name,
-                    detailLabel = "Books",
+                    detailLabel = tr("Books"),
                     detailValue = a.numBooks?.toString(),
                     authorImageId = a.id,
                     onClick = { navigator?.push(AuthorDestination(a.id, a.name)) },
@@ -148,7 +146,7 @@ private fun LazyListScope.searchResultSections(results: SearchResults, showPodca
             SearchSection.Series -> items(results.series, key = { "series-${it.id}" }) { s ->
                 BrowseEntityRowCard(
                     title = s.name,
-                    detailLabel = "Books",
+                    detailLabel = tr("Books"),
                     detailValue = s.books?.size?.toString(),
                     authorLine = s.cardAuthorsLine,
                     coverItemId = seriesCoverBookIds(s.books).firstOrNull(),
@@ -158,7 +156,7 @@ private fun LazyListScope.searchResultSections(results: SearchResults, showPodca
             SearchSection.Narrators -> items(results.narrators, key = { "narrator-${it.name}" }) { n ->
                 BrowseEntityRowCard(
                     title = n.name,
-                    detailLabel = "Books",
+                    detailLabel = tr("Books"),
                     detailValue = n.numBooks?.toString(),
                     placeholderIcon = SF.personWave2Fill,
                     onClick = { navigator?.push(NarratorDestination(n.name)) },
@@ -167,7 +165,7 @@ private fun LazyListScope.searchResultSections(results: SearchResults, showPodca
             SearchSection.Tags -> items(results.tags, key = { "tag-${it.name}" }) { t ->
                 BrowseEntityRowCard(
                     title = t.name,
-                    detailLabel = "Books",
+                    detailLabel = tr("Books"),
                     detailValue = CatalogLogic.booksCountLine(t.numItems) ?: t.numItems?.toString(),
                     placeholderIcon = SF.tagFill,
                     onClick = { navigator?.push(TagDestination(t.name)) },
@@ -176,7 +174,7 @@ private fun LazyListScope.searchResultSections(results: SearchResults, showPodca
             SearchSection.Genres -> items(results.genres, key = { "genre-${it.name}" }) { g ->
                 BrowseEntityRowCard(
                     title = g.name,
-                    detailLabel = "Books",
+                    detailLabel = tr("Books"),
                     detailValue = CatalogLogic.booksCountLine(g.numItems) ?: g.numItems?.toString(),
                     placeholderIcon = SF.sparkles,
                     onClick = { navigator?.push(GenreDestination(g.name)) },
@@ -185,7 +183,7 @@ private fun LazyListScope.searchResultSections(results: SearchResults, showPodca
             SearchSection.Shows -> items(results.podcastShows, key = { "show-${it.id}" }) { show ->
                 BrowseEntityRowCard(
                     title = show.displayTitle,
-                    detailLabel = "Author",
+                    detailLabel = tr("Author"),
                     detailValue = show.displayAuthorsCardLine,
                     coverItemId = show.id,
                     placeholderIcon = SF.micFill,
@@ -193,14 +191,16 @@ private fun LazyListScope.searchResultSections(results: SearchResults, showPodca
                 )
             }
             SearchSection.Episodes -> items(results.podcastEpisodes, key = { "episode-${it.progressLookupKey}" }) { ep ->
-                BrowseEntityRowCard(
-                    title = ep.episodeTitle,
-                    detailLabel = "Show",
-                    detailValue = ep.showTitle,
-                    coverItemId = ep.libraryItemId,
-                    placeholderIcon = SF.micFill,
-                    onClick = { navigator?.push(EpisodeDestination(ep.libraryItemId, ep.episodeId)) },
-                )
+                UpNextLongPress(UpNextItem.of(ep)) {
+                    BrowseEntityRowCard(
+                        title = ep.episodeTitle,
+                        detailLabel = tr("Show"),
+                        detailValue = ep.showTitle,
+                        coverItemId = ep.libraryItemId,
+                        placeholderIcon = SF.micFill,
+                        onClick = { navigator?.push(EpisodeDestination(ep.libraryItemId, ep.episodeId)) },
+                    )
+                }
             }
         }
     }

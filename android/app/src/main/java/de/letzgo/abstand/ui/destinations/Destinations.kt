@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import de.letzgo.abstand.data.AbsPodcastEpisodeListItem
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.BooksEntityDetailNav
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.MainTab
@@ -52,7 +53,7 @@ data class PodcastShowDestination(val itemId: String) : TabDestination {
             navigator.pop()
             model.session.selectMainTab(MainTab.podcasts)
         }
-        DetailScaffold(onBack = { navigator.pop() }, title = "Podcast") { padding ->
+        DetailScaffold(onBack = { navigator.pop() }, title = tr("Podcast")) { padding ->
             AbstandLoadingSpinner(Modifier.padding(padding))
         }
     }
@@ -75,8 +76,8 @@ data class EpisodeDestination(val itemId: String, val episodeId: String) : TabDe
         if (ep != null) {
             PodcastEpisodeDetailView(ep, navigator)
         } else {
-            DetailScaffold(onBack = { navigator.pop() }, title = "Episode") { padding ->
-                AbstandEmptyScreen(title = "Episode unavailable", icon = SF.waveform, modifier = Modifier.padding(padding))
+            DetailScaffold(onBack = { navigator.pop() }, title = tr("Episode")) { padding ->
+                AbstandEmptyScreen(title = tr("Episode unavailable"), icon = SF.waveform, modifier = Modifier.padding(padding))
             }
         }
     }

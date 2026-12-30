@@ -3,7 +3,9 @@ package de.letzgo.abstand.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -15,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
@@ -24,6 +27,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppColorPalette
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppTheme.CardElevation
@@ -69,8 +73,17 @@ fun Modifier.abstandCardChrome(
         .clip(shape)
         .background(fill)
         .border(AppTheme.Layout.hairlineWidth, rule, shape)
-        .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+        .let { if (onClick != null) it.cardClickable(onClick, LocalCardLongClick.current) else it }
 }
+
+/** Langes Drücken auf die nächste Karte (Menü eines Titels); gesetzt von `UpNextLongPress`. */
+val LocalCardLongClick = compositionLocalOf<(() -> Unit)?> { null }
+
+/** Tippen öffnet, langes Drücken zeigt das Menü. */
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.cardClickable(onClick: () -> Unit, onLongClick: (() -> Unit)?): Modifier =
+    if (onLongClick == null) clickable(onClick = onClick)
+    else combinedClickable(onLongClickLabel = tr("More actions"), onLongClick = onLongClick, onClick = onClick)
 
 /** iOS: `abstandCardListRowFrame(alignment:)` — volle Breite, Mindesthöhe `listRowMinHeight`. */
 fun Modifier.abstandCardListRowFrame(): Modifier =
@@ -106,7 +119,11 @@ fun AbstandCard(
     val el = CardDefaults.outlinedCardElevation(
         defaultElevation = dp, pressedElevation = dp, focusedElevation = dp, hoveredElevation = dp, draggedElevation = dp,
     )
-    if (onClick != null) {
+    val onLongClick = LocalCardLongClick.current
+    if (onClick != null && onLongClick != null) {
+        // `OutlinedCard(onClick)` kennt kein langes Drücken.
+        OutlinedCard(modifier = modifier.clip(shape).cardClickable(onClick, onLongClick), shape = shape, colors = colors, elevation = el, border = border, content = content)
+    } else if (onClick != null) {
         OutlinedCard(onClick = onClick, modifier = modifier, shape = shape, colors = colors, elevation = el, border = border, content = content)
     } else {
         OutlinedCard(modifier = modifier, shape = shape, colors = colors, elevation = el, border = border, content = content)

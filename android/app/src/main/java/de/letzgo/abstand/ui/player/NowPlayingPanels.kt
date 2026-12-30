@@ -45,6 +45,7 @@ import de.letzgo.abstand.data.AbsBook
 import de.letzgo.abstand.data.AbsChapter
 import de.letzgo.abstand.data.AbsListeningSession
 import de.letzgo.abstand.data.absPlainText
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.BookChapterPlayState
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.PlayerWiring
@@ -69,7 +70,7 @@ import de.letzgo.abstand.ui.components.AbstandListRow
 import de.letzgo.abstand.ui.components.AbstandIconButtonStyle
 
 /** iOS: `FullPlayerCoverPanel` — was den Cover-Bereich ersetzt (+ Read-along, iOS: Teleprompter-Zustand). */
-enum class FullPlayerCoverPanel { artwork, description, bookmarks, chapters, sessions, sleepTimer, playbackRate, equalizer, readAlong }
+enum class FullPlayerCoverPanel { artwork, description, bookmarks, chapters, sessions, upNext, sleepTimer, playbackRate, equalizer, readAlong }
 
 /**
  * iOS: `FullPlayerCoverOverlayButton` — runder Panel-Knopf. Mit Cover-Tint ([LocalDetailSectionCardBackground])
@@ -188,9 +189,9 @@ fun DescriptionPanel(book: AbsBook) {
     val text = remember(book.id, book.media.metadata.description) {
         book.media.metadata.descriptionPlain?.trim()?.ifEmpty { null } ?: absPlainText(book.media.metadata.description).trim()
     }
-    PlayerPanelScaffold("Description") {
+    PlayerPanelScaffold(tr("Description")) {
         if (text.isEmpty()) {
-            AbstandCardEmptyState("No description", Modifier.padding(horizontal = AppTheme.Layout.cardPadding))
+            AbstandCardEmptyState(tr("No description"), Modifier.padding(horizontal = AppTheme.Layout.cardPadding))
         } else {
             Text(
                 text,
@@ -218,9 +219,9 @@ fun ChaptersPanel(wiring: PlayerWiring) {
     val progress = book?.id?.let { progressMap[it] }
     val current = (ordinal - 1).coerceAtLeast(0)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (current - 2).coerceAtLeast(0))
-    PlayerPanelScaffold("Chapters") {
+    PlayerPanelScaffold(tr("Chapters")) {
     if (chapters.isEmpty()) {
-        AbstandCardEmptyState("No chapters available.", Modifier.padding(horizontal = AppTheme.Layout.cardPadding))
+        AbstandCardEmptyState(tr("No chapters available."), Modifier.padding(horizontal = AppTheme.Layout.cardPadding))
         return@PlayerPanelScaffold
     }
     LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -248,7 +249,7 @@ private fun PlayerChapterRow(chapter: AbsChapter, playState: BookChapterPlayStat
         verticalPadding = AppTheme.Layout.withinSectionSpacing,
         modifier = Modifier
             .padding(horizontal = AppTheme.Layout.cardPadding)
-            .semantics(mergeDescendants = true) { contentDescription = "Play from chapter ${chapter.title}" },
+            .semantics(mergeDescendants = true) { contentDescription = tr("Play from chapter %1\$s", chapter.title) },
     ) {
         when (playState) {
             BookChapterPlayState.Completed -> Icon(SF.checkmarkCircleFill, contentDescription = null, tint = accent)
@@ -270,14 +271,14 @@ fun SessionsPanel(wiring: PlayerWiring, isEpisode: Boolean) {
     val episodeId by wiring.player.activePlaybackEpisodeId.collectAsState()
     var sessions by remember(book?.id, episodeId) { mutableStateOf<List<AbsListeningSession>>(emptyList()) }
     LaunchedEffect(book?.id, episodeId) { sessions = wiring.loadListeningSessionsForActivePlayback() }
-    PlayerPanelScaffold("Listening history") {
+    PlayerPanelScaffold(tr("Listening history")) {
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
         .padding(start = AppTheme.Layout.cardPadding, end = AppTheme.Layout.cardPadding, bottom = AppTheme.Layout.cardPadding)) {
         ListeningHistorySessionList(
             sessions = sessions,
             isNetworkReachable = reachable,
-            emptyOnlineText = if (isEpisode) "No listening sessions recorded for this episode yet." else "No listening sessions recorded for this book yet.",
-            emptyOfflineText = "No listening history cached yet.",
+            emptyOnlineText = if (isEpisode) tr("No listening sessions recorded for this episode yet.") else tr("No listening sessions recorded for this book yet."),
+            emptyOfflineText = tr("No listening history cached yet."),
             onJump = wiring::playFromListeningSessionStart,
         )
     }
@@ -295,37 +296,37 @@ fun BookmarksPanel(wiring: PlayerWiring, audiobookId: String) {
     var deleting by remember { mutableStateOf<AbsAudioBookmark?>(null) }
     var busy by remember { mutableStateOf(false) }
 
-    PlayerPanelScaffold("Bookmarks") {
+    PlayerPanelScaffold(tr("Bookmarks")) {
         if (list.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                AbstandCardEmptyState("No bookmarks", Modifier.padding(AppTheme.Layout.cardPadding), message = "Add a bookmark at the current position.")
+                AbstandCardEmptyState(tr("No bookmarks"), Modifier.padding(AppTheme.Layout.cardPadding), message = tr("Add a bookmark at the current position."))
             }
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 itemsIndexed(list, key = { _, b -> b.id }) { _, b ->
                     AbstandListRow(
-                        title = b.title.ifBlank { "Bookmark" },
+                        title = b.title.ifBlank { tr("Bookmark") },
                         subtitle = formatPlaybackTime(b.time.toDouble()),
                         onClick = { scope.launch { LibraryPlayback.jumpToBookmark(context, b, autoPlay = true) } },
                         titleMaxLines = 2,
                         modifier = Modifier.padding(start = AppTheme.Layout.cardPadding),
                     ) {
-                        AbstandIconButton(SF.trash, "Delete bookmark", onClick = { deleting = b }, tint = AppTheme.danger)
+                        AbstandIconButton(SF.trash, tr("Delete bookmark"), onClick = { deleting = b }, tint = AppTheme.danger)
                     }
                 }
             }
         }
         Row(Modifier.fillMaxWidth().padding(AppTheme.Layout.cardPadding), horizontalArrangement = Arrangement.End) {
-            AbstandProminentButton(text = "Add", icon = SF.plus, onClick = { adding = true }, isBusy = busy)
+            AbstandProminentButton(text = tr("Add"), icon = SF.plus, onClick = { adding = true }, isBusy = busy)
         }
     }
 
     if (adding) {
         var title by remember { mutableStateOf("") }
         AbstandDialog(
-            title = "Add Bookmark",
+            title = tr("Add bookmark"),
             onDismiss = { adding = false },
-            confirmLabel = "Add",
+            confirmLabel = tr("Add"),
             onConfirm = {
                 busy = true
                 scope.launch {
@@ -334,15 +335,15 @@ fun BookmarksPanel(wiring: PlayerWiring, audiobookId: String) {
                 }
             },
         ) {
-            AbstandInsetTextField(value = title, placeholder = "Title (optional)", label = "Bookmark title", onValueChange = { title = it })
+            AbstandInsetTextField(value = title, placeholder = tr("Title (optional)"), label = tr("Bookmark title"), onValueChange = { title = it })
         }
     }
     deleting?.let { b ->
         AbstandDialog(
-            title = "Delete Bookmark?",
+            title = tr("Delete bookmark?"),
             onDismiss = { deleting = null },
             message = b.title.ifBlank { formatPlaybackTime(b.time.toDouble()) },
-            confirmLabel = "Delete",
+            confirmLabel = tr("Delete"),
             destructive = true,
             dismissOnConfirm = false,
             onConfirm = {

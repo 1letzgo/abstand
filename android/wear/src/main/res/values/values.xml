@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@array/android_wear_capabilities">
+    <color name="ic_launcher_background">#E3E8E8</color>
+    <!-- Daran erkennt die Handy-App die Uhr mit abstand (watchlink/WatchProtocol.kt). -->
+    <string-array name="android_wear_capabilities" translatable="false">
+        <item>abstand_watch</item>
+    </string-array>
+</resources>

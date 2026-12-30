@@ -1,5 +1,7 @@
 package de.letzgo.abstand.data
 
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import de.letzgo.abstand.store.EbookLocalStore
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -108,7 +110,7 @@ data class AbsBookMediaMetadata(
             val trimmedAuthor = authorLine.swiftTrim()
             val noAuthor = trimmedAuthor.isEmpty() || trimmedAuthor == "—"
             return AbsBookMediaMetadata(
-                title = offlineTitle.ifEmpty { "Audiobook" },
+                title = offlineTitle.ifEmpty { tr("Audiobook") },
                 authorName = if (noAuthor) null else trimmedAuthor,
                 authors = if (noAuthor) null else trimmedAuthor.split(",").map { it.swiftTrim() }.filter { it.isNotEmpty() }
                     .mapIndexed { i, n -> AbsAuthor(id = "offline-$i", name = n) },
@@ -296,21 +298,23 @@ object AbsMetadataProvidersResponseSerializer : SwiftObjectSerializer<AbsMetadat
 }
 
 /** iOS: `ABSMatchField` — einzeln wählbares Metadaten-Feld für den Match-Apply-Dialog. */
-enum class AbsMatchField(val rawValue: String, val label: String) {
-    title("title", "Title"),
-    subtitle("subtitle", "Subtitle"),
-    author("author", "Author"),
-    narrator("narrator", "Narrator"),
-    description("description", "Description"),
-    publisher("publisher", "Publisher"),
-    publishedYear("publishedYear", "Published Year"),
-    asin("asin", "ASIN"),
-    isbn("isbn", "ISBN"),
-    language("language", "Language"),
-    genres("genres", "Genres"),
-    tags("tags", "Tags"),
-    series("series", "Series"),
-    cover("cover", "Cover");
+enum class AbsMatchField(val rawValue: String, private val labelKey: String) {
+    title("title", trKey("Title")),
+    subtitle("subtitle", trKey("Subtitle")),
+    author("author", trKey("Author")),
+    narrator("narrator", trKey("Narrator")),
+    description("description", trKey("Description")),
+    publisher("publisher", trKey("Publisher")),
+    publishedYear("publishedYear", trKey("Published Year")),
+    asin("asin", trKey("ASIN")),
+    isbn("isbn", trKey("ISBN")),
+    language("language", trKey("Language")),
+    genres("genres", trKey("Genres")),
+    tags("tags", trKey("Tags")),
+    series("series", trKey("Series")),
+    cover("cover", trKey("Cover"));
+
+    val label: String get() = tr(labelKey)
 
     val id: String get() = rawValue
 }
@@ -454,6 +458,10 @@ data class AbsAudioTrack(
     val title: String?,
     /** Bibliotheksdatei-Inode (ABS); ermöglicht direkten Download statt Session-Stream. */
     val ino: String? = null,
+    /** Dateigröße (`metadata.size`) für die Speicherprüfung vor dem Download; `null`, wenn der Server keine nennt. */
+    val sizeBytes: Long? = null,
+    /** Nur Android: Dateityp für Chromecast (`audio/mp4` …). */
+    val mimeType: String? = null,
 )
 
 object AbsAudioTrackSerializer : SwiftObjectSerializer<AbsAudioTrack>("ABSAudioTrack") {
@@ -470,8 +478,10 @@ object AbsAudioTrackSerializer : SwiftObjectSerializer<AbsAudioTrack>("ABSAudioT
         val duration = c.double("duration")
         val title = c.stringOrNull("title")
         var ino = inoOf(c)
-        if (ino == null) c.tryNested("metadata")?.let { ino = inoOf(it) }
-        return AbsAudioTrack(index, startOffset, duration, title, ino)
+        val metadata = c.tryNested("metadata")
+        if (ino == null) metadata?.let { ino = inoOf(it) }
+        val size = runCatching { c.longOrNull("size") ?: metadata?.longOrNull("size") }.getOrNull()
+        return AbsAudioTrack(index, startOffset, duration, title, ino, size, c.tryString("mimeType")?.takeIf { it.isNotEmpty() })
     }
 
     /** Handgeschrieben: `metadata` ist nur ein Decoder-Fallback (verschachteltes `ino`). */
@@ -481,6 +491,8 @@ object AbsAudioTrackSerializer : SwiftObjectSerializer<AbsAudioTrack>("ABSAudioT
         put("duration", JsonPrimitive(v.duration))
         putIfPresent("title", v.title)
         putIfPresent("ino", v.ino)
+        v.sizeBytes?.let { put("size", JsonPrimitive(it)) }
+        putIfPresent("mimeType", v.mimeType)
     }
 }
 
@@ -1106,7 +1118,7 @@ data class AbsBook(
 
         /** Hörbuch nur aus lokalem [AbsDownloadManifest] (Offline-Liste / Wiedergabe ohne Item-API). */
         fun fromDownloadManifest(m: AbsDownloadManifest): AbsBook {
-            val title = m.displayTitle.trimmedOrEmpty().ifEmpty { "Audiobook" }
+            val title = m.displayTitle.trimmedOrEmpty().ifEmpty { tr("Audiobook") }
             val authorLine = m.displayAuthor.trimmedOrEmpty().ifEmpty { "—" }
             val trackModels = m.tracks.map { row ->
                 AbsAudioTrack(index = row.index, startOffset = row.startOffset, duration = row.duration, title = row.title, ino = null)

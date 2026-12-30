@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import de.letzgo.abstand.data.AbsStartShelfLocalization
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.HomeShelfLogic
 import de.letzgo.abstand.model.StartCategoryRow
@@ -51,8 +52,8 @@ fun HomeShelvesSettingsScreen(onBack: () -> Unit) {
     val rows by home.startSettingsCategoryList.collectAsState()
     val disabled by home.startDisabledCategories.collectAsState()
     LaunchedEffect(Unit) { home.refreshStartSettingsCategoryListLabels() }
-    SettingsSubpageScaffold(title = "Home", onBack = onBack, spacing = AppTheme.Layout.withinSectionSpacing) {
-        item(key = "title") { TabContentSectionTitle("Home") }
+    SettingsSubpageScaffold(title = tr("Home"), onBack = onBack, spacing = AppTheme.Layout.withinSectionSpacing) {
+        item(key = "title") { TabContentSectionTitle(tr("Home")) }
         items(rows, key = { it.category }) { row ->
             val index = rows.indexOf(row)
             HomeShelfSettingsCard(
@@ -96,7 +97,7 @@ private fun HomeShelfSettingsCard(
             if (!isContinue) {
                 AbstandIconButton(
                     SF.arrowUp,
-                    "Move up",
+                    tr("Move up"),
                     onClick = { onMove(-1) },
                     enabled = canMoveUp,
                     size = AppTheme.Layout.compactIconButtonSize,
@@ -104,7 +105,7 @@ private fun HomeShelfSettingsCard(
                 )
                 AbstandIconButton(
                     SF.arrowDown,
-                    "Move down",
+                    tr("Move down"),
                     onClick = { onMove(1) },
                     enabled = canMoveDown,
                     size = AppTheme.Layout.compactIconButtonSize,

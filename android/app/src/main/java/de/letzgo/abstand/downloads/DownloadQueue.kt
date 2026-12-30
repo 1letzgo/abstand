@@ -31,12 +31,15 @@ class DownloadQueue<T>(private val keyOf: (T) -> String) {
         return true
     }
 
-    /** Nächsten Eintrag aktiv setzen, sofern keiner läuft (iOS: `startNextQueuedDownload`). */
-    fun takeNext(): T? {
+    /**
+     * Nächsten Eintrag aktiv setzen, sofern keiner läuft (iOS: `startNextQueuedDownload`). [eligible] überspringt
+     * Einträge, die gerade nicht dran sind (anderes Konto, in diesem Lauf schon gescheitert) — sie bleiben stehen.
+     */
+    fun takeNext(eligible: (T) -> Boolean = { true }): T? {
         if (active != null) return null
-        val next = waiting.removeFirstOrNull() ?: return null
-        active = next
-        return next
+        val idx = waiting.indexOfFirst(eligible)
+        if (idx < 0) return null
+        return waiting.removeAt(idx).also { active = it }
     }
 
     /** Aktiven Lauf beenden (Erfolg, Fehler oder Abbruch). */
@@ -51,10 +54,22 @@ class DownloadQueue<T>(private val keyOf: (T) -> String) {
     }
 
     /** Unterbrochener Worker (System-Stopp): aktiven Eintrag wieder vorn einreihen. */
-    fun requeueActiveAtFront() {
+    fun requeueActiveAtFront(update: (T) -> T = { it }) {
         val a = active ?: return
         active = null
-        waiting.addFirst(a)
+        waiting.addFirst(update(a))
+    }
+
+    /** Wartende Einträge ändern (z. B. Versuchszähler zurücksetzen). */
+    fun updateQueued(update: (T) -> T) {
+        for (i in waiting.indices) waiting[i] = update(waiting[i])
+    }
+
+    /** Wartende Einträge entfernen, auf die [predicate] zutrifft; liefert die entfernten. */
+    fun removeQueuedWhere(predicate: (T) -> Boolean): List<T> {
+        val removed = waiting.filter(predicate)
+        waiting.removeAll(removed)
+        return removed
     }
 
     /** Persistenz: aktiver Eintrag zuerst, dann die Warteschlange. */
@@ -82,7 +97,14 @@ data class QueuedDownloadRecord(
     /** Anzeige vor dem Manifest (iOS: `pendingDownloadCatalog`). */
     val title: String? = null,
     val subtitle: String? = null,
-)
+    /** Konto, für das geladen wird — läuft nur, solange es aktiv ist. `null` = Eintrag einer älteren Version. */
+    val accountKey: String? = null,
+    /** Vorübergehend gescheiterte Läufe seit dem letzten Netzwechsel. */
+    val attempts: Int = 0,
+) {
+    /** Darf der Eintrag unter [activeAccountKey] laufen? Altbestand ohne Konto gehört dem aktiven. */
+    fun belongsTo(activeAccountKey: String?): Boolean = accountKey == null || accountKey == activeAccountKey
+}
 
 /** iOS: `DownloadWIP` (`download-wip.json`) — fertige Spuren für Wiederaufnahme nach Abbruch. */
 @Serializable

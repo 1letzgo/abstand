@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.Theme
 
@@ -50,7 +51,7 @@ fun AbstandProgressBar(
     trackColor: Color = Theme.palette.progressTrack,
     fillColor: Color = Theme.accent,
     shape: Shape = CircleShape,
-    contentDescription: String = "Progress",
+    contentDescription: String = tr("Progress"),
 ) {
     val t = value.coerceIn(0.0, 1.0).toFloat()
     val percent = (t * 100).toInt()
@@ -62,7 +63,7 @@ fun AbstandProgressBar(
             .background(trackColor)
             .semantics {
                 this.contentDescription = contentDescription
-                stateDescription = "$percent percent"
+                stateDescription = tr("%1\$s percent", percent)
             },
     ) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(t).clip(shape).background(fillColor))

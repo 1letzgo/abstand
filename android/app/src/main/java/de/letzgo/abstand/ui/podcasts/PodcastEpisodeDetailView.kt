@@ -1,5 +1,11 @@
 package de.letzgo.abstand.ui.podcasts
 
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.model.UpNextItem
+import de.letzgo.abstand.ui.player.UpNextMenuItems
+import de.letzgo.abstand.ui.playlists.AddToListSheet
+import de.letzgo.abstand.ui.components.AbstandMenuButton
+import de.letzgo.abstand.data.TitleListTarget
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -48,6 +54,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import de.letzgo.abstand.ui.components.AbstandIconButton
 import de.letzgo.abstand.ui.components.AbstandProgressRing
+import de.letzgo.abstand.ui.components.RemoveDownloadDialog
 
 /** Navigationsziel: Folgen-Detail (iOS: `navigationDestination(item: $podcastDetailEpisode)`). */
 class PodcastEpisodeDetailDestination(val episode: AbsPodcastEpisodeListItem) : TabDestination {
@@ -60,7 +67,7 @@ class PodcastEpisodeDetailDestination(val episode: AbsPodcastEpisodeListItem) : 
 }
 
 /** Bestätigungsdialoge der Detailseite. */
-private enum class EpisodeConfirm { discard, finish, unfinish }
+private enum class EpisodeConfirm { discard, finish, unfinish, removeDownload }
 
 /**
  * iOS: `PodcastEpisodeDetailView` — Hero (Show-Cover, Folgentitel, Sendung als Link, Dauer · Jahr),
@@ -120,8 +127,11 @@ fun PodcastEpisodeDetailView(
     val isPlaying = actions.isPlaying(lid, eid)
     val isDownloaded = actions.isDownloaded(lid, eid)
     val downloadProgress = actions.downloadProgress(lid, eid)
-    val shareUrl = AbsApiClient.normalizeServerURL(serverURL)?.let { base -> lid.swiftTrim().ifEmpty { null }?.let { "${base.trimEnd('/')}/item/$it" } }
+    val shareUrl = AbsApiClient.normalizeServerURL(serverURL)?.let { base -> lid.swiftTrim().ifEmpty { null }?.let { de.letzgo.abstand.data.ServerRoute.shareable("${base.trimEnd('/')}/item/$it") } }
     val showName = episode.showTitle.swiftTrim().takeIf { it.isNotEmpty() && it != "—" }
+
+    var addTarget by remember { mutableStateOf<TitleListTarget?>(null) }
+    addTarget?.let { AddToListSheet(it, onDismiss = { addTarget = null }) }
 
     DetailScaffold(
         onBack = { navigator.pop() },
@@ -129,7 +139,7 @@ fun PodcastEpisodeDetailView(
             if (shareUrl != null) {
                 AbstandIconButton(
                     SF.squareAndArrowUp,
-                    "Share",
+                    tr("Share"),
                     onClick = {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -142,23 +152,32 @@ fun PodcastEpisodeDetailView(
             }
             // iOS: `DetailToolbarDownloadItem`.
             when {
-                downloadProgress != null && !isDownloaded -> AbstandIconButton(onClick = { actions.removeDownload(lid, eid) }, "Cancel download") {
+                downloadProgress != null && !isDownloaded -> AbstandIconButton(onClick = { actions.removeDownload(lid, eid) }, tr("Cancel download")) {
                     AbstandProgressRing(downloadProgress, size = ToolbarProgressSize)
                 }
                 isDownloaded -> AbstandIconButton(
                     SF.arrowDownCircleBadgeXmark,
-                    "Remove download",
-                    onClick = { actions.removeDownload(lid, eid) },
+                    tr("Remove download"),
+                    onClick = { confirm = EpisodeConfirm.removeDownload },
                 )
-                else -> AbstandIconButton(SF.arrowDownCircle, "Download", onClick = { actions.enqueueDownload(episode) })
+                else -> AbstandIconButton(SF.arrowDownCircle, tr("Download"), onClick = { actions.enqueueDownload(episode) })
             }
             AbstandIconButton(
                 SF.arrowCounterclockwise,
-                "Reset progress",
+                tr("Reset progress"),
                 onClick = { confirm = EpisodeConfirm.discard },
                 enabled = canDiscard && reachable,
                 tint = if (canDiscard && reachable) AppTheme.danger else Theme.palette.textSecondary,
             )
+            AbstandMenuButton(SF.ellipsisCircle, tr("More actions"), tint = Theme.palette.textSecondary) {
+                UpNextMenuItems(UpNextItem.of(episode))
+                episode.libraryId?.let { libraryId ->
+                    item(
+                        tr("Add to…"), { addTarget = TitleListTarget(libraryId, lid, eid, episode.episodeTitle) },
+                        icon = SF.musicNoteList, enabled = reachable,
+                    )
+                }
+            }
         },
     ) { padding ->
         LazyColumn(
@@ -204,13 +223,13 @@ fun PodcastEpisodeDetailView(
             }
             absPlainText(d.episodeDescriptionHTML).ifEmpty { null }?.let { text ->
                 item(key = "description") {
-                    PodcastDetailSectionCard { PodcastDetailMetaField("Description") { PodcastDetailExpandableText(text, descriptionExpanded) } }
+                    PodcastDetailSectionCard { PodcastDetailMetaField(tr("Description")) { PodcastDetailExpandableText(text, descriptionExpanded) } }
                 }
             }
             if (d.showAuthors.isNotEmpty()) {
                 item(key = "hosts") {
                     PodcastDetailSectionCard {
-                        PodcastDetailMetaField(if (d.showAuthors.size == 1) "Host" else "Hosts", icon = SF.personFill) {
+                        PodcastDetailMetaField(if (d.showAuthors.size == 1) tr("Host") else tr("Hosts"), icon = SF.personFill) {
                             d.showAuthors.forEach { PodcastDetailMetaText(it.name) }
                         }
                     }
@@ -218,31 +237,31 @@ fun PodcastEpisodeDetailView(
             }
             trimmedMetaValue(d.subtitle)?.let { subtitle ->
                 item(key = "subtitle") {
-                    PodcastDetailSectionCard { PodcastDetailMetaField("Subtitle") { PodcastDetailMetaText(subtitle) } }
+                    PodcastDetailSectionCard { PodcastDetailMetaField(tr("Subtitle")) { PodcastDetailMetaText(subtitle) } }
                 }
             }
             episodePublishedDateLabel(d.pubDate)?.let { published ->
                 item(key = "published") {
-                    PodcastDetailSectionCard { PodcastDetailMetaField("Published", icon = SF.calendar) { PodcastDetailMetaText(published) } }
+                    PodcastDetailSectionCard { PodcastDetailMetaField(tr("Published"), icon = SF.calendar) { PodcastDetailMetaText(published) } }
                 }
             }
             val categories = (d.showGenres ?: emptyList()).map { it.swiftTrim() }.filter { it.isNotEmpty() }
             if (categories.isNotEmpty()) {
                 item(key = "categories") {
-                    PodcastDetailSectionCard { PodcastDetailMetaField("Categories", icon = SF.tag) { PodcastDetailMetaText(categories.joinToString(", ")) } }
+                    PodcastDetailSectionCard { PodcastDetailMetaField(tr("Categories"), icon = SF.tag) { PodcastDetailMetaText(categories.joinToString(", ")) } }
                 }
             }
             absPlainText(d.showDescriptionHTML).ifEmpty { null }?.let { notes ->
                 item(key = "show-notes") {
-                    PodcastDetailSectionCard { PodcastDetailMetaField("Show notes") { PodcastDetailExpandableText(notes, showNotesExpanded) } }
+                    PodcastDetailSectionCard { PodcastDetailMetaField(tr("Show notes")) { PodcastDetailExpandableText(notes, showNotesExpanded) } }
                 }
             }
             item(key = "history") {
-                PodcastDetailDisclosure("Listening history", sessionsExpanded) {
+                PodcastDetailDisclosure(tr("Listening history"), sessionsExpanded) {
                     when {
-                        !sessionsLoaded -> AbstandSectionEmptyState("Loading…")
+                        !sessionsLoaded -> AbstandSectionEmptyState(tr("Loading…"))
                         sessions.isEmpty() -> AbstandSectionEmptyState(
-                            if (reachable) "No listening sessions recorded for this episode yet." else "No listening history cached yet.",
+                            if (reachable) tr("No listening sessions recorded for this episode yet.") else tr("No listening history cached yet."),
                         )
                         else -> sessions.forEach { s ->
                             de.letzgo.abstand.ui.detail.ListeningHistoryRow(s) { actions.play(episode, resumeAt = s.startTime) } // iOS: dieselbe `ListeningHistoryRow`
@@ -255,9 +274,9 @@ fun PodcastEpisodeDetailView(
 
     when (confirm) {
         EpisodeConfirm.discard -> ConfirmDialog(
-            title = "Reset listening progress?",
-            message = "This removes your saved position and listening sessions for this episode. You cannot undo this.",
-            confirmLabel = "Reset",
+            title = tr("Reset listening progress?"),
+            message = tr("This removes your saved position and listening sessions for this episode. You cannot undo this."),
+            confirmLabel = tr("Reset"),
             destructive = true,
             onDismiss = { confirm = null },
         ) {
@@ -267,17 +286,18 @@ fun PodcastEpisodeDetailView(
             }
         }
         EpisodeConfirm.finish -> ConfirmDialog(
-            title = "Mark as finished?",
-            message = "Your current position will be saved as complete.",
-            confirmLabel = "Mark as finished",
+            title = tr("Mark as finished?"),
+            message = tr("Your current position will be saved as complete."),
+            confirmLabel = tr("Mark as finished"),
             onDismiss = { confirm = null },
         ) { scope.launch { store.markPodcastEpisodeFinished(episode) } }
         EpisodeConfirm.unfinish -> ConfirmDialog(
-            title = "Mark as not finished?",
-            message = "You can resume from your saved position.",
-            confirmLabel = "Mark as not finished",
+            title = tr("Mark as not finished?"),
+            message = tr("You can resume from your saved position."),
+            confirmLabel = tr("Mark as not finished"),
             onDismiss = { confirm = null },
         ) { scope.launch { store.markPodcastEpisodeUnfinished(episode) } }
+        EpisodeConfirm.removeDownload -> RemoveDownloadDialog(onConfirm = { actions.removeDownload(lid, eid) }, onDismiss = { confirm = null })
         null -> {}
     }
 }

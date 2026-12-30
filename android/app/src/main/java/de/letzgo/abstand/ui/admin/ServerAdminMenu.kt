@@ -13,6 +13,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.AdminStore
 import de.letzgo.abstand.ui.LocalTabNavigator
 import de.letzgo.abstand.ui.SF
@@ -25,17 +26,17 @@ import kotlinx.coroutines.launch
 fun LazyListScope.serverSettingsMenuSections(admin: AdminStore) {
     item(key = "server/users") {
         val navigator = LocalTabNavigator.current
-        ServerAdminSection("Users") {
+        ServerAdminSection(tr("Users")) {
             AbstandGroupedCard {
-                SettingsCardNavRow(icon = SF.person2Fill, title = "Users", onClick = { navigator?.push(ServerUsersDestination) })
+                SettingsCardNavRow(icon = SF.person2Fill, title = tr("Users"), onClick = { navigator?.push(ServerUsersDestination) })
             }
         }
     }
     item(key = "server/libraries") {
         val navigator = LocalTabNavigator.current
-        ServerAdminSection("Libraries") {
+        ServerAdminSection(tr("Libraries")) {
             AbstandGroupedCard {
-                SettingsCardNavRow(icon = SF.booksVerticalFill, title = "Libraries", onClick = { navigator?.push(ServerLibrariesDestination) })
+                SettingsCardNavRow(icon = SF.booksVerticalFill, title = tr("Libraries"), onClick = { navigator?.push(ServerLibrariesDestination) })
             }
         }
     }
@@ -43,12 +44,12 @@ fun LazyListScope.serverSettingsMenuSections(admin: AdminStore) {
         val navigator = LocalTabNavigator.current
         val jobs by admin.m4bEncodeJobs.collectAsState()
         val activeCount = jobs.count { it.isActive }
-        ServerAdminSection("Tools") {
+        ServerAdminSection(tr("Tools")) {
             AbstandGroupedCard {
                 SettingsCardNavRow(
                     icon = SF.hourglass,
-                    title = "M4B Converter",
-                    subtitle = if (activeCount > 0) "$activeCount running" else null,
+                    title = tr("M4B Converter"),
+                    subtitle = if (activeCount > 0) tr("%1\$s running", activeCount) else null,
                     onClick = { navigator?.push(ServerM4BDestination) },
                 )
             }

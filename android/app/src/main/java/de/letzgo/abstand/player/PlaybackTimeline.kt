@@ -1,5 +1,6 @@
 package de.letzgo.abstand.player
 
+import de.letzgo.abstand.l10n.tr
 import kotlin.math.roundToInt
 import de.letzgo.abstand.data.AbsAudioTrack
 import de.letzgo.abstand.data.AbsChapter
@@ -269,5 +270,5 @@ object PlaybackSkipDefaults {
 
     /** iOS: `skipAccessibilityLabel(backward:seconds:)`. */
     fun accessibilityLabel(backward: Boolean, seconds: Int): String =
-        if (backward) "Back $seconds seconds" else "Forward $seconds seconds"
+        if (backward) tr("Back %1\$s seconds", seconds) else tr("Forward %1\$s seconds", seconds)
 }

@@ -1,5 +1,6 @@
 package de.letzgo.abstand.data
 
+import de.letzgo.abstand.l10n.tr
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -26,6 +27,8 @@ data class AbsStoredAccount(
     var activePodcastLibraryIds: List<String>? = null,
     /** Millisekunden seit 1970 (iOS: `Date`, kodiert über `ABSJSON` als Int64-Millisekunden). */
     var lastUsedAt: Long,
+    /** Zweite Adresse desselben Servers (daheim/unterwegs); [serverURL] bleibt die Kennung. */
+    var alternateServerURL: String? = null,
 ) {
     val id: String get() = accountKey
 
@@ -33,7 +36,7 @@ data class AbsStoredAccount(
         get() = AbsApiClient.normalizeServerURL(serverURL)?.toHttpUrlOrNull()?.host ?: serverURL
 
     val displayUsername: String
-        get() = username.swiftTrim().ifEmpty { "Account" }
+        get() = username.swiftTrim().ifEmpty { tr("Account") }
 
     companion object {
         fun makeKey(serverURL: String, userId: String): String {
@@ -58,6 +61,7 @@ object AbsStoredAccountSerializer : SwiftObjectSerializer<AbsStoredAccount>("ABS
         activeBooksLibraryIds = c.listOrNull("activeBooksLibraryIds", ElementDecoder.string),
         activePodcastLibraryIds = c.listOrNull("activePodcastLibraryIds", ElementDecoder.string),
         lastUsedAt = c.long("lastUsedAt"),
+        alternateServerURL = c.stringOrNull("alternateServerURL"),
     )
 
     override fun encode(v: AbsStoredAccount) = jsonObjectOf {
@@ -74,6 +78,7 @@ object AbsStoredAccountSerializer : SwiftObjectSerializer<AbsStoredAccount>("ABS
         putStrings("activeBooksLibraryIds", v.activeBooksLibraryIds)
         putStrings("activePodcastLibraryIds", v.activePodcastLibraryIds)
         put("lastUsedAt", JsonPrimitive(v.lastUsedAt))
+        putIfPresent("alternateServerURL", v.alternateServerURL)
     }
 }
 

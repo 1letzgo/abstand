@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.Theme
@@ -67,7 +68,7 @@ fun AbstandDialog(
     message: String? = null,
     destructive: Boolean = false,
     confirmEnabled: Boolean = true,
-    dismissLabel: String? = "Cancel",
+    dismissLabel: String? = tr("Cancel"),
     dismissOnConfirm: Boolean = true,
     neutralLabel: String? = null,
     onNeutral: (() -> Unit)? = null,
@@ -117,7 +118,7 @@ fun AbstandDialog(
 
 /** iOS: `.alert(title, message:)` mit nur „OK“ — Fehler und Hinweise. */
 @Composable
-fun AbstandAlert(title: String, onDismiss: () -> Unit, message: String? = null, buttonLabel: String = "OK") {
+fun AbstandAlert(title: String, onDismiss: () -> Unit, message: String? = null, buttonLabel: String = tr("OK")) {
     AbstandDialog(
         title = title, onDismiss = onDismiss, confirmLabel = buttonLabel, onConfirm = {},
         message = message, dismissLabel = null,
@@ -190,11 +191,11 @@ fun AbstandSheet(
     title: String?,
     onDismiss: () -> Unit,
     onConfirm: (() -> Unit)? = null,
-    confirmLabel: String = "Done",
+    confirmLabel: String = tr("Done"),
     confirmEnabled: Boolean = true,
     isBusy: Boolean = false,
     destructive: Boolean = false,
-    cancelLabel: String = "Cancel",
+    cancelLabel: String = tr("Cancel"),
     spacing: Dp = AppTheme.Layout.withinSectionSpacing,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -241,3 +242,14 @@ fun AbstandSheet(
         }
     }
 }
+
+/** Rückfrage vor dem Löschen eines Downloads — überall derselbe Text (iOS: gleicher Dialog). */
+@Composable
+fun RemoveDownloadDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) = AbstandConfirmDialog(
+    title = tr("Remove download?"),
+    message = tr("The file is removed from this device. It stays on your server."),
+    confirmLabel = tr("Remove download"),
+    destructive = true,
+    onConfirm = onConfirm,
+    onDismiss = onDismiss,
+)

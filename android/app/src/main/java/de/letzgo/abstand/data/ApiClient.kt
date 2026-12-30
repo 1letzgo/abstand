@@ -1,5 +1,6 @@
 package de.letzgo.abstand.data
 
+import de.letzgo.abstand.l10n.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -41,13 +42,13 @@ import kotlin.coroutines.resumeWithException
 
 /** iOS: `ABSAPIError`. */
 sealed class AbsApiError(message: String, cause: Throwable? = null) : Exception(message, cause) {
-    class InvalidUrl : AbsApiError("Invalid server URL")
+    class InvalidUrl : AbsApiError(tr("Invalid server URL"))
     class HttpStatus(val code: Int, val body: String?) :
-        AbsApiError(if (!body.isNullOrEmpty()) "Server error $code: $body" else "Server error $code")
+        AbsApiError(if (!body.isNullOrEmpty()) tr("Server error %1\$s: %2\$s", code, body) else tr("Server error %1\$s", code))
     class Unauthorized(val body: String?) :
-        AbsApiError(if (!body.isNullOrEmpty()) "Session expired (401): $body" else "Session expired (401) — please sign in again.")
-    class Decoding(val error: Throwable) : AbsApiError("Could not read response: ${error.message}", error)
-    class EmptyBody : AbsApiError("Empty server response")
+        AbsApiError(if (!body.isNullOrEmpty()) tr("Session expired (401): %1\$s", body) else tr("Session expired (401) — please sign in again."))
+    class Decoding(val error: Throwable) : AbsApiError(tr("Could not read response: %1\$s", error.message), error)
+    class EmptyBody : AbsApiError(tr("Empty server response"))
 
     /** iOS: `errorDescription`. */
     val errorDescription: String get() = message ?: ""
@@ -88,7 +89,7 @@ enum class CoverImageTier {
 }
 
 /** Vollständig gelesene HTTP-Antwort (iOS: `(Data, HTTPURLResponse)`). */
-class HttpResult(val code: Int, val body: ByteArray, val mimeType: String?) {
+class HttpResult(val code: Int, val body: ByteArray, val mimeType: String?, val location: String? = null) {
     val text: String get() = body.decodeToString()
     val isSuccess: Boolean get() = code in 200..299
 }
@@ -108,7 +109,7 @@ internal suspend fun OkHttpClient.awaitResult(request: Request): HttpResult {
     val response = awaitResponse(request)
     return response.use { r ->
         withContext(Dispatchers.IO) {
-            HttpResult(r.code, r.body.bytes(), r.body.contentType()?.let { "${it.type}/${it.subtype}" })
+            HttpResult(r.code, r.body.bytes(), r.body.contentType()?.let { "${it.type}/${it.subtype}" }, r.header("Location"))
         }
     }
 }
@@ -143,7 +144,7 @@ class AbsApiClient(
     /** Single-Flight: parallele 401er teilen sich einen Refresh (das Token rotiert pro Aufruf). */
     private var refreshTask: Deferred<Boolean>? = null
     /** Letzter fehlgeschlagener Refresh — Backoff, damit offline nicht jeder Request auf `/auth/refresh` wartet. */
-    private var lastRefreshFailureAt: Long? = null
+    @Volatile private var lastRefreshFailureAt: Long? = null
     /** Refresh läuft unabhängig vom aufrufenden Coroutine-Scope (iOS: unstrukturierter `Task`). */
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -157,7 +158,8 @@ class AbsApiClient(
         http.newBuilder()
             .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
             .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
-            .callTimeout(API_RESOURCE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            // Wiedergabe und Hörposition: Limit für die ganze Anfrage, sonst nur zwischen zwei Datenpaketen.
+            .callTimeout(if (timeoutSeconds <= PLAYBACK_TIMEOUT_SECONDS) timeoutSeconds else API_RESOURCE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .build()
     }
 
@@ -207,6 +209,29 @@ class AbsApiClient(
         token = access
         refreshToken.swiftTrim().takeIf { it.isNotEmpty() }?.let { this.refreshToken = it }
         return true
+    }
+
+    /**
+     * Tokens einer erneuten Anmeldung übernehmen — nur, wenn dieser Client noch den Bearer der abgelaufenen
+     * Session hält (das Refresh-Token ist nach einem 401 schon verworfen, [adoptRotatedTokens] greift dann nicht).
+     * @return `true`, wenn übernommen wurde.
+     */
+    @Synchronized
+    fun adoptReauthenticatedTokens(accessToken: String, refreshToken: String, previousAccessToken: String): Boolean {
+        val access = accessToken.swiftTrim()
+        if (access.isEmpty() || previousAccessToken.isEmpty() || token != previousAccessToken) return false
+        token = access
+        this.refreshToken = refreshToken.swiftTrim().ifEmpty { null }
+        lastRefreshFailureAt = null
+        return true
+    }
+
+    /** Nach erneuter Anmeldung: neue Tokens übernehmen und die Wartezeit nach dem letzten Fehlschlag aufheben. */
+    @Synchronized
+    fun replaceTokensAfterSignIn(accessToken: String, refreshToken: String) {
+        setToken(accessToken)
+        setRefreshToken(refreshToken)
+        lastRefreshFailureAt = null
     }
 
     /**
@@ -418,6 +443,9 @@ class AbsApiClient(
                     }
                     // Sonst wartet `withContext` auf einen noch laufenden HEAD.
                     lengthLookup?.cancel()
+                    // Abgerissene Übertragung ohne eigene Längenangabe: nie als fertig melden (OkHttp prüft nur `Content-Length`).
+                    val total = expected
+                    if (total != null && temp.length() < total) throw IOException("Incomplete download: ${temp.length()} of $total bytes")
                 }
             } catch (e: Throwable) {
                 temp.delete()
@@ -771,21 +799,45 @@ class AbsApiClient(
         val body = encoder.encodeToString(AbsPlaySessionRequest.serializer(), AbsPlaySessionRequest.create(deviceId, appVersion)).encodeToByteArray()
         val eid = episodeId?.swiftTrim()
         val path = if (!eid.isNullOrEmpty()) "api/items/$itemId/play/$eid" else "api/items/$itemId/play"
-        return send(authorizedRequest(path, method = "POST", body = body, timeout = 60), AbsPlaySessionSerializer)
+        return send(authorizedRequest(path, method = "POST", body = body, timeout = PLAYBACK_TIMEOUT_SECONDS), AbsPlaySessionSerializer)
     }
 
     suspend fun syncPlaySession(sessionId: String, timeListened: Int, currentTime: Double) {
         val body = encoder.encodeToString(AbsSessionSyncBody.serializer(), AbsSessionSyncBody(timeListened, currentTime)).encodeToByteArray()
-        sendData(authorizedRequest("api/session/$sessionId/sync", method = "POST", body = body))
+        sendData(authorizedRequest("api/session/$sessionId/sync", method = "POST", body = body, timeout = PLAYBACK_TIMEOUT_SECONDS))
     }
 
-    suspend fun closePlaySession(sessionId: String) = sendData(authorizedRequest("api/session/$sessionId/close", method = "POST"))
+    suspend fun closePlaySession(sessionId: String) = 
+        sendData(authorizedRequest("api/session/$sessionId/close", method = "POST", timeout = PLAYBACK_TIMEOUT_SECONDS))
+
+    /**
+     * iOS: `syncLocalSessions` — Hörzeit, die ohne Play-Session angefallen ist (`POST /api/session/local-all`).
+     * Gleiche `id` = der Server aktualisiert den Eintrag, statt ihn doppelt zu zählen.
+     */
+    suspend fun syncLocalSessions(sessions: List<AbsLocalSession>, deviceId: String, appVersion: String?): List<AbsLocalSessionResult> {
+        val payload = AbsLocalSessionsRequest(sessions, AbsPlaySessionRequest.create(deviceId, appVersion).deviceInfo)
+        val body = encoder.encodeToString(AbsLocalSessionsRequest.serializer(), payload).encodeToByteArray()
+        val res = dataChecked(authorizedRequest("api/session/local-all", method = "POST", body = body))
+        return decodeWrapped(res.text, AbsLocalSessionsResponse.serializer()).results
+    }
+
+    /** Antwortet der Server überhaupt? Auch eine Ablehnung der Anmeldung ist eine Antwort. */
+    suspend fun answersAtAll(): Boolean = try {
+        dataChecked(authorizedRequest("api/libraries", timeout = SERVER_CHECK_TIMEOUT_SECONDS))
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: AbsApiError.Unauthorized) {
+        true
+    } catch (e: Exception) {
+        false
+    }
 
     suspend fun patchProgress(libraryItemId: String, episodeId: String? = null, patch: AbsProgressPatch) {
         val body = encoder.encodeToString(AbsProgressPatch.serializer(), patch).encodeToByteArray()
         val eid = episodeId?.swiftTrim()
         val path = if (!eid.isNullOrEmpty()) "api/me/progress/$libraryItemId/$eid" else "api/me/progress/$libraryItemId"
-        sendData(authorizedRequest(path, method = "PATCH", body = body))
+        sendData(authorizedRequest(path, method = "PATCH", body = body, timeout = PLAYBACK_TIMEOUT_SECONDS))
     }
 
     /** Liest einen Progress-Eintrag (`GET /api/me/progress/:libraryItemId[/:episodeId]`); `404` → `null`. */
@@ -794,7 +846,7 @@ class AbsApiClient(
         if (lid.isEmpty()) throw AbsApiError.InvalidUrl()
         val eid = episodeId?.swiftTrim()
         val path = if (!eid.isNullOrEmpty()) "api/me/progress/$lid/$eid" else "api/me/progress/$lid"
-        val res = authed(authorizedRequest(path))
+        val res = authed(authorizedRequest(path, timeout = PLAYBACK_TIMEOUT_SECONDS))
         if (res.code == 404) return null
         throwForStatus(res)
         return decoder.decodeFromString(AbsUserMediaProgressSerializer, res.text)
@@ -866,8 +918,8 @@ class AbsApiClient(
         throwForStatus(res)
     }
 
-    suspend fun markFinished(libraryItemId: String, episodeId: String? = null) =
-        patchProgress(libraryItemId, episodeId, AbsProgressPatch(isFinished = true))
+    suspend fun markFinished(libraryItemId: String, episodeId: String? = null, lastUpdate: Long? = null) =
+        patchProgress(libraryItemId, episodeId, AbsProgressPatch(isFinished = true, lastUpdate = lastUpdate))
 
     /** `hardDelete`: Dateien auf dem Server-Dateisystem mitlöschen (`?hard=1`, wie ABS-Web-UI). */
     suspend fun deleteLibraryItem(id: String, hardDelete: Boolean = false) =
@@ -1027,6 +1079,46 @@ class AbsApiClient(
         return Triple(env.results, env.total, res.text)
     }
 
+    // MARK: Playlists und Sammlungen ändern
+
+    /** Alle Playlists des Nutzers in der Bibliothek (`limit=0` = vollständig) + Rohtext für den Cache. */
+    suspend fun libraryPlaylists(libraryId: String): Pair<List<AbsPlaylist>, String> {
+        val res = dataChecked(authorizedRequest("api/libraries/$libraryId/playlists", query = mapOf("limit" to "0", "page" to "0")))
+        return decodeWrapped(res.text, AbsLibraryResultsPageEnvelope.serializer(AbsPlaylistSerializer)).results to res.text
+    }
+
+    private suspend fun sendJson(path: String, method: String, body: JsonObject) =
+        sendData(authorizedRequest(path, method = method, body = body.toString().encodeToByteArray()))
+
+    suspend fun createPlaylist(name: String, target: TitleListTarget) =
+        sendJson("api/playlists", "POST", TitleListRequests.createPlaylist(name, target))
+
+    /** Der Server sortiert nur um — [rows] muss alle Titel der Playlist enthalten. */
+    suspend fun updatePlaylist(playlistId: String, name: String, rows: List<TitleListEditTarget.Row>) =
+        sendJson("api/playlists/$playlistId", "PATCH", TitleListRequests.updatePlaylist(name, rows))
+
+    suspend fun deletePlaylist(playlistId: String) = sendData(authorizedRequest("api/playlists/$playlistId", method = "DELETE"))
+
+    suspend fun addPlaylistItem(playlistId: String, target: TitleListTarget) =
+        sendJson("api/playlists/$playlistId/item", "POST", TitleListRequests.item(target.libraryItemId, target.episodeId))
+
+    suspend fun removePlaylistItem(playlistId: String, libraryItemId: String, episodeId: String?) =
+        sendData(authorizedRequest("api/playlists/$playlistId/item/$libraryItemId" + episodeId?.let { "/$it" }.orEmpty(), method = "DELETE"))
+
+    suspend fun createCollection(name: String, libraryId: String, libraryItemIds: List<String>) =
+        sendJson("api/collections", "POST", TitleListRequests.createCollection(name, libraryId, libraryItemIds))
+
+    suspend fun updateCollection(collectionId: String, name: String, libraryItemIds: List<String>) =
+        sendJson("api/collections/$collectionId", "PATCH", TitleListRequests.updateCollection(name, libraryItemIds))
+
+    suspend fun deleteCollection(collectionId: String) = sendData(authorizedRequest("api/collections/$collectionId", method = "DELETE"))
+
+    suspend fun addCollectionBook(collectionId: String, libraryItemId: String) =
+        sendJson("api/collections/$collectionId/book", "POST", jsonObjectOf { put("id", JsonPrimitive(libraryItemId)) })
+
+    suspend fun removeCollectionBook(collectionId: String, libraryItemId: String) =
+        sendData(authorizedRequest("api/collections/$collectionId/book/$libraryItemId", method = "DELETE"))
+
     /** Ordner der Bibliothek (`GET /api/libraries/:id`, Feld `folders`). Decoding-Fehler unverpackt. */
     suspend fun libraryFolders(libraryId: String): List<AbsLibraryFolderRow> {
         val res = dataChecked(authorizedRequest("api/libraries/$libraryId"))
@@ -1061,6 +1153,9 @@ class AbsApiClient(
         const val ACCESS_TOKEN_REFRESH_LEEWAY_MS = 120_000L
         const val REFRESH_FAILURE_BACKOFF_MS = 60_000L
         private const val API_RESOURCE_TIMEOUT_SECONDS = 3_600L
+        /** Start der Wiedergabe und Hörposition: danach geht es ohne den Server weiter. */
+        private const val PLAYBACK_TIMEOUT_SECONDS = 15L
+        private const val SERVER_CHECK_TIMEOUT_SECONDS = 5L
         private const val DOWNLOAD_REQUEST_TIMEOUT_SECONDS = 600L
 
         /** `exp`-Claim eines JWT in Millisekunden; `null` bei Legacy-Token ohne Ablauf oder unlesbarem Payload. */

@@ -20,6 +20,7 @@ import de.letzgo.abstand.data.Keys
 import de.letzgo.abstand.data.Prefs
 import de.letzgo.abstand.data.swiftTrim
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.PlayerTranscriptLibrary
 import de.letzgo.abstand.logic.PlayerTranscriptTrackSource
 import de.letzgo.abstand.logic.speech.SpeechModelStore
@@ -137,10 +138,10 @@ object PlayerTranscriptPrefetcher {
                 }
             })
             val player = PlaybackController.shared(appContext)
-            combine(player.activeBook, player.activePlaybackEpisodeId) { book, ep ->
-                book?.let { PlaybackTranscription.storageId(it.id, ep) }
+            combine(player.activeBook, player.activePlaybackEpisodeId, player.localFolder) { book, ep, folder ->
+                book?.let { PlaybackTranscription.storageId(it.id, ep) to (folder != null) }
             }.distinctUntilChanged().drop(1).collect {
-                // Neues Medium: Vorproduktion am neuen Titel neu aufsetzen.
+                // Neues Medium oder Download des laufenden fertig: Vorproduktion am neuen Titel neu aufsetzen.
                 if (!isPrefetchEnabled()) return@collect
                 stop()
                 scheduleIfNeeded()
@@ -269,6 +270,11 @@ object PlayerTranscriptPrefetcher {
             for (step in PrefetchPlanner.trackOrder(planned)) {
                 if (runGeneration != generation) return true
                 if (!coroutineContext.isActive) return leftWork
+                // Untertitel ersetzen die eigene Texterkennung.
+                if (withContext(Dispatchers.IO) { SubtitleLibrary.localFileFor(File(step.source.assetPath)) } != null) {
+                    _preparedTracks.value += 1
+                    continue
+                }
                 var completed = prepare(planned.job.storageId, step.source, selection, step.from, generation)
                 // Laufender Track: danach auch den Anfang vor der Hörposition (iOS gleich).
                 if (completed && step.from > 0 && coroutineContext.isActive) {
@@ -431,9 +437,9 @@ object PrefetchPlanner {
 
     /** iOS: `blockingReason()`. */
     fun blockingReason(priorityWorkActive: Boolean, powerSaveMode: Boolean, thermalSevere: Boolean): String? = when {
-        priorityWorkActive -> "Paused while read along is preparing"
-        powerSaveMode -> "Paused in Battery Saver"
-        thermalSevere -> "Paused while the device is warm"
+        priorityWorkActive -> tr("Paused while read along is preparing")
+        powerSaveMode -> tr("Paused in Battery Saver")
+        thermalSevere -> tr("Paused while the device is warm")
         else -> null
     }
 

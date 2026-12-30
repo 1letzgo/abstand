@@ -1,7 +1,9 @@
 package de.letzgo.abstand.ui.settings
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,10 +14,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import de.letzgo.abstand.data.AbsLibrary
 import de.letzgo.abstand.data.AbsStoredAccount
+import de.letzgo.abstand.data.ServerRoute
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.SessionStore
 import de.letzgo.abstand.ui.AppTheme
@@ -25,6 +30,8 @@ import de.letzgo.abstand.ui.Theme
 import de.letzgo.abstand.ui.components.AbstandCardEmptyState
 import de.letzgo.abstand.ui.components.AbstandDialog
 import de.letzgo.abstand.ui.components.AbstandGroupedCard
+import de.letzgo.abstand.ui.components.AbstandIconButton
+import de.letzgo.abstand.ui.components.AbstandMenu
 import de.letzgo.abstand.ui.components.ServerAdminSection
 import de.letzgo.abstand.ui.components.SettingsCardActionRow
 import de.letzgo.abstand.ui.components.SettingsCardDivider
@@ -37,51 +44,74 @@ import de.letzgo.abstand.ui.login.AddAccountSheet
 import kotlinx.coroutines.launch
 
 /** iOS: `ServerAdminSection(title: "Accounts")` — gespeicherte Accounts, Wechsel, „Add account“. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SettingsAccountsSection(session: SessionStore) {
     val accounts by session.storedAccounts.collectAsState()
     val activeKey by session.activeAccountKey.collectAsState()
     val switching by session.isSwitchingAccount.collectAsState()
+    val sessionRejected by session.sessionRejected.collectAsState()
     val scope = rememberCoroutineScope()
     var showAddAccount by remember { mutableStateOf(false) }
+    var menuAccountKey by remember { mutableStateOf<String?>(null) }
     var accountPendingLogout by remember { mutableStateOf<AbsStoredAccount?>(null) }
 
-    ServerAdminSection("Accounts") {
+    ServerAdminSection(tr("Accounts")) {
         AbstandGroupedCard {
-            accounts.forEachIndexed { index, account ->
-                if (index > 0) SettingsCardDivider()
-                val isActive = account.accountKey == activeKey
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .alpha(if (switching) DisabledAlpha else 1f)
-                        .clickable(enabled = !switching) {
-                            if (!isActive) scope.launch { session.switchToAccount(account.accountKey) }
-                        },
-                ) {
-                    SettingsCardInfoRow(
-                        icon = if (isActive) SF.personCropCircleFill else SF.personCropCircle,
-                        title = account.displayUsername,
-                        subtitle = account.displayServerHost,
-                        trailingIcon = if (isActive) SF.checkmarkCircleFill else null,
-                        trailingTint = Theme.accent,
-                    )
-                }
-            }
-            if (accounts.isNotEmpty()) SettingsCardDivider()
-            SettingsCardActionRow(icon = SF.plusCircleFill, title = "Add account", onClick = { showAddAccount = true }, enabled = !switching)
-            // iOS: Kontextmenü „Log out“ je Account — Android: Entfernen-Zeile für nicht aktive Accounts.
-            accounts.filter { it.accountKey != activeKey }.forEach { account ->
-                SettingsCardDivider()
+            if (sessionRejected) {
                 SettingsCardActionRow(
-                    icon = SF.minusCircle,
-                    title = "Log out ${account.displayUsername}",
-                    subtitle = account.displayServerHost,
-                    onClick = { accountPendingLogout = account },
+                    icon = SF.exclamationmarkTriangle,
+                    title = tr("Sign in again"),
+                    subtitle = tr("Your session has expired"),
+                    onClick = { session.presentReauthPrompt() },
                     tint = AppTheme.danger,
                     enabled = !switching,
                 )
+                SettingsCardDivider()
             }
+            accounts.forEachIndexed { index, account ->
+                if (index > 0) SettingsCardDivider()
+                val isActive = account.accountKey == activeKey
+                // iOS: Kontextmenü „Log out“. Der aktive Account hat bewusst keins (Abmelden steht unter „Account“).
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .alpha(if (switching) DisabledAlpha else 1f)
+                        .combinedClickable(
+                            enabled = !switching,
+                            onLongClickLabel = if (isActive) null else tr("Account options"),
+                            onLongClick = if (isActive) null else ({ menuAccountKey = account.accountKey }),
+                            onClick = { if (!isActive) scope.launch { session.switchToAccount(account.accountKey) } },
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        SettingsCardInfoRow(
+                            icon = if (isActive) SF.personCropCircleFill else SF.personCropCircle,
+                            title = account.displayUsername,
+                            subtitle = account.displayServerHost,
+                            trailingIcon = if (isActive) SF.checkmarkCircleFill else null,
+                            trailingTint = Theme.accent,
+                        )
+                    }
+                    if (!isActive) {
+                        Box {
+                            AbstandIconButton(
+                                SF.ellipsisCircle,
+                                tr("Options for %1\$s", account.displayUsername),
+                                onClick = { menuAccountKey = account.accountKey },
+                                enabled = !switching,
+                                tint = Theme.palette.textSecondary,
+                            )
+                            AbstandMenu(expanded = menuAccountKey == account.accountKey, onDismiss = { menuAccountKey = null }) {
+                                item(tr("Log out"), { accountPendingLogout = account }, icon = SF.rectanglePortraitAndArrowRight, destructive = true)
+                            }
+                        }
+                    }
+                }
+            }
+            if (accounts.isNotEmpty()) SettingsCardDivider()
+            SettingsCardActionRow(icon = SF.plusCircleFill, title = tr("Add account"), onClick = { showAddAccount = true }, enabled = !switching)
         }
     }
 
@@ -89,10 +119,10 @@ fun SettingsAccountsSection(session: SessionStore) {
 
     accountPendingLogout?.let { account ->
         AbstandDialog(
-            title = "Log out?",
+            title = tr("Log out?"),
             onDismiss = { accountPendingLogout = null },
-            message = "Remove ${account.displayUsername} from @${account.displayServerHost}?",
-            confirmLabel = "Log out",
+            message = tr("Remove %1\$s from @%2\$s?", account.displayUsername, account.displayServerHost),
+            confirmLabel = tr("Log out"),
             destructive = true,
             dismissOnConfirm = false,
             onConfirm = {
@@ -119,20 +149,20 @@ fun SettingsAccountSection(session: SessionStore) {
     var confirmLogout by remember { mutableStateOf(false) }
     val typeLabel = remember(userType) { session.sessionAccountTypeLabel }
 
-    ServerAdminSection("Account") {
+    ServerAdminSection(tr("Account")) {
         Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing)) {
-            SettingsMetricCard(SF.personFill, "Username", username, Modifier.weight(1f))
-            SettingsMetricCard(SF.personBadgeKeyFill, "Account Type", typeLabel, Modifier.weight(1f))
+            SettingsMetricCard(SF.personFill, tr("Username"), username, Modifier.weight(1f))
+            SettingsMetricCard(SF.personBadgeKeyFill, tr("Account type"), typeLabel, Modifier.weight(1f))
         }
 
         val bookLibraries = remember(libraries) { session.sortedBookLibraries }
         AbstandGroupedCard {
             if (bookLibraries.isEmpty()) {
-                AbstandCardEmptyState(title = "No book libraries on this server.")
+                AbstandCardEmptyState(title = tr("No book libraries on this server."))
             } else {
                 val noneSelected = session.booksLibraryPreferenceIsNone
                 LibraryPrimaryPicker(
-                    title = "Primary books library",
+                    title = tr("Primary books library"),
                     icon = SF.booksVerticalFill,
                     libraries = bookLibraries,
                     selected = if (noneSelected) null else selectedBooks,
@@ -156,11 +186,11 @@ fun SettingsAccountSection(session: SessionStore) {
         val podcastLibraries = remember(libraries) { session.sortedPodcastLibraries }
         AbstandGroupedCard {
             if (podcastLibraries.isEmpty()) {
-                AbstandCardEmptyState(title = "No podcast libraries on this server.")
+                AbstandCardEmptyState(title = tr("No podcast libraries on this server."))
             } else {
                 val noneSelected = session.podcastsLibraryPreferenceIsNone
                 LibraryPrimaryPicker(
-                    title = "Primary podcasts library",
+                    title = tr("Primary podcasts library"),
                     icon = SF.micFill,
                     libraries = podcastLibraries,
                     selected = if (noneSelected) null else selectedPodcasts,
@@ -186,8 +216,8 @@ fun SettingsAccountSection(session: SessionStore) {
             AbstandGroupedCard(Modifier.alpha(if (mayUseNetwork) 1f else DisabledAlpha)) {
                 SettingsCardNavRow(
                     icon = SF.lockRotation,
-                    title = "Change Password",
-                    subtitle = if (mayUseNetwork) null else "Requires a server connection",
+                    title = tr("Change password"),
+                    subtitle = if (mayUseNetwork) null else tr("Requires a server connection"),
                     onClick = { if (mayUseNetwork) navigator?.push(ChangePasswordDestination) },
                 )
             }
@@ -196,7 +226,7 @@ fun SettingsAccountSection(session: SessionStore) {
         AbstandGroupedCard {
             SettingsCardActionRow(
                 icon = SF.rectanglePortraitAndArrowRight,
-                title = "Log out",
+                title = tr("Log out"),
                 onClick = { confirmLogout = true },
                 tint = AppTheme.danger,
             )
@@ -205,9 +235,9 @@ fun SettingsAccountSection(session: SessionStore) {
 
     if (confirmLogout) {
         AbstandDialog(
-            title = "Log out?",
+            title = tr("Log out?"),
             onDismiss = { confirmLogout = false },
-            confirmLabel = "Log out",
+            confirmLabel = tr("Log out"),
             destructive = true,
             dismissOnConfirm = false,
             onConfirm = {
@@ -233,7 +263,7 @@ private fun LibraryPrimaryPicker(
         title = title,
         selection = libraries.firstOrNull { it.id == selected?.id },
         options = options,
-        label = { it?.name ?: "None" },
+        label = { it?.name ?: tr("None") },
         onSelect = onSelect,
     )
 }
@@ -245,19 +275,24 @@ private fun LibraryPrimaryPicker(
 @Composable
 fun SettingsConnectionSection(session: SessionStore) {
     val server by session.serverURL.collectAsState()
+    val accounts by session.storedAccounts.collectAsState()
+    val activeKey by session.activeAccountKey.collectAsState()
+    val activeAddress by ServerRoute.activeAddress.collectAsState()
     val reachable by session.isServerReachable.collectAsState()
+    val sessionRejected by session.sessionRejected.collectAsState()
     val offline by session.offlineHomeMode.collectAsState()
     val offlineAuto by session.offlineHomeModeAuto.collectAsState()
     val navigator = LocalTabNavigator.current
-    ServerAdminSection("Connection") {
+    ServerAdminSection(tr("Connection")) {
         AbstandGroupedCard {
             SettingsCardInfoRow(
                 icon = SF.serverRack,
-                title = server.ifEmpty { "—" },
+                title = (activeAddress ?: server).ifEmpty { "—" },
                 subtitle = when {
-                    offline || offlineAuto -> "Offline mode"
-                    reachable -> "Connected"
-                    else -> "Not connected"
+                    offline || offlineAuto -> tr("Offline mode")
+                    sessionRejected -> tr("Session expired")
+                    reachable -> tr("Connected")
+                    else -> tr("Not connected")
                 },
                 trailingIcon = if (reachable && !offline && !offlineAuto) SF.checkmarkCircleFill else SF.icloudSlash,
                 trailingTint = if (reachable && !offline && !offlineAuto) AppTheme.success else null,
@@ -265,16 +300,24 @@ fun SettingsConnectionSection(session: SessionStore) {
             SettingsCardDivider()
             SettingsCardToggleRow(
                 icon = SF.icloudSlash,
-                title = "Offline mode",
-                subtitle = "Only downloaded titles; progress syncs when you go back online.",
+                title = tr("Offline mode"),
+                subtitle = tr("Only downloaded titles; progress syncs when you go back online."),
                 checked = offline || offlineAuto,
                 onCheckedChange = { enabled -> if (enabled) session.setOfflineHomeMode(true) else session.exitOfflineHomeUI() },
             )
             SettingsCardDivider()
             SettingsCardNavRow(
+                icon = SF.globe,
+                title = tr("Second address"),
+                subtitle = accounts.firstOrNull { it.accountKey == activeKey }?.alternateServerURL
+                    ?: tr("Used automatically when the main address can’t be reached."),
+                onClick = { navigator?.push(SecondAddressDestination) },
+            )
+            SettingsCardDivider()
+            SettingsCardNavRow(
                 icon = SF.sliderHorizontal3,
-                title = "Custom headers",
-                subtitle = "Extra HTTP headers sent to this server",
+                title = tr("Custom headers"),
+                subtitle = tr("Extra HTTP headers sent to this server"),
                 onClick = { navigator?.push(CustomHeadersDestination) },
             )
         }

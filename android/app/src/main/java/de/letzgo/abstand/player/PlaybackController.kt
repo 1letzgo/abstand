@@ -5,11 +5,14 @@ package de.letzgo.abstand.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -33,7 +36,11 @@ import de.letzgo.abstand.data.AbsPlaySession
 import de.letzgo.abstand.data.CoverImageTier
 import de.letzgo.abstand.data.Net
 import de.letzgo.abstand.data.Prefs
+import de.letzgo.abstand.data.ServerRoute
 import de.letzgo.abstand.data.swiftTrim
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.logic.ListeningPositionRule
+import de.letzgo.abstand.model.AppSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,7 +69,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** iOS: `ABSPlaybackError.noTracks`. */
-class PlaybackNoTracksException : Exception("No playable audio tracks.")
+class PlaybackNoTracksException : Exception(tr("No playable audio tracks."))
 
 /**
  * iOS: `PlaybackController` — ExoPlayer-Wiedergabe für Hörbücher und Podcast-Folgen, per Play-Session
@@ -113,6 +120,9 @@ class PlaybackController private constructor(private val appContext: Context) {
     val playbackError: StateFlow<String?> = _playbackError.asStateFlow()
 
     private val sleepTimer = SleepTimer()
+    private val sleepNight = SleepNightAutomation()
+    private val shakeMonitor by lazy { ShakeMonitor(appContext) { handleSleepTimerShake() } }
+    private var shakeStopJob: Job? = null
     /** Ende des Minuten-Timers in ms seit 1970 (nur während der Wiedergabe). */
     val sleepEndDate: StateFlow<Long?> = sleepTimer.sleepEndDate
     val sleepTimerMode: StateFlow<SleepTimerMode> = sleepTimer.sleepTimerMode
@@ -170,7 +180,68 @@ class PlaybackController private constructor(private val appContext: Context) {
         val timeListened: Int,
         val position: Double,
         val duration: Double,
+        val title: String? = null,
+        val author: String? = null,
+        /** Speicherort der Hörzeit für den Account, in dem der Titel geladen wurde. */
+        val storageKey: String? = null,
     )
+
+    /** Speicherort der Hörzeit im gerade aktiven Account ([OfflineListeningStore]). */
+    var listeningStorageKey: (() -> String)? = null
+    private var activeListeningStorageKey: String? = null
+
+    /** iOS: `onUndeliveredListening` — gehörte Zeit, die der Server über die Play-Session nicht angenommen hat. */
+    var onUndeliveredListening: ((LocalPlaybackSyncSnapshot) -> Unit)? = null
+
+    /** iOS: `onServerRequestFailed` — keine Antwort auf eine Anfrage des Players. */
+    var onServerRequestFailed: (() -> Unit)? = null
+
+    /** iOS: `resolveStartPosition` — (Titel, Folge, Stand auf dem Gerät, Stand der Play-Session) → Startposition. */
+    var resolveStartPosition: (suspend (String, String?, Double, Double) -> Double)? = null
+
+    /** iOS: `newerServerPosition` — (Titel, Folge, Stelle, pausiert seit, zuletzt gemeldete Stelle) → Sprungziel oder `null`. */
+    var newerServerPosition: (suspend (String, String?, Double, Long, Double?) -> Double?)? = null
+
+    /** Beginn der Pause bzw. Zeitpunkt des Ladens; `null`, sobald wieder gespielt wird. */
+    private var pausedSince: Long? = null
+    /** Stelle, die der Server zuletzt von hier bekommen hat. */
+    private var lastSentPosition: Double? = null
+    /** Warten auf Daten ist keine Hörzeit. */
+    private var isListenClockStalled = false
+
+    private fun accumulateListenTime() = listenTime.accumulate(_isPlaying.value && !isListenClockStalled)
+
+    private fun listeningSnapshot(seconds: Int): LocalPlaybackSyncSnapshot? {
+        val book = _activeBook.value ?: return null
+        return LocalPlaybackSyncSnapshot(
+            libraryItemId = book.id,
+            episodeId = _activePlaybackEpisodeId.value,
+            timeListened = max(0, seconds),
+            position = _globalPosition.value,
+            duration = _totalDuration.value,
+            title = book.displayTitle,
+            author = book.displayAuthors,
+            storageKey = activeListeningStorageKey,
+        )
+    }
+
+    /** Restliche Hörzeit senden und die Play-Session schließen; ohne Antwort bleibt die Zeit gespeichert. */
+    private fun settlePlaySession(sid: String, client: AbsApiClient) {
+        accumulateListenTime()
+        val snapshot = listeningSnapshot(listenTime.takeWholeSeconds())
+        val undelivered = onUndeliveredListening
+        detachedScope.launch {
+            if (snapshot != null && snapshot.timeListened > 0) {
+                try {
+                    client.syncPlaySession(sid, snapshot.timeListened, snapshot.position)
+                } catch (e: Exception) {
+                    undelivered?.invoke(snapshot)
+                    return@launch
+                }
+            }
+            runCatching { client.closePlaySession(sid) }
+        }
+    }
 
     /**
      * Lokale Download-Wiedergabe ohne Play-Session: PATCH / Offline-Hörzeit. Läuft auf dem Main-Thread und beim
@@ -184,8 +255,21 @@ class PlaybackController private constructor(private val appContext: Context) {
     /** iOS: unstrukturierte `Task`s für Close/Sync nach dem Abriss — überleben den Abriss. */
     private val detachedScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private var exo: ExoPlayer? = null
+    /** Aktive Ausgabe: der ExoPlayer oder, solange ein Cast-Gerät verbunden ist, [remote]. */
+    private var exo: Player? = null
+    private var local: ExoPlayer? = null
+    private var remote: Player? = null
+    private val _isCasting = MutableStateFlow(false)
+    val isCasting: StateFlow<Boolean> = _isCasting.asStateFlow()
+    /** Zählt Wechsel der Ausgabe — der Dienst tauscht dann den Player der Session. */
+    private val _outputChanges = MutableStateFlow(0)
+    val outputChanges: StateFlow<Int> = _outputChanges.asStateFlow()
+    /** Dateitypen je Spur aus der letzten Play-Session — ein Download-Manifest kennt sie nicht. */
+    private var trackMimeTypes: Map<Int, String> = emptyMap()
     private val eqProcessor = BiquadEqAudioProcessor(activeEQFilters)
+    private val volumeLeveler = VolumeLevelerAudioProcessor().also { leveler ->
+        scope.launch { AppSettings.evenOutVolume.flow.collect { leveler.enabled = it } }
+    }
     private var sessionController: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
 
     private var playSessionId: String? = null
@@ -201,7 +285,16 @@ class PlaybackController private constructor(private val appContext: Context) {
     private var tickJob: Job? = null
     private var sleepWakeJob: Job? = null
 
-    private var localRoot: File? = null
+    private val _localFolder = MutableStateFlow<File?>(null)
+    /** Download-Ordner, aus dem gespielt wird; `null` beim Streamen. Wechselt auch mitten im Titel. */
+    val localFolder: StateFlow<File?> = _localFolder.asStateFlow()
+    private var localRoot: File? by _localFolder::value
+    /** Lässt den laufenden Stream aus den geladenen Dateien weiterlesen. */
+    private val downloadHandover = DownloadHandover()
+    /** MP3-Stream übernommen: Seine Zeiten sind nur geschätzt, die nächste Pause bindet die Dateien genau. */
+    private var needsPreciseReload = false
+    /** Der Player hat noch die Stream-Adressen, liest aber schon aus den Dateien. */
+    private var readsHandedOverStream = false
     /** Nach Laden: sofort abspielen oder nur positionieren (Launch-Restore). */
     private var shouldAutoPlayAfterLoad = true
     /**
@@ -215,6 +308,12 @@ class PlaybackController private constructor(private val appContext: Context) {
     private var attemptServerPlaySessionForLocal = true
     /** Automatische Stream-Wiederherstellungen seit dem letzten `STATE_READY` (Fehlerschleifen begrenzen). */
     private var errorRecoveryAttempts = 0
+    /** Wiedergabe, die nur am fehlenden Netz scheiterte, samt Play-Absicht zu diesem Zeitpunkt. */
+    private data class NetworkLoss(val playIntent: Int, val atMs: Long, val retries: Int = 0)
+    private var networkLoss: NetworkLoss? = null
+    /** Abbruch, nach dem gerade von selbst weitergespielt wird. */
+    private var resumedLoss: NetworkLoss? = null
+    private var seekGeneration = 0
 
     private var sessionPlayerOrNull: BookTimelinePlayer? = null
 
@@ -244,6 +343,9 @@ class PlaybackController private constructor(private val appContext: Context) {
             val book = _activeBook.value ?: return false
             return allTracksPresent(root, book)
         }
+
+    /** Ein Cast-Gerät kommt an die Dateien auf dem Handy nicht heran und streamt immer vom Server. */
+    private val playsLocalFiles: Boolean get() = remote == null && isUsingLocalTrackFiles
 
     /** Transkription (iOS: `tracks`/`trackStarts`/`localRoot`) — Logik in `transcript/PlaybackTranscriptionSupport.kt`. */
     internal val transcriptionTimeline: TrackTimeline get() = timeline
@@ -319,11 +421,49 @@ class PlaybackController private constructor(private val appContext: Context) {
     /** iOS: `AppModel.applySleepTimer(minutes:)` — erneutes Wählen startet den Countdown neu. */
     fun applySleepTimer(minutes: Int) {
         if (minutes <= 0) {
+            sleepNight.userTurnedOff(AppSettings.sleepNightWindow)
             applySleepTimer(seconds = null)
         } else {
+            sleepNight.userStartedTimer()
             sleepTimer.setMode(SleepTimerMode.Minutes(minutes))
             applySleepTimer(seconds = minutes * 60.0)
         }
+        updateShakeMonitor()
+    }
+
+    /** iOS: `startNightSleepTimerIfNeeded` — Wiedergabe beginnt im Nachtfenster ohne laufenden Timer. */
+    private fun startNightSleepTimerIfNeeded() {
+        if (sleepTimer.sleepTimerMode.value != SleepTimerMode.Off) return
+        val minutes = sleepNight.durationToStart(
+            AppSettings.sleepNightAuto.value, AppSettings.sleepNightWindow, AppSettings.sleepNightDuration.value,
+        ) ?: return
+        sleepTimer.setMode(SleepTimerMode.Minutes(minutes))
+        sleepTimer.applyRemaining(minutes * 60.0, isPlaying = true)
+    }
+
+    /** Sensor nur im wirksamen Fenster an; nach dem Ablauf schaltet ein eigener Job ihn wieder ab. */
+    private fun updateShakeMonitor() {
+        val wanted = AppSettings.sleepShakeExtend.value && sleepTimer.acceptsShake()
+        shakeMonitor.setActive(wanted)
+        shakeStopJob?.cancel()
+        shakeStopJob = if (!wanted) null else scope.launch {
+            delay(5_000L)
+            updateShakeMonitor()
+        }
+    }
+
+    /** iOS: `handleSleepTimerShake` — Dauer neu setzen bzw. kurz nach dem Ablauf weiterspielen. */
+    private fun handleSleepTimerShake() {
+        if (!sleepTimer.acceptsShake()) return
+        val mode = sleepTimer.sleepTimerMode.value
+        if (mode is SleepTimerMode.Minutes) applySleepTimer(mode.minutes) else play()
+        applySleepTimerFadeVolume()
+        updateShakeMonitor()
+    }
+
+    /** „+5 min“ in Benachrichtigung und Auto: laufenden Minuten-Timer verlängern (Kapitel-Timer: ohne Wirkung). */
+    fun extendSleepTimer(minutes: Int) {
+        if (sleepTimer.extend(minutes, _isPlaying.value)) applySleepTimerFadeVolume()
     }
 
     /** iOS: `AppModel.applySleepTimer(chapters:)` — `false`, wenn kein Ziel-Kapitel existiert. */
@@ -354,6 +494,7 @@ class PlaybackController private constructor(private val appContext: Context) {
         if (delayMs <= 0) {
             sleepTimer.markExpired()
             pause()
+            updateShakeMonitor()
             return
         }
         sleepWakeJob = scope.launch {
@@ -361,6 +502,7 @@ class PlaybackController private constructor(private val appContext: Context) {
             if (sleepTimer.sleepEndDate.value != end) return@launch
             sleepTimer.markExpired()
             pause()
+            updateShakeMonitor()
         }
     }
 
@@ -429,6 +571,33 @@ class PlaybackController private constructor(private val appContext: Context) {
     fun audioTracksForActiveSessionReuse(): List<AbsAudioTrack> =
         if (isRemotePlaySessionActive && !timeline.isEmpty) timeline.tracks else emptyList()
 
+    // MARK: - Übergang zum nächsten Titel
+
+    private val _isHandingOver = MutableStateFlow(false)
+
+    /**
+     * Zwischen dem Ende eines Playlist-Titels und dem Start des nächsten: Der Dienst bleibt so lange im
+     * Vordergrund ([AbstandPlaybackService]) — aus dem Hintergrund dürfte er sonst nicht wieder starten.
+     */
+    val isHandingOver: StateFlow<Boolean> = _isHandingOver.asStateFlow()
+
+    /** Hält den Prozessor wach: ExoPlayer gibt seine eigene Sperre am Titelende frei. */
+    private val handoverWakeLock by lazy {
+        appContext.getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "abstand:next-title")
+            ?.apply { setReferenceCounted(false) }
+    }
+
+    fun beginTitleHandover() {
+        _isHandingOver.value = true
+        runCatching { handoverWakeLock?.acquire(HANDOVER_WAKE_MILLIS) }
+    }
+
+    fun endTitleHandover() {
+        _isHandingOver.value = false
+        runCatching { handoverWakeLock?.takeIf { it.isHeld }?.release() }
+    }
+
     // MARK: - Laden / Abriss
 
     fun tearDownPlayer() {
@@ -448,26 +617,15 @@ class PlaybackController private constructor(private val appContext: Context) {
             // Lokale Wiedergabe ohne Session: Rest-Hörzeit + Position über den lokalen Pfad sichern
             // (iOS: `flushSync(force: true)` per `Task.immediate`). Der Snapshot hält Titel und Werte fest,
             // der Abriss unten löscht sie.
-            listenTime.accumulate(_isPlaying.value)
-            val snapshot = LocalPlaybackSyncSnapshot(
-                libraryItemId = book.id,
-                episodeId = _activePlaybackEpisodeId.value,
-                timeListened = max(0, listenTime.takeWholeSeconds()),
-                position = _globalPosition.value,
-                duration = _totalDuration.value,
-            )
-            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { localCallback(snapshot) }
-        }
-        if (sid != null && client != null) {
-            // Noch nicht gesyncte Hörzeit + Position vor dem Schließen senden.
-            listenTime.accumulate(_isPlaying.value)
-            val listened = floor(listenTime.pendingListenSeconds).toInt()
-            val position = _globalPosition.value
-            detachedScope.launch {
-                if (listened > 0) runCatching { client.syncPlaySession(sid, listened, position) }
-                runCatching { client.closePlaySession(sid) }
+            accumulateListenTime()
+            listeningSnapshot(listenTime.takeWholeSeconds())?.let { snapshot ->
+                scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { localCallback(snapshot) }
             }
         }
+        if (sid != null && client != null) settlePlaySession(sid, client) else keepListenTimeWithoutSession()
+        activeListeningStorageKey = null
+        pausedSince = null
+        lastSentPosition = null
         playSessionId = null
         apiClient = null
         _activeBook.value = null
@@ -484,12 +642,14 @@ class PlaybackController private constructor(private val appContext: Context) {
         _currentChapterOrdinal.value = 0
         _currentChapterTitle.value = ""
         listenTime.reset()
+        isListenClockStalled = false
         _isPlaying.value = false
         _globalPosition.value = 0.0
         _totalDuration.value = 0.0
         _isBuffering.value = false
         _playbackError.value = null
         localRoot = null
+        endDownloadHandover()
         sessionPlayerOrNull?.notifyLogicalItemChanged()
     }
 
@@ -523,11 +683,12 @@ class PlaybackController private constructor(private val appContext: Context) {
         _activeBook.value = book
         _activePlaybackEpisodeId.value = episodeId?.swiftTrim()?.ifEmpty { null }
         localRoot = localDownloadRoot
+        activeListeningStorageKey = listeningStorageKey?.invoke()
         attemptServerPlaySessionForLocal = attemptServerPlaySession
         // Launch-Restore darf fremde Wiedergabe nicht unterbrechen — Service erst bei Play binden.
         if (autoPlay) ensureSessionServiceConnected()
         try {
-            val useLocal = localDownloadRoot != null &&
+            val useLocal = localDownloadRoot != null && remote == null &&
                 withContext(Dispatchers.IO) { allTracksPresent(localDownloadRoot, book) }
             if (useLocal) {
                 startLocalPlayback(client, book, localDownloadRoot!!, resumeAt, preferClientResumePosition, generation)
@@ -564,6 +725,11 @@ class PlaybackController private constructor(private val appContext: Context) {
         apiClient?.adoptRotatedTokens(accessToken, refreshToken, previousRefreshToken)
     }
 
+    /** Tokens nach erneuter Anmeldung — nur für den Client der abgelaufenen Session, nie für einen anderen Account. */
+    fun adoptReauthenticatedTokens(accessToken: String, refreshToken: String, previousAccessToken: String) {
+        apiClient?.adoptReauthenticatedTokens(accessToken, refreshToken, previousAccessToken)
+    }
+
     /** Play-Session für lokale Dateien mit harter Deadline (sonst Offline-Modus mit PATCH/Flush). */
     private suspend fun startPlaySessionWithTimeout(client: AbsApiClient, itemId: String, episodeId: String?): AbsPlaySession? =
         withTimeoutOrNull(LOCAL_SESSION_TIMEOUT_MS) {
@@ -596,9 +762,11 @@ class PlaybackController private constructor(private val appContext: Context) {
             throwIfSuperseded(generation)
             if (session != null) {
                 playSessionId = session.id
+                rememberMimeTypes(session)
                 _activeBook.value = session.bookForPlayerUI()
                 applyChapters(book, session.chapters, session.libraryItem, manifestChapters)
-                val serverResume = if (preferClientResumePosition) resumeAt else max(session.currentTime, resumeAt)
+                val serverResume = startPosition(book, resumeAt, session.currentTime, preferClientResumePosition)
+                throwIfSuperseded(generation)
                 val cap = if (session.duration > 0) session.duration else serverResume
                 resumeAt = min(serverResume, cap)
             }
@@ -636,6 +804,7 @@ class PlaybackController private constructor(private val appContext: Context) {
         val session = client.startPlaySession(book.id, episodeId, stableDeviceId(), appVersion())
         closeSessionIfSuperseded(session.id, client, generation)
         playSessionId = session.id
+        rememberMimeTypes(session)
         val uiBook = session.bookForPlayerUI()
         _activeBook.value = uiBook
 
@@ -644,18 +813,48 @@ class PlaybackController private constructor(private val appContext: Context) {
         timeline = TrackTimeline(serverTracks)
         applyChapters(book, session.chapters, session.libraryItem, null)
 
-        val serverResume = if (preferClientResumePosition) resumeAt else max(session.currentTime, resumeAt)
+        val serverResume = startPosition(book, resumeAt, session.currentTime, preferClientResumePosition)
+        throwIfSuperseded(generation)
         val safeResume = min(serverResume, if (session.duration > 0) session.duration else serverResume)
         _totalDuration.value = if (session.duration > 0) session.duration
         else uiBook.media.duration ?: book.media.duration ?: timeline.summedDuration
 
-        val items = timeline.tracks.map { tr -> trackMediaItem(tr, Uri.parse(client.publicStreamURL(session.id, tr.index))) }
+        val items = timeline.tracks.map { tr -> streamMediaItem(tr, client.publicStreamURL(session.id, tr.index)) }
         throwIfSuperseded(generation)
         startPlayer(items, safeResume)
     }
 
+    /** Der neuere Stand gilt, nicht der weiter fortgeschrittene ([de.letzgo.abstand.logic.ListeningPositionRule]). */
+    private suspend fun startPosition(book: AbsBook, local: Double, session: Double, preferLocal: Boolean): Double {
+        if (preferLocal) return local
+        val resolve = resolveStartPosition ?: return if (session > 0) session else local
+        return resolve(book.id, _activePlaybackEpisodeId.value, local, session)
+    }
+
     private fun trackMediaItem(track: AbsAudioTrack, uri: Uri): MediaItem =
         MediaItem.Builder().setMediaId("track:${track.index}").setUri(uri).build()
+
+    /** Stream vom Server; für das Cast-Gerät mit gerade erreichbarer Adresse, Dateityp, Titel und Cover. */
+    private fun streamMediaItem(track: AbsAudioTrack, url: String): MediaItem {
+        if (remote == null) return trackMediaItem(track, Uri.parse(url))
+        val book = _activeBook.value
+        val metadata = MediaMetadata.Builder()
+            .setTitle(book?.displayTitle)
+            .setArtist(book?.displayAuthors)
+            .setArtworkUri(nowPlayingArtworkUri()?.let { Uri.parse(ServerRoute.current(it.toString())) })
+            .setDurationMs((track.duration * 1000).toLong().takeIf { it > 0 })
+            .build()
+        return MediaItem.Builder()
+            .setMediaId("track:${track.index}")
+            .setUri(ServerRoute.current(url))
+            .setMimeType(track.mimeType ?: trackMimeTypes[track.index] ?: "audio/mpeg")
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    private fun rememberMimeTypes(session: AbsPlaySession) {
+        trackMimeTypes = session.audioTracks.orEmpty().mapNotNull { t -> t.mimeType?.let { t.index to it } }.toMap()
+    }
 
     /** Playlist setzen, an `resumeAt` positionieren und je nach `shouldAutoPlayAfterLoad` starten. */
     private fun startPlayer(items: List<MediaItem>, resumeAt: Double) {
@@ -673,42 +872,106 @@ class PlaybackController private constructor(private val appContext: Context) {
             p.playWhenReady = true
             _isPlaying.value = true
             listenTime.resetTick()
+            startNightSleepTimerIfNeeded()
             sleepTimer.resumeIfNeeded(true)
         } else {
             p.playWhenReady = false
             _isPlaying.value = false
+            pausedSince = System.currentTimeMillis()
         }
         listenTime.resetTick()
     }
 
     /** Stream-URLs neu binden (neue Session-ID / abgelaufener Stream) bzw. lokale Dateien neu laden. */
     private suspend fun reloadItemsAt(global: Double, play: Boolean): Boolean {
-        val book = _activeBook.value ?: return false
-        if (timeline.isEmpty) return false
+        val items = itemsForReload() ?: return false
+        bindItems(items, global, play)
+        return true
+    }
+
+    private suspend fun itemsForReload(): List<MediaItem>? {
+        val book = _activeBook.value ?: return null
+        if (timeline.isEmpty) return null
         val root = localRoot
-        val items: List<MediaItem> = if (root != null && withContext(Dispatchers.IO) { allTracksPresent(root, book) }) {
+        return if (root != null && remote == null && withContext(Dispatchers.IO) { allTracksPresent(root, book) }) {
             val manifest = withContext(Dispatchers.IO) { AbsDownloadManifest.load(root) }
             timeline.tracks.map { tr ->
-                val file = resolvedLocalTrackFile(root, tr.index, manifest) ?: return false
+                val file = resolvedLocalTrackFile(root, tr.index, manifest) ?: return null
                 trackMediaItem(tr, Uri.fromFile(file))
             }
         } else {
-            val client = apiClient ?: return false
-            val sid = playSessionId ?: return false
-            timeline.tracks.map { tr -> trackMediaItem(tr, Uri.parse(client.publicStreamURL(sid, tr.index))) }
+            val client = apiClient ?: return null
+            val sid = playSessionId ?: return null
+            timeline.tracks.map { tr -> streamMediaItem(tr, client.publicStreamURL(sid, tr.index)) }
         }
+    }
+
+    private fun bindItems(items: List<MediaItem>, global: Double, play: Boolean) {
         val p = ensurePlayer()
         p.setMediaItems(items, timeline.trackIndex(global), (timeline.offsetInTrack(global) * 1000).toLong())
         p.prepare()
         p.playWhenReady = play
         _globalPosition.value = global
         updateChapterUI(global)
-        return true
+        // Hängen die Dateien jetzt selbst im Player, ist die Übernahme erledigt.
+        if (items.none { it.localConfiguration?.uri?.scheme?.startsWith("http") == true }) endDownloadHandover()
+    }
+
+    private fun endDownloadHandover() {
+        needsPreciseReload = false
+        readsHandedOverStream = false
+        downloadHandover.clear()
+    }
+
+    // MARK: - Download fertig, während der Titel streamt
+
+    /**
+     * iOS: `handOverToLocalFiles(root:)` — der laufende Stream liest ab jetzt aus den geladenen Dateien, ohne dass
+     * der Player neu lädt ([DownloadHandover]).
+     * @return `false`, wenn Stream und Download nicht zusammenpassen — dann läuft der Stream unverändert weiter.
+     */
+    suspend fun handOverToLocalFiles(root: File): Boolean = withContext(Dispatchers.Main.immediate) {
+        val generation = loadGeneration
+        val tracks = timeline.tracks
+        if (_activeBook.value == null || localRoot != null || tracks.isEmpty()) return@withContext false
+        val files = withContext(Dispatchers.IO) {
+            val manifest = AbsDownloadManifest.load(root)?.takeIf { DownloadHandover.tracksMatch(tracks, it.tracks) }
+            manifest?.let { m -> tracks.map { resolvedLocalTrackFile(root, it.index, m) ?: return@withContext null } }
+        } ?: return@withContext false
+        // Inzwischen anderer Titel oder schon umgeschaltet.
+        if (generation != loadGeneration || localRoot != null || timeline.tracks.size != tracks.size) return@withContext false
+        // Ein Cast-Gerät streamt weiter vom Server; die Dateien gelten, sobald das Handy wieder spielt.
+        if (remote == null) {
+            val p = exo ?: return@withContext false
+            if (p.mediaItemCount != files.size) return@withContext false
+            val byUrl = files.indices.associate { p.getMediaItemAt(it).localConfiguration?.uri.toString() to files[it] }
+            if (!downloadHandover.use(byUrl)) return@withContext false
+            readsHandedOverStream = true
+            needsPreciseReload = files.any { it.extension.equals("mp3", ignoreCase = true) }
+        }
+        localRoot = root
+        attemptServerPlaySessionForLocal = true
+        onActiveMediaPrepared?.invoke()
+        if (!_isPlaying.value) reloadPreciselyWhilePaused()
+        true
+    }
+
+    /** In der Pause unhörbar: MP3-Dateien mit genauen Zeiten neu binden, damit Mitlesen zur Stimme passt. */
+    private fun reloadPreciselyWhilePaused() {
+        if (!needsPreciseReload || remote != null) return
+        val generation = loadGeneration
+        scope.launch {
+            val items = itemsForReload() ?: return@launch
+            // Läuft schon wieder oder ist zu Ende: bis zur nächsten Pause so lassen.
+            if (generation != loadGeneration || !needsPreciseReload || remote != null || _isPlaying.value) return@launch
+            if (exo?.playbackState != Player.STATE_READY) return@launch
+            bindItems(items, playbackGlobalPosition(), play = false)
+        }
     }
 
     // MARK: - ExoPlayer
 
-    private fun ensurePlayer(): ExoPlayer {
+    private fun ensurePlayer(): Player {
         exo?.let { return it }
         // Bearer + Custom-Header pro Request (Token rotiert; Player-Client kann eine eigene Instanz sein).
         val http = OkHttpDataSource.Factory(Net.client)
@@ -725,7 +988,7 @@ class PlaybackController private constructor(private val appContext: Context) {
                 DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(eqProcessor))
+                    .setAudioProcessors(arrayOf(eqProcessor, volumeLeveler))
                     .build()
         }
         // iOS AudioSessionController: `.playback` + `.spokenAudio` — hier Audio-Fokus durch ExoPlayer.
@@ -734,14 +997,96 @@ class PlaybackController private constructor(private val appContext: Context) {
             .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
             .build()
         val p = ExoPlayer.Builder(appContext, renderers)
-            .setMediaSourceFactory(LocalAwareMediaSourceFactory(dataSources))
+            .setMediaSourceFactory(LocalAwareMediaSourceFactory(DownloadHandoverDataSource.Factory(dataSources, downloadHandover)))
             .setAudioAttributes(attributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         p.addListener(engineListener)
+        local = p
         exo = p
         return p
+    }
+
+    // MARK: - Chromecast (nur Android)
+
+    /**
+     * Ausgabe auf ein Cast-Gerät ([next]) oder zurück aufs Handy (`null`) legen, an derselben Stelle. Lief der Titel,
+     * spielt das Gerät weiter; zurück auf dem Handy bleibt er pausiert, damit es nicht unerwartet laut wird.
+     * @return `true`, wenn vor dem Wechsel gespielt wurde.
+     */
+    fun setRemotePlayer(next: Player?, forcePlay: Boolean = false): Boolean {
+        if (next === remote) return false
+        val wasPlaying = _isPlaying.value
+        val position = playbackGlobalPosition()
+        if (next == null) pause()
+        // Wechselt der Player, ist er kurz leer: Der Dienst bleibt wie beim Übergang zum nächsten Titel im Vordergrund.
+        val hasTitle = _activeBook.value != null && !timeline.isEmpty
+        if (hasTitle && next != null) beginTitleHandover()
+        exo?.let { old ->
+            old.removeListener(engineListener)
+            old.playWhenReady = false
+            old.stop()
+            old.clearMediaItems()
+        }
+        remote = next
+        _isCasting.value = next != null
+        exo = next ?: local
+        next?.addListener(engineListener)
+        exo?.let { it.playbackParameters = it.playbackParameters.withSpeed(_playbackRate.value) }
+        errorRecoveryAttempts = 0
+        _isBuffering.value = false
+        if (sessionPlayerOrNull != null || next != null) {
+            sessionPlayerOrNull = BookTimelinePlayer(ensurePlayer(), this)
+            _outputChanges.value += 1
+        }
+        if (next == null) releaseCastWakeLock()
+        if (hasTitle) scope.launch { moveTitleToOutput(position, play = next != null && (wasPlaying || forcePlay)) }
+        return wasPlaying
+    }
+
+    private suspend fun moveTitleToOutput(position: Double, play: Boolean) {
+        val target = exo
+        val playIntent = playIntentGeneration
+        val generation = loadGeneration
+        fun isCurrent() = target === exo && generation == loadGeneration
+        try {
+            // Das Gerät streamt vom Server: Ein Download ohne Play-Session braucht jetzt eine.
+            if (remote != null && playSessionId == null) recreatePlaySessionForLocalPlaybackIfNeeded()
+            if (!isCurrent()) return
+            val stillPlay = play && playIntent == playIntentGeneration
+            if (reloadItemsAt(position, stillPlay)) {
+                if (stillPlay && isCurrent() && playIntent == playIntentGeneration) beginPlaybackEngine()
+            } else if (isCurrent()) {
+                _playbackError.value = tr("Playback failed.")
+                if (_isPlaying.value) pause()
+            }
+            if (isCurrent()) sessionPlayer.notifyLogicalItemChanged()
+        } finally {
+            endTitleHandover()
+        }
+    }
+
+    /** ExoPlayer hält den Prozessor selbst wach; beim Casten brauchen Fortschritt und Sleep-Timer eine eigene Sperre. */
+    private val castWakeLock by lazy {
+        appContext.getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "abstand:cast")
+            ?.apply { setReferenceCounted(false) }
+    }
+    private var castWakeLockUntil = 0L
+
+    private fun renewCastWakeLock() {
+        val now = SystemClock.elapsedRealtime()
+        if (remote == null || !_isPlaying.value) return releaseCastWakeLock()
+        if (castWakeLockUntil - now > CAST_WAKE_MILLIS / 2) return
+        runCatching { castWakeLock?.acquire(CAST_WAKE_MILLIS) }
+        castWakeLockUntil = now + CAST_WAKE_MILLIS
+    }
+
+    private fun releaseCastWakeLock() {
+        if (castWakeLockUntil == 0L) return
+        castWakeLockUntil = 0
+        runCatching { castWakeLock?.takeIf { it.isHeld }?.release() }
     }
 
     private val engineListener = object : Player.Listener {
@@ -761,6 +1106,7 @@ class PlaybackController private constructor(private val appContext: Context) {
             if (playbackState == Player.STATE_READY) {
                 _playbackError.value = null
                 errorRecoveryAttempts = 0
+                resumedLoss = null
             }
             if (playbackState == Player.STATE_ENDED && _activeBook.value != null) handleEndOfTracks()
         }
@@ -777,7 +1123,13 @@ class PlaybackController private constructor(private val appContext: Context) {
 
     private fun updateBufferingState() {
         val p = exo ?: return
-        _isBuffering.value = p.mediaItemCount > 0 && p.playbackState == Player.STATE_BUFFERING
+        val buffering = p.mediaItemCount > 0 && p.playbackState == Player.STATE_BUFFERING
+        if (buffering != isListenClockStalled) {
+            // Bis hierher galt noch der alte Zustand.
+            accumulateListenTime()
+            isListenClockStalled = buffering
+        }
+        _isBuffering.value = buffering
     }
 
     /**
@@ -793,11 +1145,13 @@ class PlaybackController private constructor(private val appContext: Context) {
             (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
         if (_isPlaying.value == enginePlaying) return
         if (enginePlaying) {
+            applyRewindAfterPause()
             _isPlaying.value = true
             listenTime.resetTick()
             sleepTimer.resumeIfNeeded(true)
         } else {
-            listenTime.accumulate(true)
+            rememberPause()
+            accumulateListenTime()
             _isPlaying.value = false
             sleepTimer.pause()
             scope.launch { flushSync(force = true) }
@@ -820,7 +1174,18 @@ class PlaybackController private constructor(private val appContext: Context) {
     private fun handlePlayerError(error: PlaybackException) {
         Log.w(TAG, "player error ${error.errorCodeName}: ${error.message}")
         val wantPlay = exo?.playWhenReady == true || _isPlaying.value
-        if (!isUsingLocalTrackFiles && apiClient != null && errorRecoveryAttempts < MAX_ERROR_RECOVERY_ATTEMPTS) {
+        // Der Stream war schon vor der Übernahme abgerissen: einmal mit den Dateien selbst weiter.
+        if (readsHandedOverStream) {
+            readsHandedOverStream = false
+            val playIntent = playIntentGeneration
+            scope.launch {
+                val play = wantPlay && playIntent == playIntentGeneration
+                if (!reloadItemsAt(playbackGlobalPosition(), play)) failPlayback(error, play)
+                else if (play && playIntent == playIntentGeneration) beginPlaybackEngine()
+            }
+            return
+        }
+        if (!playsLocalFiles && apiClient != null && errorRecoveryAttempts < MAX_ERROR_RECOVERY_ATTEMPTS) {
             errorRecoveryAttempts += 1
             val attempt = errorRecoveryAttempts
             // Play-Absicht jetzt festhalten — eine `pause()` während der Wiederherstellung hebt sie auf.
@@ -833,21 +1198,56 @@ class PlaybackController private constructor(private val appContext: Context) {
                 } else {
                     recoverPlaySessionAfterSyncFailure(lostTimeListened = 0, forcePlay = wantPlay, playIntent = playIntent)
                 }
-                if (!ok) failPlayback(error)
+                if (!ok) failPlayback(error, wantPlay && playIntent == playIntentGeneration)
             }
             return
         }
-        failPlayback(error)
+        failPlayback(error, wantPlay && !playsLocalFiles)
     }
 
-    private fun failPlayback(error: PlaybackException) {
-        _playbackError.value = error.message ?: "Playback failed."
+    /** Netz ist zurück: eine nur am Netz gescheiterte Wiedergabe fortsetzen — außer es wurde inzwischen pausiert. */
+    fun resumeAfterNetworkLoss() {
+        val lost = networkLoss ?: return
+        networkLoss = null
+        if (lost.playIntent != playIntentGeneration || _isPlaying.value) return
+        if (System.currentTimeMillis() - lost.atMs > MAX_NETWORK_LOSS_RESUME_MS) return
+        resumedLoss = lost.copy(retries = lost.retries + 1)
+        scope.launch {
+            // Server antwortet, der Stream scheitert trotzdem: nicht im Sekundentakt neu versuchen.
+            if (lost.retries > 0) delay(minOf(lost.retries * RESUME_RETRY_DELAY_MS, MAX_RESUME_RETRY_DELAY_MS))
+            if (lost.playIntent != playIntentGeneration || _isPlaying.value) return@launch
+            errorRecoveryAttempts = 0
+            // Der Abbruch war keine Pause des Nutzers: an derselben Stelle weiter, ohne zurückzuspulen.
+            RewindAfterPause.save(null)
+            play()
+        }
+    }
+
+    private fun failPlayback(error: PlaybackException, wantedPlay: Boolean = false) {
+        val lostServer = isServerLoss(error)
+        if (wantedPlay && lostServer) {
+            // Mehrere Versuche für denselben Abbruch zählen ab dem ersten.
+            networkLoss = resumedLoss?.takeIf { it.playIntent == playIntentGeneration } ?: NetworkLoss(playIntentGeneration, System.currentTimeMillis())
+        }
+        _playbackError.value = if (lostServer) tr("The connection to the server was lost. Tap play to continue listening.")
+        else error.message ?: tr("Playback failed.")
         if (_isPlaying.value) {
-            listenTime.accumulate(true)
+            rememberPause()
+            accumulateListenTime()
             _isPlaying.value = false
             sleepTimer.pause()
             scope.launch { flushSync(force = true) }
         }
+        // Danach: Antwortet der Server schon wieder, geht es dort sofort weiter.
+        if (lostServer) onServerRequestFailed?.invoke()
+    }
+
+    /** Server nicht erreichbar, auch über einen Zwischenserver, der dann 502 bis 504 meldet. */
+    private fun isServerLoss(error: PlaybackException): Boolean {
+        if (error.errorCode in NETWORK_ERROR_CODES) return true
+        return generateSequence<Throwable>(error) { it.cause }
+            .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+            .any { it.responseCode in GATEWAY_ERRORS }
     }
 
     /** Session-Service binden: Media3 hält ihn dann beim Abspielen im Vordergrund (Benachrichtigung). */
@@ -872,7 +1272,8 @@ class PlaybackController private constructor(private val appContext: Context) {
     }
 
     private fun tick() {
-        listenTime.accumulate(_isPlaying.value)
+        accumulateListenTime()
+        renewCastWakeLock()
         onPlaybackTick?.invoke()
         refreshGlobalFromPlayer()
         updateChapterUI(_globalPosition.value)
@@ -880,6 +1281,7 @@ class PlaybackController private constructor(private val appContext: Context) {
         if (_isPlaying.value && sleepTimer.isWallClockExpired()) {
             sleepTimer.markExpired()
             pause()
+            updateShakeMonitor()
         }
         // Kapitel-Timer: positionsbasiert, feuert am Ende des Ziel-Kapitels.
         val target = sleepTimer.chapterTarget
@@ -892,6 +1294,7 @@ class PlaybackController private constructor(private val appContext: Context) {
             pause()
         }
         applySleepTimerFadeVolume()
+        if (AppSettings.sleepShakeExtend.value) updateShakeMonitor()
     }
 
     private fun refreshGlobalFromPlayer() {
@@ -941,21 +1344,25 @@ class PlaybackController private constructor(private val appContext: Context) {
     fun play() {
         // Der Nutzer will hören: ein ladender Launch-Restore darf danach nicht wieder pausieren.
         shouldAutoPlayAfterLoad = true
-        val p = exo
-        // Play-Befehl (Kopfhörer/Benachrichtigung) ohne geladenen Titel: nichts aktivieren.
-        if (_activeBook.value == null || p == null || p.mediaItemCount == 0) return
+        // Play-Befehl (Kopfhörer/Benachrichtigung) ohne geladenen Titel: nichts aktivieren. Nach einem Wechsel der
+        // Ausgabe kann der Titel geladen, der Player aber leer sein — dann unten neu binden.
+        val loaded = (exo?.mediaItemCount ?: 0) > 0 || (_outputChanges.value > 0 && !timeline.isEmpty && !_isHandingOver.value)
+        if (_activeBook.value == null || exo == null || !loaded) return
         ensureSessionServiceConnected()
         // Play-Absicht zum Start — eine `pause()` währenddessen hebt sie auf (iOS: `playIntentGeneration`).
         val playIntent = playIntentGeneration
         scope.launch {
+            jumpToNewerServerPosition(playIntent)
+            if (playIntent != playIntentGeneration) return@launch
             if (localRoot != null && playSessionId == null && attemptServerPlaySessionForLocal) {
                 recreatePlaySessionForLocalPlaybackIfNeeded()
             }
             if (playIntent != playIntentGeneration) return@launch
-            if (!isUsingLocalTrackFiles && apiClient != null && playSessionId == null) {
+            if (!playsLocalFiles && apiClient != null && playSessionId == null) {
                 recoverPlaySessionAfterSyncFailure(lostTimeListened = 0, forcePlay = true, playIntent = playIntent)
                 if (playSessionId != null || playIntent != playIntentGeneration) return@launch
             }
+            val p = exo ?: return@launch
             if (p.playerError != null || p.playbackState == Player.STATE_IDLE) {
                 // Fehlerzustand: Stream/Datei neu binden statt stumm „spielt“ anzuzeigen.
                 if (!reloadItemsAt(playbackGlobalPosition(), play = true)) return@launch
@@ -972,8 +1379,34 @@ class PlaybackController private constructor(private val appContext: Context) {
         }
     }
 
+    /** Inzwischen auf einem anderen Gerät weitergehört: dort weitermachen. */
+    private suspend fun jumpToNewerServerPosition(playIntent: Int) {
+        val since = pausedSince ?: return
+        val ask = newerServerPosition ?: return
+        val book = _activeBook.value ?: return
+        if (_isPlaying.value || System.currentTimeMillis() - since < ListeningPositionRule.RESUME_CHECK_AFTER_PAUSE_MS) return
+        val generation = loadGeneration
+        val position = playbackGlobalPosition()
+        val seeks = seekGeneration
+        val target = ask(book.id, _activePlaybackEpisodeId.value, position, since, lastSentPosition) ?: return
+        // Inzwischen anderer Titel, Pause oder ein eigener Sprung: nichts mehr verschieben.
+        if (generation != loadGeneration || playIntent != playIntentGeneration || seeks != seekGeneration || _isPlaying.value) return
+        seek(target)
+        // Vom Server kam die genaue Stelle: nicht zusätzlich zurückspulen.
+        RewindAfterPause.save(null)
+        pausedSince = null
+    }
+
+    /** Die Position ging ohne Play-Session an den Server (Download). */
+    fun noteSentPosition(libraryItemId: String, episodeId: String?, position: Double) {
+        if (_activeBook.value?.id == libraryItemId && _activePlaybackEpisodeId.value.orEmpty() == episodeId.orEmpty()) lastSentPosition = position
+    }
+
     private fun beginPlaybackEngine() {
         val p = exo ?: return
+        networkLoss = null
+        if (!_isPlaying.value) applyRewindAfterPause()
+        pausedSince = null
         p.volume = 1f
         p.playWhenReady = true
         _isPlaying.value = true
@@ -981,6 +1414,7 @@ class PlaybackController private constructor(private val appContext: Context) {
         listenTime.resetTick()
         // Intelligenter Restart nur ohne aktiven Timer (sonst hat der Nutzer selbst neu gesetzt).
         if (sleepTimer.sleepTimerMode.value == SleepTimerMode.Off) sleepTimer.restoreIfWithinGrace(true)
+        startNightSleepTimerIfNeeded()
         sleepTimer.resumeIfNeeded(true)
         applySleepTimerFadeVolume()
     }
@@ -989,7 +1423,8 @@ class PlaybackController private constructor(private val appContext: Context) {
         // Laufende Play-Absichten aufheben: Initial-Laden, Resume und Recovery starten danach nicht neu.
         shouldAutoPlayAfterLoad = false
         playIntentGeneration += 1
-        listenTime.accumulate(_isPlaying.value)
+        rememberPause()
+        accumulateListenTime()
         sleepTimer.pause()
         exo?.let { p ->
             p.playWhenReady = false
@@ -998,6 +1433,28 @@ class PlaybackController private constructor(private val appContext: Context) {
         }
         _isPlaying.value = false
         scope.launch { flushSync(force = true) }
+        reloadPreciselyWhilePaused()
+    }
+
+    private fun pauseMediaKey(): String? = _activeBook.value?.let { "${it.id}|${_activePlaybackEpisodeId.value.orEmpty()}" }
+
+    /** Beginn einer Pause merken (nur der Übergang von laufend zu pausiert zählt). */
+    private fun rememberPause() {
+        if (!_isPlaying.value) return
+        pausedSince = System.currentTimeMillis()
+        val key = pauseMediaKey() ?: return
+        RewindAfterPause.save(RewindAfterPause.Pause(key, System.currentTimeMillis(), playbackGlobalPosition()))
+    }
+
+    /** „Rewind after pause“: vor dem Weiterspielen je nach Pausenlänge ein Stück zurück. */
+    private fun applyRewindAfterPause() {
+        val pause = RewindAfterPause.load() ?: return
+        RewindAfterPause.save(null)
+        if (!de.letzgo.abstand.model.AppSettings.rewindAfterPause.value) return
+        val key = pauseMediaKey() ?: return
+        val position = playbackGlobalPosition()
+        val chapterStart = chapters.chapterIndex(position)?.let { chapters.sortedChapters[it].start } ?: 0.0
+        RewindAfterPause.target(pause, key, System.currentTimeMillis(), position, chapterStart)?.let { seekEngine(it) }
     }
 
     fun togglePlayPause() {
@@ -1025,6 +1482,13 @@ class PlaybackController private constructor(private val appContext: Context) {
     fun seek(global: Double) {
         // Remote-Befehl während Laden/nach Abriss: nichts zu seeken.
         if (_activeBook.value == null || timeline.isEmpty) return
+        seekGeneration += 1
+        // Selbst gewählte Stelle: beim Weiterspielen nicht davor zurückspulen.
+        if (!_isPlaying.value) RewindAfterPause.save(null)
+        seekEngine(global)
+    }
+
+    private fun seekEngine(global: Double) {
         val p = exo ?: return
         val g = min(max(0.0, global), max(_totalDuration.value - 0.25, 0.0))
         val idx = timeline.trackIndex(g)
@@ -1126,8 +1590,15 @@ class PlaybackController private constructor(private val appContext: Context) {
         }
     }
 
+    /**
+     * Der Titel liegt im Player, seine Stelle steht fest. Beim Laden gibt es schon eine Play-Session, die Stelle ist
+     * aber noch 0: Dieser Wert darf weder zum Server noch in den gespeicherten Fortschritt.
+     */
+    val hasLoadedPosition: Boolean get() = (exo?.mediaItemCount ?: 0) > 0
+
     private suspend fun flushSync(force: Boolean) {
-        listenTime.accumulate(_isPlaying.value)
+        if (!hasLoadedPosition) return
+        accumulateListenTime()
         val sid = playSessionId
         val client = apiClient
         val plan = SyncPlan.decide(
@@ -1137,19 +1608,26 @@ class PlaybackController private constructor(private val appContext: Context) {
             isLocalPlayback = localRoot != null,
         )
         when (plan) {
-            SyncPlan.Skip -> return
+            SyncPlan.Skip -> if (force) keepListenTimeWithoutSession()
             is SyncPlan.SessionSync -> {
                 val tl = listenTime.takeWholeSeconds()
                 val generation = loadGeneration
+                val snapshot = listeningSnapshot(tl) ?: return
                 try {
-                    client!!.syncPlaySession(sid!!, tl, _globalPosition.value)
+                    client!!.syncPlaySession(sid!!, tl, snapshot.position)
+                    if (generation == loadGeneration) lastSentPosition = snapshot.position
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     // Inzwischen anderer Titel geladen: Zeit nicht dem neuen Titel gutschreiben.
-                    if (generation != loadGeneration || playSessionId != sid) return
+                    if (generation != loadGeneration || playSessionId != sid) {
+                        onUndeliveredListening?.invoke(snapshot)
+                        return
+                    }
                     if (isTransientNetworkError(e)) {
-                        listenTime.restore(tl)
+                        // Kurze Aussetzer holt der nächste Versuch nach; länger bleibt nichts nur im Speicher.
+                        if (force || tl >= UNDELIVERED_HANDOVER_SECONDS) onUndeliveredListening?.invoke(snapshot) else listenTime.restore(tl)
+                        onServerRequestFailed?.invoke()
                         return
                     }
                     // Die Recovery schickt `tl` an die neue Session (oder legt es bei Misserfolg zurück) — nicht
@@ -1158,12 +1636,17 @@ class PlaybackController private constructor(private val appContext: Context) {
                 }
             }
             is SyncPlan.LocalWithoutSession -> {
-                val book = _activeBook.value ?: return
-                val tl = listenTime.takeWholeSeconds()
-                val snapshot = LocalPlaybackSyncSnapshot(book.id, _activePlaybackEpisodeId.value, max(0, tl), _globalPosition.value, _totalDuration.value)
+                val snapshot = listeningSnapshot(listenTime.takeWholeSeconds()) ?: return
                 onLocalPlaybackWithoutSessionSync?.invoke(snapshot)
             }
         }
+    }
+
+    /** Stream, dessen Play-Session schon verloren ist: Die Zeit wäre sonst nur im Speicher. */
+    private fun keepListenTimeWithoutSession() {
+        if (playSessionId != null && apiClient != null) return
+        val snapshot = listeningSnapshot(listenTime.takeWholeSeconds()) ?: return
+        if (snapshot.timeListened > 0) onUndeliveredListening?.invoke(snapshot)
     }
 
     /** Absorb `_resumeServerSync`: Session für lokale Wiedergabe nach Pause/Offline neu anlegen. */
@@ -1179,6 +1662,7 @@ class PlaybackController private constructor(private val appContext: Context) {
             return
         }
         playSessionId = session.id
+        rememberMimeTypes(session)
     }
 
     /**
@@ -1214,6 +1698,7 @@ class PlaybackController private constructor(private val appContext: Context) {
         val generation = loadGeneration
         // Nicht an den Server gebrachte Hörzeit bleibt im Zähler (gleicher Titel vorausgesetzt).
         var undelivered = lostTimeListened
+        val lost = listeningSnapshot(lostTimeListened)
         try {
             val client = apiClient ?: return false
             val book = _activeBook.value ?: return false
@@ -1228,12 +1713,13 @@ class PlaybackController private constructor(private val appContext: Context) {
                     return false
                 }
                 playSessionId = session.id
+                rememberMimeTypes(session)
                 if (undelivered > 0) {
                     client.syncPlaySession(session.id, undelivered, resumeAt)
                     undelivered = 0
                 }
                 if (generation != loadGeneration) return false
-                if (!isUsingLocalTrackFiles && !timeline.isEmpty) {
+                if (!playsLocalFiles && !timeline.isEmpty) {
                     val play = wantPlay && playIntent == playIntentGeneration
                     if (reloadItemsAt(resumeAt, play) && play && generation == loadGeneration && playIntent == playIntentGeneration) {
                         beginPlaybackEngine()
@@ -1243,26 +1729,43 @@ class PlaybackController private constructor(private val appContext: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation == loadGeneration && !isTransientNetworkError(e)) playSessionId = null
+                if (isTransientNetworkError(e)) onServerRequestFailed?.invoke()
+                else if (generation == loadGeneration) playSessionId = null
                 false
             }
         } finally {
-            if (undelivered > 0 && generation == loadGeneration) listenTime.restore(undelivered)
+            if (undelivered > 0) {
+                if (generation == loadGeneration) listenTime.restore(undelivered) else lost?.let { onUndeliveredListening?.invoke(it) }
+            }
         }
     }
 
-    /** Offline-Modus: keine weiteren Play-Session-Requests (vorher flushen + Hörzeit abholen). */
-    fun suspendServerNetworkingForOfflineMode() {
-        syncJob?.cancel()
-        syncJob = null
+    /**
+     * Offline-Modus: keine weiteren Play-Session-Requests. Lokale Wiedergabe läuft weiter und schreibt ihre Hörzeit
+     * über den lokalen Pfad fort. [keepsStream] (automatisch umgeschaltet): Ein Stream behält seine Sitzung und
+     * macht an derselben Stelle weiter, sobald der Server antwortet.
+     */
+    fun suspendServerNetworkingForOfflineMode(keepsStream: Boolean = false) {
+        if (_activeBook.value == null) return
+        if (keepsStream && !playsLocalFiles) return
+        val sid = playSessionId
+        val client = apiClient
+        if (sid != null && client != null) settlePlaySession(sid, client)
         playSessionId = null
         apiClient = null
     }
 
-    /** Aufgelaufene Hörsekunden abholen und Zähler leeren (Offline-Persistenz vor Session-Clear). */
-    fun consumePendingListenSeconds(): Int {
-        listenTime.accumulate(_isPlaying.value)
-        return listenTime.takeWholeSeconds()
+    /** Offline-Modus beendet: der geladene Titel darf wieder mit dem Server sprechen. */
+    fun resumeServerNetworking(client: AbsApiClient) {
+        if (_activeBook.value == null || apiClient != null) return
+        apiClient = client
+        attemptServerPlaySessionForLocal = true
+    }
+
+    /** Aufgelaufene Hörzeit abholen und Zähler leeren (Offline-Persistenz vor Session-Clear). */
+    fun consumePendingListening(): LocalPlaybackSyncSnapshot? {
+        accumulateListenTime()
+        return listeningSnapshot(listenTime.takeWholeSeconds())
     }
 
     suspend fun closeSessionIfNeeded(): Unit = withContext(Dispatchers.Main.immediate) {
@@ -1277,6 +1780,9 @@ class PlaybackController private constructor(private val appContext: Context) {
     suspend fun flushPendingPlaySessionSync(): Unit = withContext(Dispatchers.Main.immediate) { flushSync(force = true) }
 
     companion object {
+        private const val HANDOVER_WAKE_MILLIS = 120_000L
+        private const val CAST_WAKE_MILLIS = 60_000L
+
         private const val TAG = "AbstandPlayback"
         const val PLAYBACK_RATE_KEY = "abstand_playback_rate"
         const val SKIP_BACKWARD_KEY = "abstand_skip_backward_seconds"
@@ -1288,6 +1794,18 @@ class PlaybackController private constructor(private val appContext: Context) {
         private const val IDLE_TICK_INTERVAL_MS = 1_000L
         private const val LOCAL_SESSION_TIMEOUT_MS = 3_000L
         private const val MAX_ERROR_RECOVERY_ATTEMPTS = 2
+        /** Danach nicht mehr von selbst weiterspielen — niemand rechnet nach einer Stunde noch mit Ton. */
+        private const val MAX_NETWORK_LOSS_RESUME_MS = 10 * 60_000L
+        private const val RESUME_RETRY_DELAY_MS = 5_000L
+        private const val MAX_RESUME_RETRY_DELAY_MS = 30_000L
+        /** Ab so viel nicht angenommener Zeit dauerhaft speichern statt nur im Speicher weiterzuzählen. */
+        private const val UNDELIVERED_HANDOVER_SECONDS = 60
+        private val GATEWAY_ERRORS = 502..504
+        private val NETWORK_ERROR_CODES = setOf(
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+        )
 
         @Volatile private var instance: PlaybackController? = null
 
@@ -1348,6 +1866,7 @@ class PlaybackController private constructor(private val appContext: Context) {
 
         /** Keine neue Play-Session bei Netzwerkfehler — sonst wirkt die alte Server-Session „gelöscht“. */
         fun isTransientNetworkError(e: Throwable): Boolean {
+            if (e is AbsApiError.HttpStatus) return e.code in GATEWAY_ERRORS
             if (e is AbsApiError) return false
             return e is UnknownHostException || e is ConnectException || e is NoRouteToHostException ||
                 e is SocketException || e is InterruptedIOException ||

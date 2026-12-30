@@ -1,5 +1,7 @@
 package de.letzgo.abstand.logic
 
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import java.util.Base64
 
 // iOS: CatalogBrowseTypes.swift — Sortierfelder, Bereiche und Filter des Katalogs. Raw-Values sind
@@ -19,20 +21,22 @@ private inline fun <reified T> rawLookup(raw: String?): T? where T : Enum<T>, T 
 private fun base64(value: String): String = Base64.getEncoder().encodeToString(value.toByteArray(Charsets.UTF_8))
 
 /** Sortierfeld für `GET /api/libraries/:id/items` (`sort`) bei Bücher-Bibliotheken. */
-enum class CatalogSortField(override val rawValue: String, override val menuTitle: String, val apiSortParameter: String) : SortMenuField {
-    TITLE("title", "Title", "media.metadata.title"),
-    AUTHOR_NAME("authorName", "Author (first name first)", "media.metadata.authorName"),
-    AUTHOR_NAME_LF("authorNameLF", "Author (last name first)", "media.metadata.authorNameLF"),
-    ADDED_AT("addedAt", "Date added", "addedAt"),
-    PUBLISHED_YEAR("publishedYear", "Published year", "media.metadata.publishedYear"),
-    DURATION("duration", "Duration", "media.duration"),
-    SIZE("size", "File size", "size"),
-    BIRTHTIME_MS("birthtimeMs", "File created", "birthtimeMs"),
-    MTIME_MS("mtimeMs", "File modified", "mtimeMs"),
-    PROGRESS("progress", "Last progress update", "progress"),
-    PROGRESS_CREATED_AT("progressCreatedAt", "Progress started", "progress.createdAt"),
-    PROGRESS_FINISHED_AT("progressFinishedAt", "Finished", "progress.finishedAt"),
-    RANDOM("random", "Random", "random");
+enum class CatalogSortField(override val rawValue: String, private val menuTitleKey: String, val apiSortParameter: String) : SortMenuField {
+    TITLE("title", trKey("Title"), "media.metadata.title"),
+    AUTHOR_NAME("authorName", trKey("Author (first name first)"), "media.metadata.authorName"),
+    AUTHOR_NAME_LF("authorNameLF", trKey("Author (last name first)"), "media.metadata.authorNameLF"),
+    ADDED_AT("addedAt", trKey("Date added"), "addedAt"),
+    PUBLISHED_YEAR("publishedYear", trKey("Published year"), "media.metadata.publishedYear"),
+    DURATION("duration", trKey("Duration"), "media.duration"),
+    SIZE("size", trKey("File size"), "size"),
+    BIRTHTIME_MS("birthtimeMs", trKey("File created"), "birthtimeMs"),
+    MTIME_MS("mtimeMs", trKey("File modified"), "mtimeMs"),
+    PROGRESS("progress", trKey("Last progress update"), "progress"),
+    PROGRESS_CREATED_AT("progressCreatedAt", trKey("Progress started"), "progress.createdAt"),
+    PROGRESS_FINISHED_AT("progressFinishedAt", trKey("Finished"), "progress.finishedAt"),
+    RANDOM("random", trKey("Random"), "random");
+
+    override val menuTitle: String get() = tr(menuTitleKey)
 
     val id: String get() = rawValue
     override val suppressesSortOrderPicker: Boolean get() = this == RANDOM
@@ -41,14 +45,16 @@ enum class CatalogSortField(override val rawValue: String, override val menuTitl
 }
 
 /** Sortierung Podcast-Shows (Server `libraryItemsPodcastFilters.getOrder`). */
-enum class PodcastCatalogSortField(override val rawValue: String, override val menuTitle: String, val apiSortParameter: String) : SortMenuField {
-    TITLE("title", "Title", "media.metadata.title"),
-    AUTHOR("author", "Author", "media.metadata.author"),
-    NUM_EPISODES("numEpisodes", "Number of episodes", "media.numTracks"),
-    ADDED_AT("addedAt", "Date added", "addedAt"),
-    UPDATED_AT("updatedAt", "Last updated", "mtimeMs"),
-    SIZE("size", "Total size", "size"),
-    RANDOM("random", "Random", "random");
+enum class PodcastCatalogSortField(override val rawValue: String, private val menuTitleKey: String, val apiSortParameter: String) : SortMenuField {
+    TITLE("title", trKey("Title"), "media.metadata.title"),
+    AUTHOR("author", trKey("Author"), "media.metadata.author"),
+    NUM_EPISODES("numEpisodes", trKey("Number of episodes"), "media.numTracks"),
+    ADDED_AT("addedAt", trKey("Date added"), "addedAt"),
+    UPDATED_AT("updatedAt", trKey("Last updated"), "mtimeMs"),
+    SIZE("size", trKey("Total size"), "size"),
+    RANDOM("random", trKey("Random"), "random");
+
+    override val menuTitle: String get() = tr(menuTitleKey)
 
     override val suppressesSortOrderPicker: Boolean get() = this == RANDOM
 
@@ -56,33 +62,36 @@ enum class PodcastCatalogSortField(override val rawValue: String, override val m
 }
 
 /** Folgen-Sortierung einer Sendung (lokal). */
-enum class PodcastEpisodeSortField(override val rawValue: String, override val menuTitle: String) : SortMenuField {
-    PUBLISHED_AT("publishedAt", "Release date"),
-    TITLE("title", "Title"),
-    DURATION("duration", "Duration");
+enum class PodcastEpisodeSortField(override val rawValue: String, private val menuTitleKey: String) : SortMenuField {
+    PUBLISHED_AT("publishedAt", trKey("Release date")),
+    TITLE("title", trKey("Title")),
+    DURATION("duration", trKey("Duration"));
+
+    override val menuTitle: String get() = tr(menuTitleKey)
 
     companion object { fun fromRaw(raw: String?): PodcastEpisodeSortField? = rawLookup(raw) }
 }
 
 /** Unterbereiche im Audiobooks-Tab; `rawValue` ist Identität/Auswahl-ID, [title] die Anzeige. */
 enum class BooksBrowseSection(val rawValue: String, val systemImage: String) {
-    BOOKS("Books", "books.vertical"),
-    SEARCH("Search", "magnifyingglass"),
-    SERIES("Series", "rectangle.stack"),
-    COLLECTIONS("Collections", "folder"),
-    GENRES("Genres", "sparkles"),
-    TAGS("Tags", "tag"),
-    AUTHOR("Authors", "person.text.rectangle"),
-    NARRATORS("Narrators", "waveform"),
-    EBOOKS("eBooks", "book.closed"),
-    EBOOKS_SUPPLEMENTARY("Supplementary", "books.vertical.fill");
+    BOOKS(trKey("Books"), "books.vertical"),
+    SEARCH(trKey("Search"), "magnifyingglass"),
+    SERIES(trKey("Series"), "rectangle.stack"),
+    COLLECTIONS(trKey("Collections"), "folder"),
+    PLAYLISTS(trKey("Playlists"), "music.note.list"),
+    GENRES(trKey("Genres"), "sparkles"),
+    TAGS(trKey("Tags"), "tag"),
+    AUTHOR(trKey("Authors"), "person.text.rectangle"),
+    NARRATORS(trKey("Narrators"), "waveform"),
+    EBOOKS(trKey("eBooks"), "book.closed"),
+    EBOOKS_SUPPLEMENTARY(trKey("Supplementary"), "books.vertical.fill");
 
     val id: String get() = rawValue
-    val title: String get() = if (this == BOOKS) "Audiobooks" else rawValue
+    val title: String get() = if (this == BOOKS) tr("Audiobooks") else tr(rawValue)
 
     companion object {
         /** Reihenfolge der Leiste im Audiobook-Bereich. */
-        val audiobookStripOrder = listOf(BOOKS, EBOOKS, SERIES, AUTHOR, COLLECTIONS, GENRES, NARRATORS, TAGS)
+        val audiobookStripOrder = listOf(BOOKS, EBOOKS, SERIES, AUTHOR, COLLECTIONS, PLAYLISTS, GENRES, NARRATORS, TAGS)
 
         fun fromRaw(raw: String?): BooksBrowseSection? = entries.firstOrNull { it.rawValue == raw }
     }
@@ -95,13 +104,15 @@ object PodcastCatalogStripSection {
 }
 
 /** Schnellfilter im Bücher-Katalog. */
-enum class LibraryCatalogQuickFilter(val rawValue: String, val menuTitle: String, val menuSystemImage: String) {
-    IN_PROGRESS("inProgress", "In progress", "play.circle"),
-    FINISHED("finished", "Finished", "checkmark.circle"),
-    NOT_STARTED("notStarted", "Not started", "circle"),
-    DOWNLOADED("downloaded", "Downloaded", "arrow.down.circle"),
-    EBOOKS("ebooks", "eBooks", "book.closed"),
-    EBOOKS_SUPPLEMENTARY("ebooksSupplementary", "Supplementary eBooks", "books.vertical.fill");
+enum class LibraryCatalogQuickFilter(val rawValue: String, private val menuTitleKey: String, val menuSystemImage: String) {
+    IN_PROGRESS("inProgress", trKey("In progress"), "play.circle"),
+    FINISHED("finished", trKey("Finished"), "checkmark.circle"),
+    NOT_STARTED("notStarted", trKey("Not started"), "circle"),
+    DOWNLOADED("downloaded", trKey("Downloaded"), "arrow.down.circle"),
+    EBOOKS("ebooks", trKey("eBooks"), "book.closed"),
+    EBOOKS_SUPPLEMENTARY("ebooksSupplementary", trKey("Supplementary eBooks"), "books.vertical.fill");
+
+    val menuTitle: String get() = tr(menuTitleKey)
 
     val id: String get() = rawValue
     val isLocalDownloadedOnly: Boolean get() = this == DOWNLOADED
@@ -119,17 +130,17 @@ enum class LibraryCatalogQuickFilter(val rawValue: String, val menuTitle: String
 
     val summaryPrefix: String
         get() = when (this) {
-            IN_PROGRESS, FINISHED, NOT_STARTED -> "Progress"
-            DOWNLOADED -> "Downloaded"
-            EBOOKS -> "eBooks"
-            EBOOKS_SUPPLEMENTARY -> "Supplementary"
+            IN_PROGRESS, FINISHED, NOT_STARTED -> tr("Progress")
+            DOWNLOADED -> tr("Downloaded")
+            EBOOKS -> tr("eBooks")
+            EBOOKS_SUPPLEMENTARY -> tr("Supplementary")
         }
 
     val summaryDetail: String?
         get() = when (this) {
-            IN_PROGRESS -> "In progress"
-            FINISHED -> "Finished"
-            NOT_STARTED -> "Not started"
+            IN_PROGRESS -> tr("In progress")
+            FINISHED -> tr("Finished")
+            NOT_STARTED -> tr("Not started")
             else -> null
         }
 
@@ -169,22 +180,24 @@ data class BooksEntityDetailNav(
 
     val filterSummaryPrefix: String
         get() = when (kind) {
-            Kind.AUTHOR -> "Author"
-            Kind.SERIES -> "Series"
-            Kind.NARRATOR -> "Narrator"
-            Kind.COLLECTION -> "Collection"
-            Kind.GENRE -> "Genre"
+            Kind.AUTHOR -> tr("Author")
+            Kind.SERIES -> tr("Series")
+            Kind.NARRATOR -> tr("Narrator")
+            Kind.COLLECTION -> tr("Collection")
+            Kind.GENRE -> tr("Genre")
             Kind.TAG -> "Tag"
         }
 }
 
 /** Sortierung Autorenliste (`GET …/authors`, `sort` = rawValue). */
-enum class BooksBrowseAuthorsSortField(override val rawValue: String, override val menuTitle: String) : SortMenuField {
-    NAME("name", "Name (first name first)"),
-    LAST_FIRST("lastFirst", "Name (last name first)"),
-    NUM_BOOKS("numBooks", "Number of books"),
-    ADDED_AT("addedAt", "Date added"),
-    UPDATED_AT("updatedAt", "Date updated");
+enum class BooksBrowseAuthorsSortField(override val rawValue: String, private val menuTitleKey: String) : SortMenuField {
+    NAME("name", trKey("Name (first name first)")),
+    LAST_FIRST("lastFirst", trKey("Name (last name first)")),
+    NUM_BOOKS("numBooks", trKey("Number of books")),
+    ADDED_AT("addedAt", trKey("Date added")),
+    UPDATED_AT("updatedAt", trKey("Date updated"));
+
+    override val menuTitle: String get() = tr(menuTitleKey)
 
     val apiSortParameter: String get() = rawValue
 
@@ -192,22 +205,26 @@ enum class BooksBrowseAuthorsSortField(override val rawValue: String, override v
 }
 
 /** Sortierung Sprecherliste (lokal). */
-enum class BooksBrowseNarratorsSortField(override val rawValue: String, override val menuTitle: String) : SortMenuField {
-    NAME("name", "Name"),
-    NUM_BOOKS("numBooks", "Number of books");
+enum class BooksBrowseNarratorsSortField(override val rawValue: String, private val menuTitleKey: String) : SortMenuField {
+    NAME("name", trKey("Name")),
+    NUM_BOOKS("numBooks", trKey("Number of books"));
+
+    override val menuTitle: String get() = tr(menuTitleKey)
 
     companion object { fun fromRaw(raw: String?): BooksBrowseNarratorsSortField? = rawLookup(raw) }
 }
 
 /** Sortierung Serienliste (`GET …/series`, `sort` = rawValue). */
-enum class BooksBrowseSeriesSortField(override val rawValue: String, override val menuTitle: String) : SortMenuField {
-    NAME("name", "Series name"),
-    NUM_BOOKS("numBooks", "Number of books"),
-    TOTAL_DURATION("totalDuration", "Total duration"),
-    ADDED_AT("addedAt", "Date added"),
-    LAST_BOOK_ADDED("lastBookAdded", "Last book added"),
-    LAST_BOOK_UPDATED("lastBookUpdated", "Last book updated"),
-    RANDOM("random", "Random");
+enum class BooksBrowseSeriesSortField(override val rawValue: String, private val menuTitleKey: String) : SortMenuField {
+    NAME("name", trKey("Series name")),
+    NUM_BOOKS("numBooks", trKey("Number of books")),
+    TOTAL_DURATION("totalDuration", trKey("Total duration")),
+    ADDED_AT("addedAt", trKey("Date added")),
+    LAST_BOOK_ADDED("lastBookAdded", trKey("Last book added")),
+    LAST_BOOK_UPDATED("lastBookUpdated", trKey("Last book updated")),
+    RANDOM("random", trKey("Random"));
+
+    override val menuTitle: String get() = tr(menuTitleKey)
 
     val apiSortParameter: String get() = rawValue
     override val suppressesSortOrderPicker: Boolean get() = this == RANDOM
@@ -216,19 +233,23 @@ enum class BooksBrowseSeriesSortField(override val rawValue: String, override va
 }
 
 /** Sortierung Genres/Tags (lokal). */
-enum class BooksBrowseFacetSortField(override val rawValue: String, override val menuTitle: String) : SortMenuField {
-    NAME("name", "Name"),
-    BOOK_COUNT("bookCount", "Number of books");
+enum class BooksBrowseFacetSortField(override val rawValue: String, private val menuTitleKey: String) : SortMenuField {
+    NAME("name", trKey("Name")),
+    BOOK_COUNT("bookCount", trKey("Number of books"));
+
+    override val menuTitle: String get() = tr(menuTitleKey)
 
     companion object { fun fromRaw(raw: String?): BooksBrowseFacetSortField? = rawLookup(raw) }
 }
 
 /** Sortierung Sammlungen (lokal). */
-enum class BooksBrowseCollectionsSortField(override val rawValue: String, override val menuTitle: String) : SortMenuField {
-    NAME("name", "Name"),
-    CREATED_AT("createdAt", "Date created"),
-    LAST_UPDATE("lastUpdate", "Last update"),
-    BOOK_COUNT("bookCount", "Number of books");
+enum class BooksBrowseCollectionsSortField(override val rawValue: String, private val menuTitleKey: String) : SortMenuField {
+    NAME("name", trKey("Name")),
+    CREATED_AT("createdAt", trKey("Date created")),
+    LAST_UPDATE("lastUpdate", trKey("Last update")),
+    BOOK_COUNT("bookCount", trKey("Number of books"));
+
+    override val menuTitle: String get() = tr(menuTitleKey)
 
     companion object { fun fromRaw(raw: String?): BooksBrowseCollectionsSortField? = rawLookup(raw) }
 }

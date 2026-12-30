@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.LocalScrollBottomInset
 import de.letzgo.abstand.ui.SF
@@ -86,7 +87,7 @@ fun abstandScrollBottomPadding(): Dp = AppTheme.Layout.scrollBottomInsetBase + L
 /** Zurück-Pfeil für Top-App-Bars (Android-Ersatz für den iOS-Back-Button; M3: Navigation-Icon `onSurface`). */
 @Composable
 fun AbstandBackButton(onBack: () -> Unit, tint: Color = Theme.palette.textPrimary) {
-    AbstandIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onClick = onBack, tint = tint)
+    AbstandIconButton(Icons.AutoMirrored.Outlined.ArrowBack, tr("Back"), onClick = onBack, tint = tint)
 }
 
 /**
@@ -296,7 +297,7 @@ fun MetadataSheetScaffold(
     title: String,
     onCancel: () -> Unit,
     onConfirm: (() -> Unit)? = null,
-    confirmLabel: String = "Save",
+    confirmLabel: String = tr("Save"),
     confirmEnabled: Boolean = true,
     isBusy: Boolean = false,
     spacing: Dp = AppTheme.Layout.sectionSpacing,
@@ -314,7 +315,7 @@ fun MetadataSheetScaffold(
                 TopAppBar(
                     title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     navigationIcon = {
-                        AbstandIconButton(SF.xmark, "Cancel", onClick = onCancel, tint = palette.textPrimary)
+                        AbstandIconButton(SF.xmark, tr("Cancel"), onClick = onCancel, tint = palette.textPrimary)
                     },
                     actions = { if (onConfirm != null) SheetConfirmAction(confirmLabel, onConfirm, confirmEnabled, isBusy) },
                     colors = TopAppBarDefaults.topAppBarColors(

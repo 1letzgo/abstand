@@ -12,6 +12,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.Column
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.Theme
 import de.letzgo.abstand.ui.AppType
 import androidx.compose.ui.semantics.semantics
@@ -86,7 +87,7 @@ fun AbstandBrowsePills(
     libraryItems: List<AbstandBrowseStripItem> = emptyList(),
     librarySelectionId: String = "",
     onSelectLibrary: ((String) -> Unit)? = null,
-    sectionAccessibilityLabel: String = "Browse",
+    sectionAccessibilityLabel: String = tr("Browse"),
 ) {
     if (items.isEmpty()) return
     val haptics = LocalHapticFeedback.current
@@ -108,7 +109,7 @@ fun AbstandBrowsePills(
     ) {
         if (onSelectLibrary != null && libraryItems.isNotEmpty()) {
             // Bibliothek kompakt (nur Symbol), der Bereich bekommt die restliche Breite.
-            AbstandDropdownPill(libraryItems, librarySelectionId, onSelectLibrary, Modifier, SF.booksVerticalFill, "Library", iconOnly = true)
+            AbstandDropdownPill(libraryItems, librarySelectionId, onSelectLibrary, Modifier, SF.booksVerticalFill, tr("Library"), iconOnly = true)
             AbstandDropdownPill(items, selectionId, select, Modifier.weight(1f), SF.squareGrid2x2, sectionAccessibilityLabel)
         } else {
             AbstandDropdownPill(items, selectionId, select, Modifier.weight(1f), SF.squareGrid2x2, sectionAccessibilityLabel)
@@ -145,7 +146,7 @@ fun AbstandPinnedBrowseStrip(
     libraryPickerSelectionId: String = "",
     onSelectLibrary: ((String) -> Unit)? = null,
     pinnedLeadingItem: AbstandBrowseStripItem? = null,
-    secondaryAccessibilityLabel: String = "Browse",
+    secondaryAccessibilityLabel: String = tr("Browse"),
 ) {
     val ordered = if (pinnedLeadingItem == null) secondaryItems
     else listOf(pinnedLeadingItem) + secondaryItems.filter { it.id != pinnedLeadingItem.id }

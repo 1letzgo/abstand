@@ -75,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.player.AudioEQBands
 import de.letzgo.abstand.player.AudioEQBiquadFilter
 import de.letzgo.abstand.player.AudioEQPreset
@@ -268,10 +269,10 @@ private fun PlayerTickRuler(
                 contentDescription = accessibilityLabel
                 stateDescription = accessibilityValue(state.value)
                 customActions = listOf(
-                    CustomAccessibilityAction("Increase") {
+                    CustomAccessibilityAction(tr("Increase")) {
                         currentOnCommit(minOf(state.value + majorInterval, range.last)); true
                     },
-                    CustomAccessibilityAction("Decrease") {
+                    CustomAccessibilityAction(tr("Decrease")) {
                         currentOnCommit(maxOf(state.value - majorInterval, range.first)); true
                     },
                 )
@@ -375,7 +376,7 @@ fun SleepTimerPanel(player: PlaybackController) {
     val maxChapters = remember(mode) { if (player.chapterCount.value > 0) player.maxSleepChapterCount() else 0 }
 
     PlayerDialPanelLayout(
-        title = "Sleep Timer",
+        title = tr("Sleep timer"),
         hero = {
             val tick = rememberSecondTick()
             val text = remember(tick, mode, ruler.isAdjusting, ruler.value) {
@@ -396,14 +397,14 @@ fun SleepTimerPanel(player: PlaybackController) {
             // Platz bleibt reserviert, damit die Skala beim Ein- und Ausschalten nicht springt.
             if (mode != SleepTimerMode.Off) {
                 Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.inlineSpacing)) {
-                    PlayerPanelChip("Reset", compact = true, onClick = {
+                    PlayerPanelChip(tr("Reset"), compact = true, onClick = {
                         when (val m = mode) {
                             SleepTimerMode.Off -> Unit
                             is SleepTimerMode.Minutes -> player.applySleepTimer(m.minutes)
                             is SleepTimerMode.Chapters -> player.applySleepTimerChapters(m.chapters)
                         }
                     })
-                    PlayerPanelChip("Turn Off", compact = true, onClick = { player.applySleepTimer(0) })
+                    PlayerPanelChip(tr("Turn Off"), compact = true, onClick = { player.applySleepTimer(0) })
                 }
             }
         },
@@ -413,7 +414,7 @@ fun SleepTimerPanel(player: PlaybackController) {
                 target = target,
                 range = 0..SleepTimerMetrics.MAX_RULER_MINUTES,
                 majorInterval = SleepTimerMetrics.MAJOR_TICK_INTERVAL,
-                accessibilityLabel = "Sleep timer duration",
+                accessibilityLabel = tr("Sleep timer duration"),
                 label = { "$it" },
                 accessibilityValue = { SleepTimerMetrics.minutesLabel(it) },
                 onCommit = { player.applySleepTimer(it) },
@@ -448,17 +449,17 @@ private fun SleepChapterStepper(player: PlaybackController, mode: SleepTimerMode
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            if (count > 0) SleepTimerMetrics.chaptersMenuLabel(count) else "No chapter timer",
+            if (count > 0) SleepTimerMetrics.chaptersMenuLabel(count) else tr("No chapter timer"),
             style = AppType.bodyMedium,
             color = if (count > 0) palette.textPrimary else palette.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        CompactPanelButton(SF.minus, "One chapter less", enabled = count > 0) {
+        CompactPanelButton(SF.minus, tr("One chapter less"), enabled = count > 0) {
             if (count == 1) player.applySleepTimer(0) else player.applySleepTimerChapters(count - 1)
         }
-        CompactPanelButton(SF.plus, "One chapter more", enabled = count < maxChapters) {
+        CompactPanelButton(SF.plus, tr("One chapter more"), enabled = count < maxChapters) {
             player.applySleepTimerChapters(count + 1)
         }
     }
@@ -489,11 +490,11 @@ fun PlaybackRatePanel(player: PlaybackController) {
     val displayed = if (ruler.isAdjusting) rateValue(ruler.value) else rate
 
     PlayerDialPanelLayout(
-        title = "Tempo",
+        title = tr("Tempo"),
         hero = { Text("${rateText(displayed)}×", style = heroStyle, color = palette.textPrimary, maxLines = 1) },
         actions = {
             // Platz bleibt reserviert, damit nichts springt.
-            if (rate != 1f) PlayerPanelChip("Reset", compact = true, onClick = { player.setPlaybackRate(1f) })
+            if (rate != 1f) PlayerPanelChip(tr("Reset"), compact = true, onClick = { player.setPlaybackRate(1f) })
         },
         ruler = {
             PlayerTickRuler(
@@ -501,7 +502,7 @@ fun PlaybackRatePanel(player: PlaybackController) {
                 target = rateTicks(rate),
                 range = range,
                 majorInterval = RATE_MAJOR_TICK_INTERVAL,
-                accessibilityLabel = "Playback speed",
+                accessibilityLabel = tr("Playback speed"),
                 label = { rateText(rateValue(it)) },
                 accessibilityValue = { "${rateText(rateValue(it))}×" },
                 onCommit = { player.setPlaybackRate(rateValue(it)) },
@@ -528,11 +529,11 @@ fun PlaybackRatePanel(player: PlaybackController) {
 
 private val AudioEQPreset.chipTitle: String
     get() = when (this) {
-        AudioEQPreset.flat -> "Flat"
-        AudioEQPreset.voiceFocus -> "Voice"
-        AudioEQPreset.bassBoost -> "Bass"
-        AudioEQPreset.trebleBoost -> "Treble"
-        AudioEQPreset.custom -> "Custom"
+        AudioEQPreset.flat -> tr("Flat")
+        AudioEQPreset.voiceFocus -> tr("Voice")
+        AudioEQPreset.bassBoost -> tr("Bass")
+        AudioEQPreset.trebleBoost -> tr("Treble")
+        AudioEQPreset.custom -> tr("Custom")
     }
 
 private fun eqBandX(band: Int, width: Float): Float = width * (band + 0.5f) / AudioEQBands.frequencies.size
@@ -589,7 +590,7 @@ fun EqualizerPanel(player: PlaybackController) {
         }
     }
 
-    PlayerPanelScaffold("Equalizer") {
+    PlayerPanelScaffold(tr("Equalizer")) {
         Column(
             Modifier
                 .weight(1f)
@@ -724,8 +725,8 @@ private fun EqualizerGraph(
                             return true
                         }
                         customActions = listOf(
-                            CustomAccessibilityAction("Increase") { step(AudioEQBands.gainStep * 2) },
-                            CustomAccessibilityAction("Decrease") { step(-AudioEQBands.gainStep * 2) },
+                            CustomAccessibilityAction(tr("Increase")) { step(AudioEQBands.gainStep * 2) },
+                            CustomAccessibilityAction(tr("Decrease")) { step(-AudioEQBands.gainStep * 2) },
                         )
                     },
             )

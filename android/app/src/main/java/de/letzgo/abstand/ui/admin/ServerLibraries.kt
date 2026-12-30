@@ -30,6 +30,7 @@ import de.letzgo.abstand.data.AbsLibraryDetailEnvelope
 import de.letzgo.abstand.data.AbsLibraryEpisodeDownloadsPayload
 import de.letzgo.abstand.data.AbsLibraryStatsResponse
 import de.letzgo.abstand.data.AbsPodcastEpisodeDownload
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.AdminStore
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.ui.AppTheme
@@ -81,7 +82,7 @@ fun ServerLibrariesListScreen(navigator: TabNavigator, model: AppModel = AppMode
         scanningId = lib.id
         scanMessage = try {
             admin.scanServerLibrary(lib.id)
-            "Scan started for ${lib.name}."
+            tr("Scan started for %1\$s.", lib.name)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -92,18 +93,18 @@ fun ServerLibrariesListScreen(navigator: TabNavigator, model: AppModel = AppMode
     }
 
     AdminRefreshBox(onRefresh = { session.reloadSettingsTab() }) {
-        SettingsSubpageScaffold(title = "Libraries", onBack = { navigator.pop() }) {
+        SettingsSubpageScaffold(title = tr("Libraries"), onBack = { navigator.pop() }) {
             if (sorted.isEmpty()) {
                 item(key = "empty") {
                     AbstandEmptyScreen(
-                        title = "No libraries", icon = SF.booksVertical, description = "No libraries on this server.",
+                        title = tr("No libraries"), icon = SF.booksVertical, description = tr("No libraries on this server."),
                         modifier = Modifier.height(EmptyScreenHeight),
                     )
                 }
             } else {
                 scanMessage?.let { msg -> item(key = "scanMessage") { Text(msg, style = AppType.bodySmall, color = Theme.palette.textSecondary) } }
                 item(key = "libraries") {
-                    ServerAdminSection("Libraries") {
+                    ServerAdminSection(tr("Libraries")) {
                         Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.stackSpacing)) {
                             sorted.forEach { lib ->
                                 Box {
@@ -119,7 +120,7 @@ fun ServerLibrariesListScreen(navigator: TabNavigator, model: AppModel = AppMode
                                         }
                                     }
                                     AbstandMenu(expanded = menuFor == lib.id, onDismiss = { menuFor = null }) {
-                                        item("Scan", { scan(lib) }, icon = SF.arrowClockwise)
+                                        item(tr("Scan"), { scan(lib) }, icon = SF.arrowClockwise)
                                     }
                                 }
                             }
@@ -172,18 +173,18 @@ private fun ServerLibraryListRow(library: AbsLibrary, isScanning: Boolean, admin
 object AdminLibraryLogic {
     /** iOS: `ServerLibraryListRow.subtitle`. */
     fun listSubtitle(library: AbsLibrary, stats: AbsLibraryStatsResponse?): String {
-        if (stats == null) return library.mediaType?.replaceFirstChar { it.uppercase() } ?: "Library"
-        val itemsLabel = if (library.isPodcastLibrary) "Shows" else "Items"
-        val tracksLabel = if (library.isPodcastLibrary) "Audio files" else "Audio tracks"
+        if (stats == null) return library.mediaType?.replaceFirstChar { it.uppercase() } ?: tr("Library")
+        val itemsLabel = if (library.isPodcastLibrary) tr("Shows") else tr("Items")
+        val tracksLabel = if (library.isPodcastLibrary) tr("Audio files") else tr("Audio tracks")
         return "${stats.totalItems} $itemsLabel · ${formatPlaybackDurationShortHuman(stats.totalDuration)} · ${stats.numAudioTrack} $tracksLabel"
     }
 
     /** iOS: `episodeDownloadStatus`. */
     fun episodeDownloadStatus(row: AbsPodcastEpisodeDownload, payload: AbsLibraryEpisodeDownloadsPayload?): String = when {
-        row.failed == true -> "Failed"
-        row.isFinished == true -> "Finished"
-        payload?.currentDownload?.id == row.id -> "Downloading"
-        else -> "Queued"
+        row.failed == true -> tr("Failed")
+        row.isFinished == true -> tr("Finished")
+        payload?.currentDownload?.id == row.id -> tr("Downloading")
+        else -> tr("Queued")
     }
 }
 
@@ -237,12 +238,12 @@ fun ServerLibraryDetailScreen(library: AbsLibrary, navigator: TabNavigator, admi
             actions = {
                 AbstandIconButton(
                     SF.arrowClockwise,
-                    "Scan library",
+                    tr("Scan library"),
                     onClick = {
                         scope.launch {
                             try {
                                 admin.scanServerLibrary(library.id)
-                                scanMessage = "Scan started."
+                                scanMessage = tr("Scan started.")
                                 loadError = null
                             } catch (e: CancellationException) {
                                 throw e
@@ -263,14 +264,14 @@ fun ServerLibraryDetailScreen(library: AbsLibrary, navigator: TabNavigator, admi
                 else -> {
                     if (s != null) {
                         item(key = "overview") {
-                            ServerAdminSection("Overview") {
+                            ServerAdminSection(tr("Overview")) {
                                 val items = listOf(
-                                    (if (isPodcast) "Shows" else "Items") to "${s.totalItems}",
-                                    "Authors" to "${s.totalAuthors}",
-                                    "Genres" to "${s.totalGenres}",
-                                    "Duration" to formatPlaybackDurationShortHuman(s.totalDuration),
-                                    "Size" to Formatter.formatFileSize(context, s.totalSize),
-                                    (if (isPodcast) "Audio files" else "Audio tracks") to "${s.numAudioTrack}",
+                                    (if (isPodcast) tr("Shows") else tr("Items")) to "${s.totalItems}",
+                                    tr("Authors") to "${s.totalAuthors}",
+                                    tr("Genres") to "${s.totalGenres}",
+                                    tr("Duration") to formatPlaybackDurationShortHuman(s.totalDuration),
+                                    tr("Size") to Formatter.formatFileSize(context, s.totalSize),
+                                    (if (isPodcast) tr("Audio files") else tr("Audio tracks")) to "${s.numAudioTrack}",
                                 )
                                 items.chunked(2).forEach { pair ->
                                     Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing)) {
@@ -280,16 +281,16 @@ fun ServerLibraryDetailScreen(library: AbsLibrary, navigator: TabNavigator, admi
                             }
                         }
                         val genres = s.genresWithCount.sortedByDescending { it.count }.take(TOP_COUNT)
-                        if (genres.isNotEmpty()) item(key = "genres") { RankedCard("Top Genres", genres.map { it.genre to "${it.count}" }) }
+                        if (genres.isNotEmpty()) item(key = "genres") { RankedCard(tr("Top Genres"), genres.map { it.genre to "${it.count}" }) }
                         val authors = s.authorsWithCount.sortedByDescending { it.count }.take(TOP_COUNT)
-                        if (authors.isNotEmpty()) item(key = "authors") { RankedCard("Top Authors", authors.map { it.name to "${it.count}" }) }
+                        if (authors.isNotEmpty()) item(key = "authors") { RankedCard(tr("Top Authors"), authors.map { it.name to "${it.count}" }) }
                         val longest = s.longestItems.take(TOP_ITEMS)
                         if (longest.isNotEmpty()) item(key = "longest") {
-                            RankedCard("Longest Items", longest.map { it.title.ifEmpty { "Untitled" } to formatPlaybackDurationShortHuman(it.duration) }, valueSmall = true)
+                            RankedCard(tr("Longest Items"), longest.map { it.title.ifEmpty { tr("Untitled") } to formatPlaybackDurationShortHuman(it.duration) }, valueSmall = true)
                         }
                         val largest = s.largestItems.take(TOP_ITEMS)
                         if (largest.isNotEmpty()) item(key = "largest") {
-                            RankedCard("Largest Items", largest.map { it.title.ifEmpty { "Untitled" } to Formatter.formatFileSize(context, it.size) }, valueSmall = true)
+                            RankedCard(tr("Largest Items"), largest.map { it.title.ifEmpty { tr("Untitled") } to Formatter.formatFileSize(context, it.size) }, valueSmall = true)
                         }
                     }
                     val folders = detail?.library?.folders.orEmpty()
@@ -297,13 +298,13 @@ fun ServerLibraryDetailScreen(library: AbsLibrary, navigator: TabNavigator, admi
                     val issues = detail?.issues
                     if (folders.isNotEmpty() || provider != null || issues != null) {
                         item(key = "info") {
-                            ServerAdminSection("Library Info") {
+                            ServerAdminSection(tr("Library Info")) {
                                 AbstandGroupedCard {
                                     var first = true
                                     fun divider() = if (first) { first = false; false } else true
-                                    issues?.let { if (divider()) SettingsCardDivider(); MetaRow("Issues", "$it") }
-                                    provider?.let { if (divider()) SettingsCardDivider(); MetaRow("Provider", it) }
-                                    folders.forEach { f -> if (divider()) SettingsCardDivider(); MetaRow("Folder", f.fullPath) }
+                                    issues?.let { if (divider()) SettingsCardDivider(); MetaRow(tr("Issues"), "$it") }
+                                    provider?.let { if (divider()) SettingsCardDivider(); MetaRow(tr("Provider"), it) }
+                                    folders.forEach { f -> if (divider()) SettingsCardDivider(); MetaRow(tr("Folder"), f.fullPath) }
                                 }
                             }
                         }
@@ -311,12 +312,12 @@ fun ServerLibraryDetailScreen(library: AbsLibrary, navigator: TabNavigator, admi
                     val rows = episodeDownloads?.allRows.orEmpty()
                     if (isPodcast && rows.isNotEmpty()) {
                         item(key = "episodeDownloads") {
-                            ServerAdminSection("Episode Downloads") {
+                            ServerAdminSection(tr("Episode Downloads")) {
                                 AbstandGroupedCard {
                                     rows.forEachIndexed { index, row ->
                                         if (index > 0) SettingsCardDivider()
                                         Column(Modifier.abstandCardListRowFrame(), verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.hairlineSpacing, Alignment.CenterVertically)) {
-                                            Text(row.episodeDisplayTitle ?: "Episode", style = AppType.titleMedium, color = palette.textPrimary, maxLines = 2)
+                                            Text(row.episodeDisplayTitle ?: tr("Episode"), style = AppType.titleMedium, color = palette.textPrimary, maxLines = 2)
                                             Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.inlineSpacing)) {
                                                 row.podcastTitle?.takeIf { it.isNotEmpty() }?.let {
                                                     Text(it, style = AppType.bodySmall, color = palette.textSecondary, maxLines = 1, modifier = Modifier.weight(1f, fill = false))

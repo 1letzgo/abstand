@@ -1,5 +1,7 @@
 package de.letzgo.abstand.data
 
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -88,7 +90,7 @@ object AbsStartShelfLocalization {
 
     fun isHomeBrowseContinueCategory(category: String) = category in homeBrowseContinueCategories
 
-    const val homeBrowseContinueStripLabel = "Dashboard"
+    val homeBrowseContinueStripLabel: String get() = tr("Dashboard")
 
     /** Legacy-ID — früher eigener Pill; Inhalte liegen unter Continue. */
     const val homeBrowseRecentSectionID = "recent"
@@ -97,29 +99,29 @@ object AbsStartShelfLocalization {
 
     fun isHomeBrowseRecentCategory(category: String) = category in homeBrowseRecentCategories
 
-    const val homeBrowseRecentStripLabel = "Recent"
+    val homeBrowseRecentStripLabel: String get() = tr("Recent")
 
     /** Statistik-Bereich auf Home (nicht mehr unter Settings). */
     const val homeBrowseStatsSectionID = "stats"
 
     fun isHomeBrowseStatsCategory(category: String) = category == homeBrowseStatsSectionID
 
-    const val homeBrowseStatsStripLabel = "Stats"
+    val homeBrowseStatsStripLabel: String get() = tr("Stats")
 
     val categoryTitles: Map<String, String> = mapOf(
-        "recentlyListened" to "Continue listening",
-        "continueEbooks" to "Continue reading",
-        "continueSeries" to "Continue series",
-        "newestEpisodes" to "New episodes",
-        "newestItems" to "Recently added",
-        "newestSeries" to "Recent series",
-        "recommended" to "Recommended",
-        "recentlyFinished" to "Listen again",
-        "newestAuthors" to "New authors",
+        "recentlyListened" to trKey("Continue listening"),
+        "continueEbooks" to trKey("Continue reading"),
+        "continueSeries" to trKey("Continue series"),
+        "newestEpisodes" to trKey("New episodes"),
+        "newestItems" to trKey("Recently added"),
+        "newestSeries" to trKey("Recent series"),
+        "recommended" to trKey("Recommended"),
+        "recentlyFinished" to trKey("Listen again"),
+        "newestAuthors" to trKey("New authors"),
     )
 
     fun displayTitle(category: String, serverLabel: String): String {
-        categoryTitles[category]?.let { return it }
+        categoryTitles[category]?.let { return tr(it) }
         val trimmed = serverLabel.swiftTrim()
         if (trimmed.isNotEmpty()) return trimmed
         return category
@@ -598,10 +600,10 @@ object AbsPlaySessionSerializer : SwiftObjectSerializer<AbsPlaySession>("ABSPlay
 /** iOS: `String.absSanitizedLibraryPathSegment()` — ein POSIX-Segment für Server-Bibliothekspfade. */
 fun String.absSanitizedLibraryPathSegment(): String {
     val t = swiftTrim()
-    val base = t.ifEmpty { "Podcast" }
+    val base = t.ifEmpty { tr("Podcast") }
     val invalid = "/\\:?*\"<>|\u0000"
     var s = base.map { if (it in invalid) '_' else it }.joinToString("")
     s = s.replace("..", "_")
-    if (s.isEmpty()) return "Podcast"
+    if (s.isEmpty()) return tr("Podcast")
     return s.take(120)
 }

@@ -1,5 +1,9 @@
 package de.letzgo.abstand.ui.library
 
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.ui.playlists.rememberPlaylistsBrowseState
+import de.letzgo.abstand.ui.playlists.playlistsBrowseSection
+import de.letzgo.abstand.ui.playlists.PlaylistDetailDestination
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -77,6 +81,9 @@ internal fun BooksBrowseSectionPane(section: BooksBrowseSection, catalog: Catalo
     // eBook-Filter hängt am Lesefortschritt — bei Fortschrittsänderungen neu filtern.
     val progressMap by model.progress.progressByItemId.collectAsState()
     val tileColumns = facetColumns()
+    val selectedLibrary by model.session.selectedBooksLibrary.collectAsState()
+    val focusedLibrary by model.session.focusedBooksLibrary.collectAsState()
+    val playlistsState = rememberPlaylistsBrowseState((focusedLibrary ?: selectedLibrary)?.id, section == BooksBrowseSection.PLAYLISTS, model)
     val navigator = LocalTabNavigator.current
     val showsOfflineHint = !reachable && !(offline || offlineAuto)
 
@@ -115,7 +122,10 @@ internal fun BooksBrowseSectionPane(section: BooksBrowseSection, catalog: Catalo
                     when {
                         loading && books.isEmpty() -> item(key = "books-loading") { AbstandLoadingSpinner() }
                         // Leerzustand verhindert eine „weiße" Liste nach Filter/Mark-as-finished.
-                        books.isEmpty() -> item(key = "books-empty") { AbstandSectionEmptyState("No books match the current filter.") }
+                        books.isEmpty() && filter.isLibraryCatalogFiltered ->
+                            item(key = "books-empty") { AbstandSectionEmptyState(tr("No books match the current filter.")) }
+                        books.isEmpty() && showsOfflineHint -> item(key = "books-offline") { BrowseOfflineHint() }
+                        books.isEmpty() -> item(key = "books-empty") { AbstandSectionEmptyState(tr("No books in this library.")) }
                         else -> bookCards(books, "book", onAppear = { catalog.loadMoreIfNeeded(it.id) })
                     }
                 }
@@ -130,22 +140,22 @@ internal fun BooksBrowseSectionPane(section: BooksBrowseSection, catalog: Catalo
                         browse.ebooksLoading && ebooks.isEmpty() -> item(key = "ebooks-loading") { AbstandLoadingSpinner() }
                         ebooks.isEmpty() -> item(key = "ebooks-empty") {
                             AbstandSectionEmptyState(
-                                if (filter.ebookCatalogQuickFilter == null) "No eBooks in this library." else "No eBooks match the current filter.",
+                                if (filter.ebookCatalogQuickFilter == null) tr("No eBooks in this library.") else tr("No eBooks match the current filter."),
                             )
                         }
                         else -> bookCards(ebooks, "ebook", usesEbookProgressDisplay = true, onAppear = { catalog.loadMoreBrowseEbooksIfNeeded(it.id) })
                     }
                 }
                 BooksBrowseSection.AUTHOR -> {
-                    item(key = "authors-title") { TabContentSectionTitle("Authors") }
+                    item(key = "authors-title") { TabContentSectionTitle(tr("Authors")) }
                     when {
                         showsOfflineHint -> item(key = "authors-offline") { BrowseOfflineHint() }
                         browse.authorsLoading && browse.authors.isEmpty() -> item(key = "authors-loading") { AbstandLoadingSpinner() }
-                        browse.authors.isEmpty() -> item(key = "authors-empty") { AbstandSectionEmptyState("No authors found.") }
+                        browse.authors.isEmpty() -> item(key = "authors-empty") { AbstandSectionEmptyState(tr("No authors found.")) }
                         else -> items(browse.authors, key = { "author-${it.id}" }) { author ->
                             BrowseEntityRowCard(
                                 title = author.name,
-                                detailLabel = "Books",
+                                detailLabel = tr("Books"),
                                 detailValue = CatalogLogic.booksCountLine(author.numBooks),
                                 onClick = { navigator?.push(AuthorDetailDestination(author.id, author.name, author.numBooks)) },
                                 coverUrl = if (author.hasAuthorImage) catalog.authorImageURL(author.id) else null,
@@ -157,16 +167,16 @@ internal fun BooksBrowseSectionPane(section: BooksBrowseSection, catalog: Catalo
                     }
                 }
                 BooksBrowseSection.SERIES -> {
-                    item(key = "series-title") { TabContentSectionTitle("Series") }
+                    item(key = "series-title") { TabContentSectionTitle(tr("Series")) }
                     when {
                         showsOfflineHint -> item(key = "series-offline") { BrowseOfflineHint() }
                         browse.seriesLoading && browse.series.isEmpty() -> item(key = "series-loading") { AbstandLoadingSpinner() }
-                        browse.series.isEmpty() -> item(key = "series-empty") { AbstandSectionEmptyState("No series found.") }
+                        browse.series.isEmpty() -> item(key = "series-empty") { AbstandSectionEmptyState(tr("No series found.")) }
                         else -> items(browse.series, key = { "series-${it.id}" }) { series ->
                             val ids = CatalogLogic.seriesCoverBookIds(series.books)
                             BrowseEntityRowCard(
                                 title = series.name,
-                                detailLabel = "Books",
+                                detailLabel = tr("Books"),
                                 detailValue = CatalogLogic.booksCountLine(series.books?.size),
                                 onClick = { navigator?.push(SeriesDetailDestination(series.id, series.name, series.books?.size)) },
                                 coverItemId = ids.firstOrNull(),
@@ -178,17 +188,20 @@ internal fun BooksBrowseSectionPane(section: BooksBrowseSection, catalog: Catalo
                         }
                     }
                 }
+                BooksBrowseSection.PLAYLISTS -> playlistsBrowseSection(playlistsState, tileColumns, countsEpisodes = false) { p ->
+                    navigator?.push(PlaylistDetailDestination(p.id, p.libraryId, p.name))
+                }
                 BooksBrowseSection.NARRATORS, BooksBrowseSection.COLLECTIONS, BooksBrowseSection.GENRES, BooksBrowseSection.TAGS -> {
                     val (tiles, isLoading, emptyText) = when (section) {
                         BooksBrowseSection.NARRATORS -> Triple(
                             browse.narrators.map { n -> FacetTile(n.id, n.name, n.numBooks) { navigator?.push(NarratorDetailDestination(n.name, n.numBooks)) } },
-                            browse.narratorsLoading, "No narrators found.",
+                            browse.narratorsLoading, tr("No narrators found."),
                         )
                         BooksBrowseSection.COLLECTIONS -> Triple(
                             browse.collections.map { c ->
                                 FacetTile(c.id, c.name, c.books?.size) { navigator?.push(CollectionDetailDestination(c.id, c.name, c.books?.size)) }
                             },
-                            browse.collectionsLoading, "No collections found.",
+                            browse.collectionsLoading, tr("No collections found."),
                         )
                         BooksBrowseSection.GENRES -> Triple(
                             browse.genres.map { g ->
@@ -196,7 +209,7 @@ internal fun BooksBrowseSectionPane(section: BooksBrowseSection, catalog: Catalo
                                     navigator?.push(FacetFilteredBooksDestination(BooksEntityDetailNav.Kind.GENRE, g.name, g.numBooks))
                                 }
                             },
-                            browse.genresLoading, "No genres found.",
+                            browse.genresLoading, tr("No genres found."),
                         )
                         else -> Triple(
                             browse.tags.map { t ->
@@ -204,7 +217,7 @@ internal fun BooksBrowseSectionPane(section: BooksBrowseSection, catalog: Catalo
                                     navigator?.push(FacetFilteredBooksDestination(BooksEntityDetailNav.Kind.TAG, t.name, t.numBooks))
                                 }
                             },
-                            browse.tagsLoading, "No tags found.",
+                            browse.tagsLoading, tr("No tags found."),
                         )
                     }
                     item(key = "facet-title") { TabContentSectionTitle(section.title) }
@@ -226,7 +239,7 @@ internal fun BooksBrowseSectionPane(section: BooksBrowseSection, catalog: Catalo
 @Composable
 private fun BrowseOfflineHint() {
     Text(
-        "Connect to the network to load this list.",
+        tr("Connect to the network to load this list."),
         style = AppType.bodyMedium,
         color = Theme.palette.textSecondary,
         modifier = Modifier.padding(vertical = AppTheme.Layout.rowVerticalPadding),
@@ -257,7 +270,7 @@ private fun CatalogFilterBanner(summary: String?, onShowAll: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing),
     ) {
         Icon(SF.line3HorizontalDecreaseCircle, null, tint = palette.textSecondary)
-        Text(summary ?: "Library filtered", style = AppType.bodyLarge, color = palette.textPrimary, maxLines = 2, modifier = Modifier.weight(1f))
-        AbstandTextButton("Show all", onShowAll, emphasized = true, compact = true)
+        Text(summary ?: tr("Library filtered"), style = AppType.bodyLarge, color = palette.textPrimary, maxLines = 2, modifier = Modifier.weight(1f))
+        AbstandTextButton(tr("Show all"), onShowAll, emphasized = true, compact = true)
     }
 }

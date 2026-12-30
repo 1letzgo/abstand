@@ -4,6 +4,8 @@ import de.letzgo.abstand.data.AbsEbookFormat
 import de.letzgo.abstand.data.AbsJson
 import de.letzgo.abstand.data.Prefs
 import de.letzgo.abstand.data.swiftTrim
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
@@ -15,10 +17,12 @@ import kotlinx.serialization.encoding.Encoder
 import java.io.File
 
 /** iOS: `EpubReaderTheme`. */
-enum class EpubReaderTheme(val rawValue: String, val displayName: String) {
-    light("light", "Light"),
-    sepia("sepia", "Sepia"),
-    dark("dark", "Dark");
+enum class EpubReaderTheme(val rawValue: String, private val displayNameKey: String) {
+    light("light", trKey("Light")),
+    sepia("sepia", trKey("Sepia")),
+    dark("dark", trKey("Dark"));
+
+    val displayName: String get() = tr(displayNameKey)
 
     companion object {
         fun fromRaw(raw: String?) = entries.firstOrNull { it.rawValue == raw }
@@ -73,7 +77,7 @@ object AbsEbookFormatRawSerializer : KSerializer<AbsEbookFormat> {
     override fun serialize(encoder: Encoder, value: AbsEbookFormat) = encoder.encodeString(value.rawValue)
     override fun deserialize(decoder: Decoder): AbsEbookFormat {
         val raw = decoder.decodeString()
-        return AbsEbookFormat.entries.firstOrNull { it.rawValue == raw } ?: throw IllegalArgumentException("Unknown ebook format $raw")
+        return AbsEbookFormat.entries.firstOrNull { it.rawValue == raw } ?: throw IllegalArgumentException("Unknown eBook format $raw")
     }
 }
 
@@ -388,5 +392,5 @@ object EbookLocalStore {
 /** iOS: `EbookPageDisplayInfo` — Seitenanzeige für eBook-Listenkarten. */
 data class EbookPageDisplayInfo(val current: Int?, val total: Int) {
     val coverLabel: String get() = if (current != null && current > 0) "$current/$total" else "$total"
-    val metadataLabel: String get() = if (current != null && current > 0) "Page $current of $total" else "$total pages"
+    val metadataLabel: String get() = if (current != null && current > 0) tr("Page %1\$s of %2\$s", current, total) else tr("%1\$s pages", total)
 }

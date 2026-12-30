@@ -21,9 +21,11 @@ import de.letzgo.abstand.data.BooksBrowseGenreListItem
 import de.letzgo.abstand.data.BooksBrowseTagListItem
 import de.letzgo.abstand.data.Keys
 import de.letzgo.abstand.data.Prefs
+import de.letzgo.abstand.data.ServerRoute
 import de.letzgo.abstand.data.swiftTrim
 import de.letzgo.abstand.data.trimmedOrEmpty
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.BookDetailLogic
 import de.letzgo.abstand.logic.BooksBrowseAuthorsSortField
 import de.letzgo.abstand.logic.BooksBrowseCollectionsSortField
@@ -478,24 +480,24 @@ class CatalogStore(private val model: AppModel) : SessionParticipant {
     }
 
     fun applyAuthorFilter(authorId: String, displayName: String? = null) =
-        applyCatalogFilter(CatalogLogic.catalogFilterKey("authors", authorId), "Author", displayName?.swiftTrim()?.ifEmpty { null })
+        applyCatalogFilter(CatalogLogic.catalogFilterKey("authors", authorId), tr("Author"), displayName?.swiftTrim()?.ifEmpty { null })
 
     fun applySeriesFilter(seriesId: String, displayName: String? = null) =
-        applyCatalogFilter(CatalogLogic.catalogFilterKey("series", seriesId), "Series", displayName?.swiftTrim()?.ifEmpty { null })
+        applyCatalogFilter(CatalogLogic.catalogFilterKey("series", seriesId), tr("Series"), displayName?.swiftTrim()?.ifEmpty { null })
 
     fun applyNarratorFilter(narratorName: String) {
         val name = narratorName.swiftTrim().ifEmpty { return }
-        applyCatalogFilter(CatalogLogic.catalogFilterKey("narrators", name), "Narrator", name)
+        applyCatalogFilter(CatalogLogic.catalogFilterKey("narrators", name), tr("Narrator"), name)
     }
 
     fun applyTagFilter(tagName: String) {
         val name = tagName.swiftTrim().ifEmpty { return }
-        applyCatalogFilter(CatalogLogic.catalogFilterKey("tags", name), "Tag", name)
+        applyCatalogFilter(CatalogLogic.catalogFilterKey("tags", name), tr("Tag"), name)
     }
 
     fun applyGenreFilter(genreName: String) {
         val name = genreName.swiftTrim().ifEmpty { return }
-        applyCatalogFilter(CatalogLogic.catalogFilterKey("genres", name), "Genre", name)
+        applyCatalogFilter(CatalogLogic.catalogFilterKey("genres", name), tr("Genre"), name)
     }
 
     /** iOS: `clearCatalogFilter`. */
@@ -702,6 +704,8 @@ class CatalogStore(private val model: AppModel) : SessionParticipant {
         BooksBrowseSection.NARRATORS -> loadBrowseNarrators(force = false)
         BooksBrowseSection.SERIES -> loadBrowseSeries(force = false)
         BooksBrowseSection.COLLECTIONS -> loadBrowseCollections(force = false)
+        // Lädt der Bereich selbst (`rememberPlaylistsBrowseState`).
+        BooksBrowseSection.PLAYLISTS -> Unit
         BooksBrowseSection.GENRES -> loadBrowseGenres(force = false)
         BooksBrowseSection.TAGS -> loadBrowseTags(force = false)
     }
@@ -713,6 +717,7 @@ class CatalogStore(private val model: AppModel) : SessionParticipant {
         BooksBrowseSection.NARRATORS -> loadBrowseNarrators(force = true)
         BooksBrowseSection.SERIES -> loadBrowseSeries(force = true)
         BooksBrowseSection.COLLECTIONS -> loadBrowseCollections(force = true)
+        BooksBrowseSection.PLAYLISTS -> session.booksCatalogLibrary?.let { model.playlists.load(it.id, force = true) } ?: Unit
         BooksBrowseSection.GENRES -> loadBrowseGenres(force = true)
         BooksBrowseSection.TAGS -> loadBrowseTags(force = true)
     }
@@ -1008,7 +1013,7 @@ class CatalogStore(private val model: AppModel) : SessionParticipant {
         return true
     }
 
-    private suspend fun loadBrowseCollections(force: Boolean) {
+    suspend fun loadBrowseCollections(force: Boolean) {
         if (session.offlineHomeUIActive) {
             if (!force && _browse.value.collections.isNotEmpty()) return
             restoreBrowseCollectionsFromLocalStore()
@@ -1547,7 +1552,7 @@ class CatalogStore(private val model: AppModel) : SessionParticipant {
     fun serverWebURL(libraryItemId: String): String? {
         val id = libraryItemId.swiftTrim().ifEmpty { return null }
         val base = AbsApiClient.normalizeServerURL(session.serverURL.value) ?: return null
-        return base.trimEnd('/') + "/item/" + id
+        return ServerRoute.shareable(base.trimEnd('/') + "/item/" + id)
     }
 
     /** iOS: `authorImageURL(authorId:)`. */
@@ -1706,7 +1711,7 @@ class CatalogStore(private val model: AppModel) : SessionParticipant {
     suspend fun discardBookProgress(bookId: String) {
         val c = session.client ?: return
         if (!reachable) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return
         }
         val row = progress.progress(bookId) ?: return
@@ -1716,7 +1721,7 @@ class CatalogStore(private val model: AppModel) : SessionParticipant {
         patchCatalogAfterProgressDiscard(bookId)
         try {
             if (playing) PlaybackController.sharedOrNull()?.tearDownPlayer()
-            de.letzgo.abstand.player.PendingOfflineListening.remove(bookId, progress.pendingOfflineListeningStorageKey())
+            de.letzgo.abstand.player.OfflineListeningStore.remove(bookId, progress.offlineListeningStorageKey())
             val mediaId = lookupBookStub(bookId)?.mediaId
             for (s in loadBookListeningSessions(bookId, mediaId)) runCatching { c.deleteListeningSession(s.id) }
             session.currentLocalLibraryStore()?.let { s -> runCatching { withContext(Dispatchers.IO) { s.replaceListeningSessions(bookId, null, emptyList()) } } }
@@ -1731,12 +1736,12 @@ class CatalogStore(private val model: AppModel) : SessionParticipant {
     /** iOS: `deleteFromServer(bookId:hardDelete:)` — nur Root. */
     suspend fun deleteFromServer(bookId: String, hardDelete: Boolean = true): Boolean {
         if (!session.isServerRoot.value) {
-            session.setErrorMessage("Only the root user can delete books.")
+            session.setErrorMessage(tr("Only the root user can delete books."))
             return false
         }
         val c = session.client
         if (!reachable || c == null) {
-            session.setErrorMessage("No network connection.")
+            session.setErrorMessage(tr("No network connection."))
             return false
         }
         val id = bookId.swiftTrim().ifEmpty { return false }

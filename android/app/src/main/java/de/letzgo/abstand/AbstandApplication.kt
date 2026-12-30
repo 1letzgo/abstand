@@ -14,6 +14,7 @@ import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.ui.AppIntegration
 import de.letzgo.abstand.store.CoverRequestFetcher
 import de.letzgo.abstand.store.CoverRequestKeyer
+import de.letzgo.abstand.widget.WidgetFeed
 import okio.Path.Companion.toOkioPath
 
 /** iOS: `abstandApp`. Nur billige Initialisierung — Platten-/Netzarbeit läuft im Bootstrap. */
@@ -27,7 +28,9 @@ class AbstandApplication : Application(), SingletonImageLoader.Factory {
         // Player, Downloads, Android Auto — vor `start()`, damit Launch-Restore und Worker-Neustart sie vorfinden.
         DownloadManager.init(this)
         model.player.attach()
+        model.upNext.attach()
         AppIntegration.install(model)
+        WidgetFeed.install(model)
         model.start()
     }
 

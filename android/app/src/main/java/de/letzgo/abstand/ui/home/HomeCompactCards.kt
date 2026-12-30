@@ -6,11 +6,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
@@ -23,22 +25,24 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import de.letzgo.abstand.data.AbsBook
 import de.letzgo.abstand.data.AbsPodcastEpisodeListItem
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trCount
 import de.letzgo.abstand.model.AppModel
+import de.letzgo.abstand.model.UpNextItem
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.Theme
 import de.letzgo.abstand.ui.components.AbstandCardBottomProgress
+import de.letzgo.abstand.ui.components.AbstandStatusBadges
 import de.letzgo.abstand.ui.components.LibraryRowCollapsedMetaLine
 import de.letzgo.abstand.ui.components.SquareCoverImage
-import de.letzgo.abstand.ui.formatPlaybackTime
-import de.letzgo.abstand.ui.components.AbstandStatusBadges
-import de.letzgo.abstand.ui.library.LibraryRowLayout
 import de.letzgo.abstand.ui.components.abstandCardChrome
-import androidx.compose.ui.unit.Dp
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.aspectRatio
+import de.letzgo.abstand.ui.formatPlaybackTime
+import de.letzgo.abstand.ui.library.LibraryRowLayout
+import de.letzgo.abstand.ui.player.UpNextLongPress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -156,33 +160,35 @@ fun HomeBookCompactCard(book: AbsBook, onOpen: () -> Unit, usesEbookProgressDisp
         else -> 0.0
     }
     val author = book.displayAuthorsCardLine.trim().ifEmpty { "—" }
-    HomeCompactCard(
-        title = book.displayTitle,
-        subtitleLabel = "Author",
-        subtitle = author,
-        accessibilityHint = "Opens book details.",
-        onOpen = onOpen,
-        isFinished = isFinished,
-        showsProgressBar = showsProgressBar,
-        progressValue = progressValue,
-        cover = { SquareCoverImage(itemId = book.id, tint = coverTint(book.id)) },
-        footer = {
-            if (usesEbookMetrics) {
-                ebookProgressLabel(ebookFraction)?.let { HomeCompactFooterText(it) }
-            } else {
-                HomeCompactFooterText(formatPlaybackTime(book.media.duration ?: 0.0))
-            }
-        },
-        badges = { AbstandStatusBadges(isFinished, download.isDownloaded, download.isDownloading, download.progress) },
-        playAction = if (usesEbookMetrics) null else ({ HomeCompactPlayPill(book.id, null, isFinished) }),
-    )
+    UpNextLongPress(UpNextItem.of(book).takeIf { !book.isPureEbookLibraryItem }) {
+        HomeCompactCard(
+            title = book.displayTitle,
+            subtitleLabel = tr("Author"),
+            subtitle = author,
+            accessibilityHint = tr("Opens book details."),
+            onOpen = onOpen,
+            isFinished = isFinished,
+            showsProgressBar = showsProgressBar,
+            progressValue = progressValue,
+            cover = { SquareCoverImage(itemId = book.id, tint = coverTint(book.id)) },
+            footer = {
+                if (usesEbookMetrics) {
+                    ebookProgressLabel(ebookFraction)?.let { HomeCompactFooterText(it) }
+                } else {
+                    HomeCompactFooterText(formatPlaybackTime(book.media.duration ?: 0.0))
+                }
+            },
+            badges = { AbstandStatusBadges(isFinished, download.isDownloaded, download.isDownloading, download.progress) },
+            playAction = if (usesEbookMetrics) null else ({ HomeCompactPlayPill(book.id, null, isFinished) }),
+        )
+    }
 }
 
 /** iOS: `LibraryRowLiveState.ebookProgressLabel(for:)` — „42% read“; fertig = kein Label. */
 fun ebookProgressLabel(fraction: Double?): String? {
     val f = fraction ?: return null
     if (f >= 0.995) return null
-    return "${Math.round(f * 100)}% read"
+    return tr("%1\$s%% read", Math.round(f * 100))
 }
 
 /** iOS: `HomeEpisodeCompactCard`. */
@@ -193,20 +199,22 @@ fun HomeEpisodeCompactCard(episode: AbsPodcastEpisodeListItem, onOpen: () -> Uni
     val total = ContinueHeroMath.episodeTotalSeconds(episode.duration, progress)
     val isFinished = progress?.isFinished == true
     val showsProgressBar = progress != null && !progress.isFinished && maxOf(progress.duration, total) > 0
-    HomeCompactCard(
-        title = episode.episodeTitle,
-        subtitleLabel = "Show",
-        subtitle = episode.showTitle,
-        accessibilityHint = "Opens episode details.",
-        onOpen = onOpen,
-        isFinished = isFinished,
-        showsProgressBar = showsProgressBar,
-        progressValue = if (showsProgressBar) progress!!.progress.coerceIn(0.0, 1.0) else 0.0,
-        cover = { SquareCoverImage(itemId = episode.libraryItemId, tint = coverTint(episode.libraryItemId)) },
-        footer = { HomeCompactFooterText(formatPlaybackTime(total)) },
-        badges = { AbstandStatusBadges(isFinished, download.isDownloaded, download.isDownloading, download.progress) },
-        playAction = { HomeCompactPlayPill(episode.libraryItemId, episode.episodeId, isFinished) },
-    )
+    UpNextLongPress(UpNextItem.of(episode)) {
+        HomeCompactCard(
+            title = episode.episodeTitle,
+            subtitleLabel = tr("Show"),
+            subtitle = episode.showTitle,
+            accessibilityHint = tr("Opens episode details."),
+            onOpen = onOpen,
+            isFinished = isFinished,
+            showsProgressBar = showsProgressBar,
+            progressValue = if (showsProgressBar) progress!!.progress.coerceIn(0.0, 1.0) else 0.0,
+            cover = { SquareCoverImage(itemId = episode.libraryItemId, tint = coverTint(episode.libraryItemId)) },
+            footer = { HomeCompactFooterText(formatPlaybackTime(total)) },
+            badges = { AbstandStatusBadges(isFinished, download.isDownloaded, download.isDownloading, download.progress) },
+            playAction = { HomeCompactPlayPill(episode.libraryItemId, episode.episodeId, isFinished) },
+        )
+    }
 }
 
 /** iOS: `HomeEntityCompactCard` — Serie/Autor: Cover links, Name, Metazeile, Buchanzahl unten. */
@@ -234,8 +242,7 @@ fun HomeEntityCompactCard(
 /** iOS: Buchanzahl-Fußzeile („1 book“ / „3 books“). */
 fun booksCountLabel(count: Int?): String = when {
     count == null || count <= 0 -> ""
-    count == 1 -> "1 book"
-    else -> "$count books"
+    else -> trCount(count, "%d book", "%d books")
 }
 
 /**

@@ -36,6 +36,8 @@ import de.letzgo.abstand.data.AbsPodcastFeedPreviewEpisode
 import de.letzgo.abstand.data.absPlainText
 import de.letzgo.abstand.data.swiftCapitalized
 import de.letzgo.abstand.data.swiftTrim
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trCount
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.PodcastStore
 import de.letzgo.abstand.ui.AppTheme
@@ -101,7 +103,7 @@ fun PodcastDirectoryShowView(hit: AbsPodcastDirectorySearchHit, onBack: () -> Un
     val feedKey = store.podcastDirectoryPreviewKey(hit)
     val preview = feedKey?.let { dir.previewByFeedURL[it] }
     val isLoading = feedKey != null && feedKey in dir.previewLoadingFeedURLs
-    val loadError = if (feedKey == null) "This result has no RSS feed URL, so its episodes cannot be loaded." else dir.previewErrorByFeedURL[feedKey]
+    val loadError = if (feedKey == null) tr("This result has no RSS feed URL, so its episodes cannot be loaded.") else dir.previewErrorByFeedURL[feedKey]
     val libraryShow = remember(shows, hit) { store.podcastLibraryShowMatchingDirectoryHit(hit) }
     val isInLibrary = libraryShow != null
     val isSubscribing = dir.subscribeInProgressHitId == hit.id
@@ -114,27 +116,27 @@ fun PodcastDirectoryShowView(hit: AbsPodcastDirectorySearchHit, onBack: () -> Un
         store.loadPodcastDirectoryLibraryEpisodeTitles(hit)
     }
 
-    val displayTitle = preview?.title?.swiftTrim()?.ifEmpty { null } ?: hit.title.swiftTrim().ifEmpty { "Podcast" }
+    val displayTitle = preview?.title?.swiftTrim()?.ifEmpty { null } ?: hit.title.swiftTrim().ifEmpty { tr("Podcast") }
     val displayAuthor = (preview?.author ?: hit.artistName)?.swiftTrim()?.ifEmpty { null }
     val coverUrl = preview?.imageUrl ?: hit.cover
     val episodeCount = preview?.takeIf { it.episodes.isNotEmpty() }?.episodeCount ?: hit.trackCount?.takeIf { it > 0 }
     val latestLabel = preview?.latestEpisodePublishedAt?.takeIf { it > 0 }?.let { dateLabelMillis(it) }
         ?: hit.releaseDate?.let { dateLabelIsoDay(it) }
     val heroTertiary = buildList {
-        episodeCount?.let { add(if (it == 1) "1 episode" else "$it episodes") }
-        latestLabel?.let { add("Latest $it") }
-        if (preview?.explicit ?: hit.explicit ?: false) add("Explicit")
+        episodeCount?.let { add(trCount(it, "%d episode", "%d episodes")) }
+        latestLabel?.let { add(tr("Latest %1\$s", it)) }
+        if (preview?.explicit ?: hit.explicit ?: false) add(tr("Explicit"))
     }
     val aboutText = preview?.descriptionPlain?.takeIf { it.isNotEmpty() } ?: absPlainText(hit.descriptionPlain).ifEmpty { null }
     val categories = preview?.categories?.takeIf { it.isNotEmpty() }
         ?: (hit.genres ?: emptyList()).map { it.swiftTrim() }.filter { it.isNotEmpty() }
     val pageUrl = preview?.pageUrl ?: hit.pageUrl
     val detailRows = buildList {
-        preview?.language?.takeIf { it.isNotEmpty() }?.let { add("Language" to it) }
-        preview?.type?.takeIf { it.isNotEmpty() }?.let { add("Feed type" to swiftCapitalized(it)) }
-        preview?.totalDurationSeconds?.takeIf { it > 0 }?.let { add("Total runtime" to formatPlaybackDurationShortHuman(it)) }
-        hit.releaseDate?.takeIf { it.isNotEmpty() }?.let { r -> dateLabelIsoDay(r)?.let { add("First release" to it) } }
-        (preview?.feedUrl ?: hit.feedUrl)?.takeIf { it.isNotEmpty() }?.let { add("RSS feed" to it) }
+        preview?.language?.takeIf { it.isNotEmpty() }?.let { add(tr("Language") to it) }
+        preview?.type?.takeIf { it.isNotEmpty() }?.let { add(tr("Feed type") to swiftCapitalized(it)) }
+        preview?.totalDurationSeconds?.takeIf { it > 0 }?.let { add(tr("Total runtime") to formatPlaybackDurationShortHuman(it)) }
+        hit.releaseDate?.takeIf { it.isNotEmpty() }?.let { r -> dateLabelIsoDay(r)?.let { add(tr("First release") to it) } }
+        (preview?.feedUrl ?: hit.feedUrl)?.takeIf { it.isNotEmpty() }?.let { add(tr("RSS feed") to it) }
     }
     val showsEpisodeList = isInLibrary && canDownloadEpisodes
 
@@ -189,7 +191,7 @@ fun PodcastDirectoryShowView(hit: AbsPodcastDirectorySearchHit, onBack: () -> Un
                         } else {
                             val hasFeed = !hit.feedUrl.isNullOrBlank()
                             AbstandPrimaryButton(
-                                text = if (isSubscribing) "Subscribing…" else "Subscribe",
+                                text = if (isSubscribing) tr("Subscribing…") else tr("Subscribe"),
                                 onClick = {
                                     scope.launch {
                                         val failure = store.subscribeToPodcastDirectoryHitReportingError(hit)
@@ -203,9 +205,9 @@ fun PodcastDirectoryShowView(hit: AbsPodcastDirectorySearchHit, onBack: () -> Un
                             )
                             Text(
                                 when {
-                                    !hasFeed -> "This result has no RSS feed URL and cannot be added."
-                                    !reachable -> "Connect to your server to add this show."
-                                    else -> "Adds the show to your Audiobookshelf library and downloads new episodes automatically."
+                                    !hasFeed -> tr("This result has no RSS feed URL and cannot be added.")
+                                    !reachable -> tr("Connect to your server to add this show.")
+                                    else -> tr("Adds the show to your Audiobookshelf library and downloads new episodes automatically.")
                                 },
                                 style = AppType.bodySmall, color = palette.textSecondary, textAlign = TextAlign.Center,
                             )
@@ -216,10 +218,10 @@ fun PodcastDirectoryShowView(hit: AbsPodcastDirectorySearchHit, onBack: () -> Un
                 if (preview == null && !isLoading && loadError != null && isInLibrary) {
                     item(key = "feed-error") {
                         PodcastDetailSectionCard {
-                            PodcastDetailMetaField("Feed") {
+                            PodcastDetailMetaField(tr("Feed")) {
                                 AbstandInlineNotice(loadError, isError = true)
                                 AbstandProminentButton(
-                                    text = "Try again",
+                                    text = tr("Try again"),
                                     onClick = { scope.launch { store.loadPodcastDirectoryPreview(hit, forceReload = true) } },
                                     enabled = reachable,
                                 )
@@ -229,12 +231,12 @@ fun PodcastDirectoryShowView(hit: AbsPodcastDirectorySearchHit, onBack: () -> Un
                 }
                 aboutText?.let { about ->
                     item(key = "about") {
-                        PodcastDetailSectionCard { PodcastDetailMetaField("Description") { PodcastDetailExpandableText(about, descriptionExpanded) } }
+                        PodcastDetailSectionCard { PodcastDetailMetaField(tr("Description")) { PodcastDetailExpandableText(about, descriptionExpanded) } }
                     }
                 }
                 if (categories.isNotEmpty()) {
                     item(key = "categories") {
-                        PodcastDetailSectionCard { PodcastDetailMetaField("Categories") { PodcastDetailMetaText(categories.joinToString(", ")) } }
+                        PodcastDetailSectionCard { PodcastDetailMetaField(tr("Categories")) { PodcastDetailMetaText(categories.joinToString(", ")) } }
                     }
                 }
                 if (detailRows.isNotEmpty()) {
@@ -247,9 +249,9 @@ fun PodcastDirectoryShowView(hit: AbsPodcastDirectorySearchHit, onBack: () -> Un
                 if (!pageUrl.isNullOrBlank()) {
                     item(key = "links") {
                         PodcastDetailSectionCard {
-                            PodcastDetailMetaField("Links") {
+                            PodcastDetailMetaField(tr("Links")) {
                                 Text(
-                                    "Open in Apple Podcasts",
+                                    tr("Open in Apple Podcasts"),
                                     style = AppType.titleMedium,
                                     color = Theme.accent,
                                     modifier = Modifier.clickable {
@@ -262,7 +264,7 @@ fun PodcastDirectoryShowView(hit: AbsPodcastDirectorySearchHit, onBack: () -> Un
                 }
                 if (showsEpisodeList && preview != null && preview.episodes.isNotEmpty()) {
                     item(key = "episodes") {
-                        PodcastDetailDisclosure("Episodes", episodesExpanded) {
+                        PodcastDetailDisclosure(tr("Episodes"), episodesExpanded) {
                             val episodes = if (!showsAllEpisodes && preview.episodes.size > InitialEpisodeCount) {
                                 preview.episodes.take(InitialEpisodeCount)
                             } else {
@@ -283,7 +285,7 @@ fun PodcastDirectoryShowView(hit: AbsPodcastDirectorySearchHit, onBack: () -> Un
                                 }
                                 if (preview.episodes.size > InitialEpisodeCount) {
                                     Text(
-                                        if (showsAllEpisodes) "Show fewer episodes" else "Show all ${preview.episodes.size} episodes",
+                                        if (showsAllEpisodes) tr("Show fewer episodes") else tr("Show all %1\$s episodes", preview.episodes.size),
                                         style = AppType.titleSmall,
                                         color = Theme.accent,
                                         modifier = Modifier.padding(top = PodcastDetailMetrics.linkRowSpacing).clickable { showsAllEpisodes = !showsAllEpisodes },
@@ -295,7 +297,7 @@ fun PodcastDirectoryShowView(hit: AbsPodcastDirectorySearchHit, onBack: () -> Un
                 } else if (showsEpisodeList && preview != null && !isLoading) {
                     item(key = "episodes-empty") {
                         PodcastDetailSectionCard {
-                            PodcastDetailMetaField("Episodes") { AbstandSectionEmptyState("This feed does not list any episodes yet.") }
+                            PodcastDetailMetaField(tr("Episodes")) { AbstandSectionEmptyState(tr("This feed does not list any episodes yet.")) }
                         }
                     }
                 }
@@ -304,7 +306,7 @@ fun PodcastDirectoryShowView(hit: AbsPodcastDirectorySearchHit, onBack: () -> Un
     }
 
     subscribeError?.let { msg ->
-        AbstandAlert("Could not subscribe", onDismiss = { subscribeError = null }, message = msg)
+        AbstandAlert(tr("Could not subscribe"), onDismiss = { subscribeError = null }, message = msg)
     }
 }
 
@@ -350,11 +352,11 @@ private fun FeedEpisodeDownloadControl(
     Box(Modifier.size(AppTheme.Layout.minTapTarget), contentAlignment = Alignment.Center) {
         when {
             store.podcastDirectoryEpisodeIsInLibrary(episode, hit) ->
-                Icon(SF.checkmarkCircleFill, contentDescription = "Episode already in library", tint = Theme.accent, modifier = Modifier.size(ControlIconSize))
+                Icon(SF.checkmarkCircleFill, contentDescription = tr("Episode already in library"), tint = Theme.accent, modifier = Modifier.size(ControlIconSize))
             key in inProgressKeys -> AbstandInlineSpinner()
             else -> AbstandIconButton(
                 SF.arrowDownCircle,
-                "Download episode to server",
+                tr("Download episode to server"),
                 onClick = { scope.launch { store.downloadPodcastDirectoryEpisode(episode, hit) } },
                 enabled = reachable,
                 iconSize = ControlIconSize,

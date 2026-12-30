@@ -108,7 +108,7 @@ object HomeShelfLogic {
     /** iOS: `refreshStartSettingsCategoryListLabels` — bisherige Labels behalten. */
     fun categoryListKeepingLabels(order: List<String>, previous: List<StartCategoryRow>): List<StartCategoryRow> {
         val labels = previous.associate { it.category to it.label }
-        return order.map { StartCategoryRow(it, labels[it] ?: AbsStartShelfLocalization.displayTitle(it, "")) }
+        return order.map { StartCategoryRow(it, AbsStartShelfLocalization.displayTitle(it, labels[it] ?: "")) }
     }
 
     /** iOS: `applyStartCategoryOrderKeepingContinueFirst`. */

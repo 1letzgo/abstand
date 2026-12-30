@@ -21,6 +21,8 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import de.letzgo.abstand.data.AbsAudibleChaptersResponse
 import de.letzgo.abstand.data.AbsItemChaptersPayload
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trCount
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.SF
@@ -85,7 +87,7 @@ fun ChaptersEditorSheet(itemId: String, onDismiss: () -> Unit) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                lookupError = e.message ?: "Lookup failed"
+                lookupError = e.message ?: tr("Lookup failed")
             } finally {
                 isSearching = false
             }
@@ -96,7 +98,7 @@ fun ChaptersEditorSheet(itemId: String, onDismiss: () -> Unit) {
     val hasChapters = response?.chapters?.isNotEmpty() == true
 
     MetadataSheetScaffold(
-        title = "Edit Chapters",
+        title = tr("Edit chapters"),
         onCancel = onDismiss,
         onConfirm = if (hasChapters) {
             {
@@ -105,24 +107,24 @@ fun ChaptersEditorSheet(itemId: String, onDismiss: () -> Unit) {
                     isApplying = true
                     val payload = preview.mapIndexed { idx, ch -> AbsItemChaptersPayload.Chapter(idx, ch.start, ch.end, ch.title) }
                     val failure = try { MetadataActions.applyItemChapters(itemId, payload) } finally { isApplying = false }
-                    if (failure != null) applyError = failure.ifEmpty { "Could not apply the chapters. Check your connection and permissions." } else onDismiss()
+                    if (failure != null) applyError = failure.ifEmpty { tr("Could not apply the chapters. Check your connection and permissions.") } else onDismiss()
                 }
             }
         } else null,
-        confirmLabel = "Apply",
+        confirmLabel = tr("Apply"),
         confirmEnabled = !isApplying,
         isBusy = isApplying,
     ) {
-        MetadataSheetSection("Lookup") {
+        MetadataSheetSection(tr("Lookup")) {
             MetadataSheetCard {
                 MetadataSheetTextField(
-                    "Audible ASIN", asinInput, { asinInput = it },
-                    placeholder = "e.g. B08XYZ1234",
+                    tr("Audible ASIN"), asinInput, { asinInput = it },
+                    placeholder = tr("e.g. B08XYZ1234"),
                     capitalization = KeyboardCapitalization.Characters, autoCorrect = false,
                     imeAction = ImeAction.Search, onSubmit = { runLookup() },
                 )
                 MetadataSheetMenuPicker(
-                    title = "Region",
+                    title = tr("Region"),
                     selection = MetadataLogic.audibleRegions.firstOrNull { it.first == region } ?: MetadataLogic.audibleRegions.first(),
                     options = MetadataLogic.audibleRegions,
                     label = { it.second },
@@ -134,23 +136,23 @@ fun ChaptersEditorSheet(itemId: String, onDismiss: () -> Unit) {
         val serverError = response?.error
         when {
             isSearching -> AbstandLoadingSpinner()
-            lookupError != null -> MetadataSheetSection("Chapters") { MetadataSheetCard { AbstandInlineNotice(lookupError!!, isError = true) } }
-            serverError != null -> MetadataSheetSection("Chapters") { MetadataSheetCard { AbstandInlineNotice(serverError, isError = true) } }
-            hasChapters -> MetadataSheetSection("Chapters") {
+            lookupError != null -> MetadataSheetSection(tr("Chapters")) { MetadataSheetCard { AbstandInlineNotice(lookupError!!, isError = true) } }
+            serverError != null -> MetadataSheetSection(tr("Chapters")) { MetadataSheetCard { AbstandInlineNotice(serverError, isError = true) } }
+            hasChapters -> MetadataSheetSection(tr("Chapters")) {
                 val resp = response!!
                 // Branding-Schalter nur, wenn der Server Branding-Dauern liefert.
                 if (resp.brandIntroDurationMs != null || resp.brandOutroDurationMs != null) {
                     MetadataSheetCard {
                         MetadataSheetToggleRow(
-                            title = "Remove branding",
-                            subtitle = "Strip Audible intro/outro from chapter timings.",
+                            title = tr("Remove branding"),
+                            subtitle = tr("Strip Audible intro/outro from chapter timings."),
                             checked = removeBranding,
                             onCheckedChange = { removeBranding = it },
                         )
                     }
                 }
                 MetadataSheetCard(spacing = AppTheme.Layout.withinSectionSpacing) {
-                    Text(if (preview.size == 1) "1 chapter" else "${preview.size} chapters", style = AppType.labelMedium, color = palette.textSecondary)
+                    Text(trCount(preview.size, "%d chapter", "%d chapters"), style = AppType.labelMedium, color = palette.textSecondary)
                     Column {
                         preview.forEachIndexed { idx, ch ->
                             Row(
@@ -160,7 +162,7 @@ fun ChaptersEditorSheet(itemId: String, onDismiss: () -> Unit) {
                             ) {
                                 Text("${idx + 1}", style = AppType.bodySmall, color = palette.textSecondary, modifier = Modifier.width(IndexColumnWidth))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.hairlineSpacing)) {
-                                    Text(ch.title.ifEmpty { "Chapter ${idx + 1}" }, style = AppType.bodyMedium, color = palette.textPrimary, maxLines = 2)
+                                    Text(ch.title.ifEmpty { tr("Chapter %1\$s", idx + 1) }, style = AppType.bodyMedium, color = palette.textPrimary, maxLines = 2)
                                     Text("${formatPlaybackTime(ch.start)} – ${formatPlaybackTime(ch.end)}", style = AppType.bodySmall, color = palette.textSecondary)
                                 }
                             }
@@ -170,15 +172,15 @@ fun ChaptersEditorSheet(itemId: String, onDismiss: () -> Unit) {
                 }
             }
             else -> AbstandEmptyScreen(
-                title = "Fetch chapters",
+                title = tr("Fetch chapters"),
                 icon = SF.listBulletBelowRectangle,
-                description = "Enter an Audible ASIN to fetch chapter timings for this book.",
+                description = tr("Enter an Audible ASIN to fetch chapter timings for this book."),
                 modifier = Modifier.height(ChaptersEmptyHeight),
             )
         }
     }
 
     applyError?.let { msg ->
-        AbstandAlert("Apply failed", onDismiss = { applyError = null }, message = msg)
+        AbstandAlert(tr("Apply failed"), onDismiss = { applyError = null }, message = msg)
     }
 }

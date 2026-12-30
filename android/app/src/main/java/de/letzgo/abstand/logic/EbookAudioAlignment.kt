@@ -188,10 +188,6 @@ class EbookTrackAlignment(
 }
 
 /**
- * iOS: `EbookDisplayWords` — eBook-Wörter eines Tracks in globaler Zeit plus die Zeitspannen, in
- * denen der eBook-Text lückenlos steht.
- */
-/**
  * iOS: `EbookTranscriptCoverage` — transkribierte Zeitbereiche eines Tracks (lokale Sekunden, sortiert) aus den
  * Segmenten der Transkriptdatei, nicht aus dem `.bin`. Außerhalb davon weiß der Abgleich nichts.
  */
@@ -289,6 +285,10 @@ class EbookTrackLookup(val alignment: EbookTrackAlignment, val coverage: EbookTr
     }
 }
 
+/**
+ * iOS: `EbookDisplayWords` — eBook-Wörter eines Tracks in globaler Zeit plus die Zeitspannen, in
+ * denen der eBook-Text lückenlos steht.
+ */
 data class EbookDisplayWords(val words: List<PlayerTranscriptWord>, val spans: List<Span>) {
     data class Span(val start: Double, val end: Double)
 }

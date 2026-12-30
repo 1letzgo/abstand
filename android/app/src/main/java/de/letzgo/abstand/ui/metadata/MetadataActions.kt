@@ -8,6 +8,7 @@ import de.letzgo.abstand.data.AbsItemMediaMetadataPatch
 import de.letzgo.abstand.data.AbsMetadataMatch
 import de.letzgo.abstand.data.AbsMetadataProvider
 import de.letzgo.abstand.data.AbstandErrorFilter
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.player.PlaybackController
 import kotlinx.coroutines.CancellationException
@@ -47,17 +48,17 @@ object MetadataActions {
     }
 
     suspend fun loadMetadataProviders(): List<AbsMetadataProvider> {
-        val c = model.session.client ?: error("Not connected to the server.")
+        val c = model.session.client ?: error(tr("Not connected to the server."))
         return c.metadataProviders().books
     }
 
     suspend fun searchMetadataBooks(title: String, author: String?, provider: String): List<AbsMetadataMatch> {
-        val c = model.session.client ?: error("Not connected to the server.")
+        val c = model.session.client ?: error(tr("Not connected to the server."))
         return c.searchBooks(title, author, provider, null)
     }
 
     suspend fun searchCoversOnline(title: String, author: String?, provider: String): List<String> {
-        val c = model.session.client ?: error("Not connected to the server.")
+        val c = model.session.client ?: error(tr("Not connected to the server."))
         return c.searchCovers(title, author, provider)
     }
 
@@ -76,8 +77,8 @@ object MetadataActions {
     /** iOS: `applyMetadataMatch` — `null` bei Erfolg, sonst Fehlertext. */
     suspend fun applyMetadataMatch(itemId: String, patch: AbsItemMediaMetadataPatch, coverURL: String?): String? {
         val session = model.session
-        val c = session.client ?: return "Not connected to the server."
-        if (!session.isNetworkReachable.value) return "No network connection."
+        val c = session.client ?: return tr("Not connected to the server.")
+        if (!session.isNetworkReachable.value) return tr("No network connection.")
         return try {
             c.updateItemMedia(itemId, patch, coverURL)
             if (!coverURL.isNullOrEmpty()) session.clearCoverImageCache()
@@ -94,8 +95,8 @@ object MetadataActions {
     /** iOS: `applyCoverURL`. */
     suspend fun applyCoverURL(itemId: String, url: String): String? {
         val session = model.session
-        val c = session.client ?: return "Not connected to the server."
-        if (!session.isNetworkReachable.value) return "No network connection."
+        val c = session.client ?: return tr("Not connected to the server.")
+        if (!session.isNetworkReachable.value) return tr("No network connection.")
         return try {
             c.applyCoverURL(itemId, url)
             session.clearCoverImageCache()
@@ -109,15 +110,15 @@ object MetadataActions {
     }
 
     suspend fun searchAudibleChapters(asin: String, region: String): AbsAudibleChaptersResponse {
-        val c = model.session.client ?: error("Not connected to the server.")
+        val c = model.session.client ?: error(tr("Not connected to the server."))
         return c.searchChapters(asin, region)
     }
 
     /** iOS: `applyItemChapters` — Kapitel speichern, laufenden Player sofort mitziehen. */
     suspend fun applyItemChapters(itemId: String, chapters: List<AbsItemChaptersPayload.Chapter>): String? {
         val session = model.session
-        val c = session.client ?: return "Not connected to the server."
-        if (!session.isNetworkReachable.value) return "No network connection."
+        val c = session.client ?: return tr("Not connected to the server.")
+        if (!session.isNetworkReachable.value) return tr("No network connection.")
         return try {
             c.updateItemChapters(itemId, chapters)
             PlaybackController.shared(model.appContext).refreshActiveBookChapters(

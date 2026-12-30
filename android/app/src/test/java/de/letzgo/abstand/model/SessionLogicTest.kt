@@ -121,6 +121,45 @@ class SessionLogicTest {
     }
 
     @Test
+    fun sessionExpiredOnlyWithoutUsableRefreshToken() {
+        assertTrue(SessionLogic.isSessionExpired(hasClient = true, clientRefreshToken = null, sessionRefreshToken = "r1"))
+        // Erneuerung nur vorübergehend gescheitert (5xx/Netz) oder 401 eines anderen Clients.
+        assertFalse(SessionLogic.isSessionExpired(hasClient = true, clientRefreshToken = "r1", sessionRefreshToken = "r1"))
+        assertFalse(SessionLogic.isSessionExpired(hasClient = false, clientRefreshToken = null, sessionRefreshToken = "r1"))
+        assertTrue(SessionLogic.isSessionExpired(hasClient = false, clientRefreshToken = null, sessionRefreshToken = ""))
+    }
+
+    @Test
+    fun reauthenticationRequiresSameUser() {
+        assertTrue(SessionLogic.isSameUserForReauthentication("u1", user(id = "u1")))
+        assertTrue(SessionLogic.isSameUserForReauthentication(null, user(id = "u1")))
+        assertFalse(SessionLogic.isSameUserForReauthentication("u1", user(id = "u2")))
+        assertFalse(SessionLogic.isSameUserForReauthentication("u1", user(id = "")))
+        val bob = user(id = "u2").copy(username = "bob")
+        assertFalse(SessionLogic.isSameUserForReauthentication("", bob, expectedUsername = "alice"))
+        assertTrue(SessionLogic.isSameUserForReauthentication("", bob, expectedUsername = "Bob"))
+    }
+
+    @Test
+    fun reauthenticationFallsBackToStoredUserId() {
+        val key = "https://abs.example.org|u1"
+        val stored = account(key).apply { userId = "u1" }
+        assertEquals("s1", SessionLogic.expectedUserIdForReauthentication("s1", stored, key))
+        assertEquals("u1", SessionLogic.expectedUserIdForReauthentication(" ", stored, null))
+        assertEquals("u1", SessionLogic.expectedUserIdForReauthentication("", null, key))
+        assertNull(SessionLogic.expectedUserIdForReauthentication("", null, null))
+    }
+
+    @Test
+    fun syncStoredAccountsKeepsNameAndTypeBeforeAuthorize() {
+        val key = "https://abs.example.org|u1"
+        val existing = account(key).apply { username = "alice"; userType = "admin" }
+        val (updated, _) = SessionLogic.syncStoredAccounts(listOf(existing), key, snapshot().copy(username = "", userType = ""), 9)!!
+        assertEquals("alice", updated.single().username)
+        assertEquals("admin", updated.single().userType)
+    }
+
+    @Test
     fun upsertStoredAccountFromUserKeepsTokenWhenEmpty() {
         val key = "https://abs.example.org|u1"
         val (list, k) = SessionLogic.upsertStoredAccountFromUser(listOf(account(key).apply { token = "keep" }), user(token = "", access = null), "https://abs.example.org", 1)!!

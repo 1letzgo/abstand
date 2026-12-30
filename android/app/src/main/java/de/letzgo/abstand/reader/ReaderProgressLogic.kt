@@ -1,6 +1,7 @@
 package de.letzgo.abstand.reader
 
 import de.letzgo.abstand.data.AbsEbookFormat
+import de.letzgo.abstand.l10n.tr
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -56,9 +57,9 @@ object ReaderProgressInfo {
         val pct = percent(fraction)
         return when (format) {
             AbsEbookFormat.epub ->
-                if (bookPages != null) "Page ${bookPages.current} of ${bookPages.total} · ${bookPages.percent}%" else "$pct%"
+                if (bookPages != null) tr("Page %1\$s of %2\$s · %3\$s%%", bookPages.current, bookPages.total, bookPages.percent) else "$pct%"
             AbsEbookFormat.pdf ->
-                if (position != null && positionCount != null && positionCount > 0) "Page $position of $positionCount" else "$pct %"
+                if (position != null && positionCount != null && positionCount > 0) tr("Page %1\$s of %2\$s", position, positionCount) else "$pct %"
         }
     }
 
@@ -67,7 +68,7 @@ object ReaderProgressInfo {
         val pct = percent(scrub)
         if (format == AbsEbookFormat.pdf && positionCount != null && positionCount > 1) {
             val page = (scrub * positionCount).roundToInt().coerceIn(1, positionCount)
-            return "Page $page of $positionCount · $pct%"
+            return tr("Page %1\$s of %2\$s · %3\$s%%", page, positionCount, pct)
         }
         return "$pct%"
     }

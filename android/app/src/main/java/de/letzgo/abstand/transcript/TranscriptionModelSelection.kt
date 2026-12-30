@@ -30,6 +30,35 @@ object TranscriptionModelSelection {
 
     fun localeIdentifier(entry: SpeechModelCatalog.Entry): String = Locale.forLanguageTag(entry.code).toLanguageTag()
 
+    /**
+     * Sprache aus den Buch-Metadaten, wenn es eine echte ist: Kürzel (`bg`, `bul`) oder Name auf Englisch,
+     * Deutsch oder in der Sprache selbst („Bulgarian"). `null` bei leerem oder unlesbarem Feld.
+     */
+    fun knownLanguage(tag: String?): String? {
+        val language = absLocale(fromABSMetadataLanguage = tag)?.language?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        val codes = Locale.getISOLanguages()
+        if (language in codes) return language
+        SpeechModelCatalog.entries.firstOrNull { it.code == language }?.let { return language }
+        return codes.firstOrNull { code ->
+            val locale = Locale.forLanguageTag(code)
+            runCatching { locale.isO3Language }.getOrNull() == language ||
+                listOf(Locale.ENGLISH, Locale.GERMAN, locale).any { locale.getDisplayLanguage(it).lowercase() == language }
+        }
+    }
+
+    /**
+     * Fürs Mitlesen: hat das Buch eine bekannte Sprache ohne Modell, gibt es keine Erkennung statt Text in
+     * einer falschen Sprache. Nur ohne brauchbare Angabe gilt die Gerätesprache (mit Hinweis).
+     */
+    fun selectForReadAlong(preferredLanguageTag: String?, deviceLocales: List<Locale> = listOf(Locale.getDefault())): Selection {
+        val selection = select(preferredLanguageTag, deviceLocales)
+        if (!selection.usedFallback) return selection
+        val known = knownLanguage(preferredLanguageTag) ?: return selection
+        val named = select(known, deviceLocales)
+        if (named.usedFallback) throw SpeechTranscriptionLocaleResolver.LocaleNotSupportedException()
+        return named
+    }
+
     /** Wirft [SpeechTranscriptionLocaleResolver.LocaleNotSupportedException], wenn nichts passt. */
     fun select(preferredLanguageTag: String?, deviceLocales: List<Locale> = listOf(Locale.getDefault())): Selection {
         val resolution = SpeechTranscriptionLocaleResolver.resolve(preferredLanguageTag, baseLocales, deviceLocales)
@@ -55,7 +84,7 @@ object TranscriptionModelSelection {
         isInstalled: (SpeechModelCatalog.Entry) -> Boolean,
         deviceLocales: List<Locale> = listOf(Locale.getDefault()),
     ): Selection? {
-        val selection = runCatching { select(languageTag, deviceLocales) }.getOrNull() ?: return null
+        val selection = runCatching { selectForReadAlong(languageTag, deviceLocales) }.getOrNull() ?: return null
         if (selection.usedFallback) return null
         return selection.takeIf { isInstalled(it.entry) }
     }

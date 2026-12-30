@@ -29,6 +29,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +47,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.DetailMetaLabelIcon
@@ -56,6 +61,7 @@ import de.letzgo.abstand.ui.components.abstandCardElevation
 import de.letzgo.abstand.ui.semibold
 import de.letzgo.abstand.ui.components.AbstandIconButton
 import de.letzgo.abstand.ui.components.AbstandProgressRing
+import de.letzgo.abstand.ui.components.RemoveDownloadDialog
 import de.letzgo.abstand.ui.components.AbstandTextButton
 import de.letzgo.abstand.ui.components.AbstandCapsLabel
 import de.letzgo.abstand.ui.components.AbstandProminentButton
@@ -148,10 +154,13 @@ fun DetailHeroInfoSection(
 }
 
 /** iOS: `DetailHeroPrimaryButton.Kind`. */
-enum class DetailHeroPrimaryKind(val title: String, val accessibilityLabel: String) {
-    Play("Play", "Play"),
-    Pause("Pause", "Pause"),
-    Read("Read", "Read eBook");
+enum class DetailHeroPrimaryKind(private val titleKey: String, private val accessibilityLabelKey: String) {
+    Play(trKey("Play"), trKey("Play")),
+    Pause(trKey("Pause"), trKey("Pause")),
+    Read(trKey("Read"), trKey("Read eBook"));
+
+    val title: String get() = tr(titleKey)
+    val accessibilityLabel: String get() = tr(accessibilityLabelKey)
 
     val icon: ImageVector get() = when (this) {
         Play -> SF.playFill
@@ -218,10 +227,10 @@ fun DetailHeroPrimaryButton(
     val height = if (compact) DetailHeroLayoutMetrics.compactPrimaryControlHeight else DetailHeroLayoutMetrics.primaryControlHeight
     val textStyle = if (compact) AppType.titleSmall else AppType.titleMedium
     val stateText = when {
-        isFinished -> "Finished"
-        fill < 0.001f -> "Not started"
-        kind == DetailHeroPrimaryKind.Read -> "${(fill * 100).toInt()} percent read"
-        else -> "${(fill * 100).toInt()} percent listened"
+        isFinished -> tr("Finished")
+        fill < 0.001f -> tr("Not started")
+        kind == DetailHeroPrimaryKind.Read -> tr("%1\$s percent read", (fill * 100).toInt())
+        else -> tr("%1\$s percent listened", (fill * 100).toInt())
     }
     AbstandProminentButton(
         onClick = onClick,
@@ -331,7 +340,7 @@ fun DetailMetaExpandableTextBlock(text: String, expanded: Boolean, onToggle: () 
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            AbstandTextButton(if (expanded) "Less" else "More", onToggle, emphasized = true, compact = true)
+            AbstandTextButton(if (expanded) tr("Less") else tr("More"), onToggle, emphasized = true, compact = true)
         }
     }
 }
@@ -360,7 +369,7 @@ fun DetailMetaDisclosure(title: String, expanded: Boolean, onToggle: () -> Unit,
         ) {
             Box(Modifier.weight(1f)) { DetailMetaLabel(title) }
             Icon(
-                SF.chevronRight, contentDescription = if (expanded) "Collapse" else "Expand", tint = Theme.accent,
+                SF.chevronRight, contentDescription = if (expanded) tr("Collapse") else tr("Expand"), tint = Theme.accent,
                 modifier = Modifier.size(HeroLabelIconSize).rotate(if (expanded) 90f else 0f),
             )
         }
@@ -384,7 +393,7 @@ fun DetailSectionCardsTinted(card: Color, content: @Composable () -> Unit) {
 
 /**
  * iOS: `DetailToolbarDownloadItem` — laufend: Fortschrittskreis; wartend: gestrichelter Kreis;
- * geladen: „Remove offline copy"; sonst „Download".
+ * beide brechen per Tipp ab. Geladen: „Remove download" mit Rückfrage; sonst „Download".
  */
 @Composable
 fun RowScope.DetailToolbarDownloadItem(storageId: String, onStartDownload: () -> Unit, onRemoveDownload: () -> Unit, enabled: Boolean = true) {
@@ -393,21 +402,21 @@ fun RowScope.DetailToolbarDownloadItem(storageId: String, onStartDownload: () ->
     val queued by DownloadManager.queuedItemIds.collectAsState()
     val downloaded by AppModel.shared.catalog.downloadedItemIds.collectAsState()
     val accent = Theme.accent
+    var confirmRemove by remember { mutableStateOf(false) }
+    if (confirmRemove) RemoveDownloadDialog(onConfirm = onRemoveDownload, onDismiss = { confirmRemove = false })
     when {
-        active == storageId -> Box(Modifier.size(AppTheme.Layout.minTapTarget), contentAlignment = Alignment.Center) {
-            AbstandProgressRing(progress, color = accent, contentDescription = "Downloading")
+        active == storageId -> AbstandIconButton(onClick = onRemoveDownload, tr("Cancel download")) {
+            AbstandProgressRing(progress, color = accent)
         }
-        storageId in queued -> Box(Modifier.size(AppTheme.Layout.minTapTarget), contentAlignment = Alignment.Center) {
-            Icon(SF.circleDashed, contentDescription = "Queued", tint = accent)
-        }
+        storageId in queued -> AbstandIconButton(SF.circleDashed, tr("Cancel download"), onClick = onRemoveDownload, tint = accent)
         storageId in downloaded -> AbstandIconButton(
             SF.arrowDownCircleBadgeXmark,
-            "Remove offline copy",
-            onClick = onRemoveDownload,
+            tr("Remove download"),
+            onClick = { confirmRemove = true },
             enabled = enabled,
             tint = accent,
         )
-        else -> AbstandIconButton(SF.arrowDownCircle, "Download", onClick = onStartDownload, enabled = enabled, tint = accent)
+        else -> AbstandIconButton(SF.arrowDownCircle, tr("Download"), onClick = onStartDownload, enabled = enabled, tint = accent)
     }
 }
 

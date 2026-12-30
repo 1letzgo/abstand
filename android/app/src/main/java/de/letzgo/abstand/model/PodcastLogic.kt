@@ -8,6 +8,8 @@ import de.letzgo.abstand.data.SwiftJson
 import de.letzgo.abstand.data.absSanitizedLibraryPathSegment
 import de.letzgo.abstand.data.localizedCaseInsensitiveCompare
 import de.letzgo.abstand.data.swiftTrim
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import de.letzgo.abstand.store.LocalLibraryQueries
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -19,40 +21,80 @@ import java.net.URI
  * iOS: `PodcastCatalogSortField` (CatalogBrowseTypes.swift) — Sortierung der Sendungs-Leiste
  * (`GET …/libraries/:id/items`, Podcast-Felder des Servers). `name` = iOS-`rawValue`.
  */
-enum class PodcastCatalogSortField(val menuTitle: String, val apiSortParameter: String) {
-    title("Title", "media.metadata.title"),
-    author("Author", "media.metadata.author"),
-    numEpisodes("Number of episodes", "media.numTracks"),
-    addedAt("Date added", "addedAt"),
+enum class PodcastCatalogSortField(private val menuTitleKey: String, val apiSortParameter: String) {
+    title(trKey("Title"), "media.metadata.title"),
+    author(trKey("Author"), "media.metadata.author"),
+    numEpisodes(trKey("Number of episodes"), "media.numTracks"),
+    addedAt(trKey("Date added"), "addedAt"),
     /** Zuletzt aktualisiert (`updatedAt`); Server kennt den Schlüssel nicht → `mtimeMs`, lokal verbindlich. */
-    updatedAt("Last updated", "mtimeMs"),
-    size("Total size", "size"),
-    random("Random", "random");
+    updatedAt(trKey("Last updated"), "mtimeMs"),
+    size(trKey("Total size"), "size"),
+    random(trKey("Random"), "random");
+
+    val menuTitle: String get() = tr(menuTitleKey)
 
     /** iOS: `AbstandSortMenuField.suppressesSortOrderPicker`. */
     val suppressesSortOrderPicker: Boolean get() = this == random
 }
 
 /** iOS: `PodcastEpisodeSortField` — Folgen einer gewählten Sendung (lokal sortiert). */
-enum class PodcastEpisodeSortField(val menuTitle: String) {
-    publishedAt("Release date"),
-    title("Title"),
-    duration("Duration"),
+enum class PodcastEpisodeSortField(private val menuTitleKey: String) {
+    publishedAt(trKey("Release date")),
+    title(trKey("Title")),
+    duration(trKey("Duration"));
+
+    val menuTitle: String get() = tr(menuTitleKey)
+}
+
+/** Filter der Folgenliste im Podcasts-Tab (beide Plattformen: „In progress“, „Downloaded“). */
+enum class PodcastEpisodeFilter(private val menuTitleKey: String) {
+    all(trKey("All")),
+    inProgress(trKey("In progress")),
+    downloaded(trKey("Downloaded"));
+
+    val menuTitle: String get() = tr(menuTitleKey)
+}
+
+/** iOS: Sprachauswahl der Sendung für die Transkription (`metadata.language`). */
+object PodcastTranscriptionLanguage {
+    /** Wert → Beschriftung; leer = automatisch erkennen. */
+    val options: List<Pair<String, String>> = listOf(
+        "" to trKey("Automatic"), "de" to trKey("German"), "en" to trKey("English"), "fr" to trKey("French"),
+        "es" to trKey("Spanish"), "it" to trKey("Italian"), "nl" to trKey("Dutch"),
+    )
+
+    /** Server-Rohwert auf eine Option abbilden; Unbekanntes bleibt erhalten. */
+    fun normalized(raw: String?): String {
+        val value = raw?.swiftTrim().orEmpty()
+        val key = value.lowercase().replace('_', '-')
+        val base = key.substringBefore('-')
+        return when {
+            options.any { it.first == base } -> base
+            else -> options.firstOrNull { it.first.isNotEmpty() && it.second.lowercase() == key }?.first ?: value
+        }
+    }
+
+    /** Auswahl inklusive eines unbekannten Serverwerts, damit er nicht unbemerkt verschwindet. */
+    fun optionsIncluding(value: String): List<Pair<String, String>> =
+        if (options.any { it.first == value }) options else options + (value to value)
 }
 
 /** iOS: `PodcastCatalogStripSection` — IDs der festen Einträge der Podcast-Leiste. */
 object PodcastCatalogStripSection {
     const val search = "__search__"
     const val newEpisodes = "__new__"
+    const val playlists = "__playlists__"
 }
 
 /** iOS: `PodcastAutoDownloadInterval` (PodcastAutoDownloadSchedule.swift) — Cron-Presets für `autoDownloadSchedule`. */
-enum class PodcastAutoDownloadInterval(val label: String, val cronExpression: String) {
-    everyHour("Every hour", "0 * * * *"),
-    every6Hours("Every 6 hours", "0 */6 * * *"),
-    every12Hours("Every 12 hours", "0 */12 * * *"),
-    daily("Daily", "0 0 * * *"),
-    weekly("Weekly", "0 0 * * 1");
+enum class PodcastAutoDownloadInterval(private val labelKey: String, val cronExpression: String) {
+    everyHour(trKey("Every hour"), "0 * * * *"),
+    every6Hours(trKey("Every 6 hours"), "0 */6 * * *"),
+    every12Hours(trKey("Every 12 hours"), "0 */12 * * *"),
+    daily(trKey("Daily"), "0 0 * * *"),
+    weekly(trKey("Weekly"), "0 0 * * 1");
+
+    val label: String get() = tr(labelKey)
 
     companion object {
         val default: PodcastAutoDownloadInterval = daily
@@ -132,6 +174,18 @@ object PodcastLogic {
             val pb = b.publishedAt ?: 0L
             if (pa != pb) pb.compareTo(pa) else -localizedCaseInsensitiveCompare(a.episodeTitle, b.episodeTitle).coerceIn(-1, 1)
         }
+
+    /** Folgenliste nach [filter] einschränken; Reihenfolge bleibt. */
+    fun filterEpisodes(
+        rows: List<AbsPodcastEpisodeListItem>,
+        filter: PodcastEpisodeFilter,
+        isInProgress: (AbsPodcastEpisodeListItem) -> Boolean,
+        isDownloaded: (AbsPodcastEpisodeListItem) -> Boolean,
+    ): List<AbsPodcastEpisodeListItem> = when (filter) {
+        PodcastEpisodeFilter.all -> rows
+        PodcastEpisodeFilter.inProgress -> rows.filter(isInProgress)
+        PodcastEpisodeFilter.downloaded -> rows.filter(isDownloaded)
+    }
 
     /** iOS: `sortPodcastShowEpisodes` — Folgen einer Sendung nach gewählter Sortierung; Gleichstand → Datum. */
     fun sortShowEpisodes(
@@ -218,9 +272,8 @@ object PodcastLogic {
     fun episodeCountLabel(numTracks: Int?): String {
         val n = numTracks ?: 0
         return when {
-            n == 1 -> "1 episode"
-            n > 1 -> "$n episodes"
-            else -> "0 episodes"
+            n == 1 -> tr("%d episode", n)
+            else -> tr("%d episodes", maxOf(0, n))
         }
     }
 
@@ -281,7 +334,7 @@ object PodcastLogic {
         folderFullPath: String,
     ): String {
         val rawTitle = hit.title.swiftTrim()
-        val title = rawTitle.ifEmpty { "Podcast" }
+        val title = rawTitle.ifEmpty { tr("Podcast") }
         val segment = title.absSanitizedLibraryPathSegment()
         val folder = folderFullPath.swiftTrim()
         val path = if (folder.endsWith("/")) folder + segment else "$folder/$segment"

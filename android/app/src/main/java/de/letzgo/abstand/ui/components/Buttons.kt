@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.SF
@@ -307,8 +308,8 @@ fun AbstandPlayPill(
                 onClick()
             }
             .semantics {
-                contentDescription = if (showsPause) "Pause" else "Play"
-                if (caption != null) stateDescription = if (showsPause) "Playing" else "$caption left"
+                contentDescription = if (showsPause) tr("Pause") else tr("Play")
+                if (caption != null) stateDescription = if (showsPause) tr("Playing") else tr("%1\$s left", caption)
             }
             // M3 Button mit Symbol: Symbolseite schmaler, Textseite + 8 dp.
             .padding(start = horizontalPadding, end = if (caption != null) horizontalPadding + AppTheme.Layout.inlineSpacing else horizontalPadding),

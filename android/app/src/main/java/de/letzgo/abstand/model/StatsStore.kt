@@ -7,10 +7,13 @@ import de.letzgo.abstand.data.AbsListeningStatsMetadata
 import de.letzgo.abstand.data.AbsListeningStatsRecentSession
 import de.letzgo.abstand.data.AbsListeningStatsResponse
 import de.letzgo.abstand.data.AbsPodcastEpisodeListItem
+import de.letzgo.abstand.data.AbsUser
 import de.letzgo.abstand.data.AbsUserMediaProgress
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.ListeningAchievementKind
 import de.letzgo.abstand.logic.ListeningAchievementState
 import de.letzgo.abstand.logic.ListeningAchievementsSnapshot
+import de.letzgo.abstand.player.OfflineListeningStore
 import de.letzgo.abstand.store.LocalAchievementState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -29,7 +32,11 @@ import java.util.UUID
 class StatsStore private constructor(private val model: AppModel) : SessionParticipant {
     private val session: SessionStore get() = model.session
 
+    /** Stand des Servers ohne die Hörzeit, die nur auf diesem Gerät liegt. */
+    private var serverStats: AbsListeningStatsResponse? = null
+
     private val _listeningStats = MutableStateFlow<AbsListeningStatsResponse?>(null)
+    /** Serverstand plus Hörzeit, die darin noch fehlt. */
     val listeningStats: StateFlow<AbsListeningStatsResponse?> = _listeningStats.asStateFlow()
 
     private val _listeningStatsFetchedAt = MutableStateFlow<Long?>(null)
@@ -43,10 +50,38 @@ class StatsStore private constructor(private val model: AppModel) : SessionParti
     /** iOS: `listeningAchievementsSnapshot`. */
     val achievements: StateFlow<ListeningAchievementsSnapshot> = _achievements.asStateFlow()
 
+    private val _unsentListeningSeconds = MutableStateFlow(0)
+    /** iOS: `unsentListeningSeconds` — auf diesem Gerät gehört, beim Server noch nicht angekommen. */
+    val unsentListeningSeconds: StateFlow<Int> = _unsentListeningSeconds.asStateFlow()
+
     private var rebuildJob: Job? = null
+    private var lastRebuildAt = 0L
+
+    init {
+        model.scope.launch {
+            OfflineListeningStore.revision.collect {
+                refreshDisplayedStats()
+                if (serverStats != null && System.currentTimeMillis() - lastRebuildAt > REBUILD_INTERVAL_MS) scheduleListeningAchievementsRebuild()
+            }
+        }
+    }
+
+    private fun storageKey(): String = model.progress.offlineListeningStorageKey()
+
+    /** iOS: `refreshDisplayedListeningStats`. */
+    private fun refreshDisplayedStats() {
+        val log = OfflineListeningStore.load(storageKey())
+        _unsentListeningSeconds.value = log.unsentSeconds
+        _listeningStats.value = serverStats?.adding(log)
+    }
+
+    override fun onAuthorizeUser(user: AbsUser, persistToDisk: Boolean) = refreshDisplayedStats()
 
     override fun onSessionCleared(clearCredentials: Boolean) {
         rebuildJob?.cancel()
+        lastRebuildAt = 0
+        serverStats = null
+        _unsentListeningSeconds.value = 0
         _listeningStats.value = null
         _listeningStatsFetchedAt.value = null
         _listeningStatsLoading.value = false
@@ -78,10 +113,16 @@ class StatsStore private constructor(private val model: AppModel) : SessionParti
             }
             // Account vor dem Request festhalten: späte Antwort nach Wechsel verwerfen.
             val epoch = session.accountSessionEpoch.value
+            // Erst Offenes senden. Was vor der Anfrage ankam, steht in der Antwort und zählt danach nicht doppelt.
+            val key = storageKey()
+            if (session.mayUseServerNetwork) OfflineListeningStore.flush(c, key) { epoch == session.accountSessionEpoch.value }
+            val sent = OfflineListeningStore.load(key).sentSecondsById
             try {
                 val (stats, raw) = c.listeningStats()
                 if (epoch != session.accountSessionEpoch.value) return
-                _listeningStats.value = stats
+                OfflineListeningStore.mutate(key, refreshesDisplay = false) { it.markingCounted(sent).pruned(System.currentTimeMillis()) }
+                serverStats = stats
+                refreshDisplayedStats()
                 _listeningStatsFetchedAt.value = System.currentTimeMillis()
                 runCatching { store?.replaceListeningStatsResponse(raw) }
                 scheduleListeningAchievementsRebuild()
@@ -100,7 +141,8 @@ class StatsStore private constructor(private val model: AppModel) : SessionParti
         val store = session.currentLocalLibraryStore() ?: return
         val cached = runCatching { store.fetchListeningStatsResponse() }.getOrNull() ?: return
         val decoded = runCatching { AbsListeningStatsResponse.decodeAPIPayload(cached.first) }.getOrNull() ?: return
-        _listeningStats.value = decoded
+        serverStats = decoded
+        refreshDisplayedStats()
         _listeningStatsFetchedAt.value = cached.second
     }
 
@@ -108,6 +150,7 @@ class StatsStore private constructor(private val model: AppModel) : SessionParti
     private fun scheduleListeningAchievementsRebuild() {
         rebuildJob?.cancel()
         val stats = _listeningStats.value ?: return
+        lastRebuildAt = System.currentTimeMillis()
         rebuildJob = model.scope.launch {
             val store = session.currentLocalLibraryStore()
             val progress = runCatching { store?.fetchAllProgress() }.getOrNull().orEmpty()
@@ -119,6 +162,8 @@ class StatsStore private constructor(private val model: AppModel) : SessionParti
     }
 
     companion object {
+        private const val REBUILD_INTERVAL_MS = 5 * 60 * 1000L
+
         val shared: StatsStore by lazy { StatsStore(AppModel.shared).also { AppModel.shared.register(it) } }
     }
 }
@@ -182,7 +227,7 @@ object StatsLogicExt {
             libraryItemId = lid,
             libraryId = podcastLibraryId,
             episodeId = eid,
-            episodeTitle = session.displayTitle?.trim().orEmpty().ifEmpty { "Episode" },
+            episodeTitle = session.displayTitle?.trim().orEmpty().ifEmpty { tr("Episode") },
             showTitle = showTitle,
             authorLine = author.ifEmpty { showTitle },
             duration = 0.0,

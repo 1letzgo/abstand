@@ -1,6 +1,7 @@
 package de.letzgo.abstand.logic.speech
 
 import de.letzgo.abstand.data.absLocale
+import de.letzgo.abstand.l10n.tr
 import java.util.Locale
 
 /**
@@ -15,7 +16,7 @@ object SpeechTranscriptionLocaleResolver {
         val usedFallback: Boolean,
     )
 
-    class LocaleNotSupportedException : Exception("Live transcription is not available for this language on this device.")
+    class LocaleNotSupportedException : Exception(tr("Live transcription is not available for this language on this device."))
 
     /**
      * @param deviceLocales iOS `Locale.current` gefolgt von `Locale.preferredLanguages`.

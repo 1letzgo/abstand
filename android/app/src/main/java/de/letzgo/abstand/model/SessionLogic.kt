@@ -26,6 +26,29 @@ object SessionLogic {
     }
 
     /**
+     * Ist die Session nach einem 401 endgültig abgelaufen (→ erneut anmelden)? Hält der Client noch ein
+     * Refresh-Token, ist nur die Erneuerung vorübergehend gescheitert (Netz, 5xx) oder der 401 stammt von
+     * einem anderen Client/Account. Ohne Client zählt das gespeicherte Token.
+     */
+    fun isSessionExpired(hasClient: Boolean, clientRefreshToken: String?, sessionRefreshToken: String): Boolean =
+        if (hasClient) clientRefreshToken.isNullOrEmpty() else sessionRefreshToken.swiftTrim().isEmpty()
+
+    /** Erneute Anmeldung muss derselbe Benutzer sein, sonst landen Fortschritt und Downloads im falschen Account. */
+    fun isSameUserForReauthentication(expectedUserId: String?, user: AbsUser, expectedUsername: String = ""): Boolean {
+        val id = user.id.swiftTrim()
+        if (id.isEmpty()) return false
+        val expected = expectedUserId?.swiftTrim().orEmpty()
+        if (expected.isNotEmpty()) return expected == id
+        // Alt-Session ohne gespeicherte Benutzer-ID: wenigstens der Name muss passen, sofern bekannt.
+        val name = expectedUsername.swiftTrim()
+        return name.isEmpty() || name.equals(user.username.swiftTrim(), ignoreCase = true)
+    }
+
+    /** Benutzer-ID aus Session, gespeichertem Account oder dessen Schlüssel (`server|user`) — die erste nicht leere. */
+    fun expectedUserIdForReauthentication(sessionUserId: String?, account: AbsStoredAccount?, accountKey: String?): String? =
+        sequenceOf(sessionUserId, account?.userId, accountKey?.substringAfterLast('|', "")).map { it?.swiftTrim().orEmpty() }.firstOrNull { it.isNotEmpty() }
+
+    /**
      * iOS: `needsAuthorizeFallbackForContinue` — nach fehlgeschlagenem Token-Continue `/authorize` nötig?
      * [hasCachedContent] = `hasCachedContinueInLocalStore() || hasCachedBootstrapContent`;
      * [continueShelfMissingOpenProgress] = offener Fortschritt, aber leeres Continue-Regal (nach Reparatur).
@@ -149,8 +172,9 @@ object SessionLogic {
             a.refreshToken = s.refreshToken.ifEmpty { null }
             a.serverURL = s.serverURL
             a.userId = userId
-            a.username = s.username
-            a.userType = s.userType.ifEmpty { null }
+            // Name/Typ stehen erst nach `/authorize` fest (Kaltstart, Server unerreichbar) — nicht leeren.
+            if (s.username.isNotEmpty()) a.username = s.username
+            if (s.userType.isNotEmpty()) a.userType = s.userType
             a.booksLibraryId = s.booksLibraryId
             a.podcastsLibraryId = s.podcastsLibraryId
             a.ebooksLibraryId = s.booksLibraryId

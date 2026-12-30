@@ -11,6 +11,7 @@ import de.letzgo.abstand.data.Prefs
 import de.letzgo.abstand.data.trimmedOrEmpty
 import de.letzgo.abstand.downloads.DownloadHost
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.store.ActiveLibraryIdsStore
 import de.letzgo.abstand.transcript.PlayerTranscriptPrefetcher
 import kotlinx.coroutines.Dispatchers
@@ -184,20 +185,35 @@ class DownloadWiring(private val model: AppModel) : DownloadHost, DownloadStatus
     override val apiClient: AbsApiClient?
         get() = session.client ?: session.clientForOfflineLocalPlayback()
 
-    override fun onDownloadFinished(storageItemId: String, ok: Boolean) {
+    override val activeAccountKey: String?
+        get() = if (session.isLoggedIn.value) session.activeAccountKey.value else null
+
+    override fun onDownloadFinished(storageItemId: String, ok: Boolean, accountKey: String?, message: String?) {
         model.scope.launch {
+            val active = session.activeAccountKey.value
+            if (accountKey != null && accountKey != active) {
+                // Genau beim Kontowechsel fertig geworden: gehört dem Konto, das geladen hat.
+                if (ok) addToStoredList(storageItemId, accountKey)
+                return@launch
+            }
             if (ok) {
                 _downloadedIds.value = _downloadedIds.value + storageItemId
                 persistDownloads()
-                // Neuer Download → in die Transkript-Warteschlange (läuft sofort, falls die App offen ist).
-                PlayerTranscriptPrefetcher.scheduleIfNeeded()
                 // Läuft derselbe Titel noch aus dem Stream → auf die lokalen Dateien umschalten.
                 model.player.applyLocalPlaybackIfDownloadMatchesCurrent(storageItemId)
+                // Neuer Download → in die Transkript-Warteschlange (läuft sofort, falls die App offen ist).
+                PlayerTranscriptPrefetcher.scheduleIfNeeded()
             } else {
                 Log.w(TAG, "Download failed: $storageItemId")
-                session.setErrorMessage("Download failed.")
+                session.setErrorMessage(message ?: tr("Download failed."))
             }
         }
+    }
+
+    private fun addToStoredList(storageItemId: String, accountKey: String) {
+        val key = SessionLogic.accountScopedKey(Keys.downloads, accountKey)
+        val ids = ActiveLibraryIdsStore.decode(Prefs.string(key)).toSet() + storageItemId
+        ActiveLibraryIdsStore.encode(ids.sorted())?.let { Prefs.setString(key, it) }
     }
 
     companion object {

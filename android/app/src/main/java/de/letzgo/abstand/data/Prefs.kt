@@ -42,6 +42,10 @@ object Prefs {
 
 /** iOS: `AppModel.Keys` — identische Strings. */
 object Keys {
+    /** Nur Android: zuletzt gezeigter Titel des Widgets. */
+    const val widgetSnapshot = "abstand_widget_snapshot_v1"
+    /** Nur Android: schon verbuchte Hör-Meldungen der Uhr (gegen doppeltes Zählen). */
+    const val watchReportIds = "abstand_watch_report_ids_v1"
     const val server = "abstand_server_url"
     const val token = "abstand_token"
     /** Rotierendes Refresh-Token (JWT-Auth ab Server v2.26); leer bei Legacy-Sessions. */
@@ -72,11 +76,34 @@ object Keys {
     const val podcastEpisodeSortDescending = "abstand_podcast_episode_sort_descending"
     const val legacyCatalogItemsSort = "abstand_catalog_items_sort"
     const val smartDlAutoWifi = "abstand_smart_dl_auto_wifi"
+    /** Gemerktes Zertifikat (SHA-256) je `host:port` — [ServerCertificates]. */
+    const val pinnedCertificatePrefix = "abstand_pinned_certs_v1|"
+    /** Nur Android: Downloads (auch von Hand gestartete) nur über WLAN. */
+    const val downloadOnlyOnWiFi = "abstand_download_only_wifi"
+    /** iOS: gleicher Schlüssel — nach einer Pause ein Stück zurückspulen, Standard an. */
+    const val rewindAfterPause = "abstand_rewind_after_pause_v1"
+    /** iOS: gleiche Schlüssel — Sleep-Timer nachts von selbst (Minuten des Tages) und Schütteln. */
+    const val sleepNightAuto = "abstand_sleep_night_auto_v1"
+    const val sleepNightFrom = "abstand_sleep_night_from_minutes_v1"
+    const val sleepNightUntil = "abstand_sleep_night_until_minutes_v1"
+    const val sleepNightDuration = "abstand_sleep_night_duration_minutes_v1"
+    const val sleepShakeExtend = "abstand_sleep_shake_extend_v1"
+    /** iOS: gleiche Schlüssel — am Titelende weiterhören, Standard an. */
+    const val continueNextInSeries = "abstand_continue_next_in_series_v1"
+    const val continueNextEpisode = "abstand_continue_next_episode_v1"
+    /** iOS: gleicher Schlüssel — so viele kommende Titel vorab laden (0 = aus). */
+    const val preloadUpcomingCount = "abstand_preload_upcoming_count_v1"
+    /** iOS: gleicher Schlüssel — Lautstärke angleichen, Standard aus. */
+    const val evenOutVolume = "abstand_even_out_volume_v1"
+    /** iOS: gleicher Schlüssel — Warteschlange „Als Nächstes“ je Account. */
+    const val upNext = "abstand_up_next_v1"
     const val readAlongPrefetch = "abstand_read_along_prefetch"
     const val smartDlRemoveWhenFinished = "abstand_smart_dl_remove_when_finished"
     const val offlineHomeMode = "abstand_offline_home_mode"
     const val openPlayerWhenStartPlaying = "abstand_open_player_when_start_playing"
+    /** Nur noch für die Übernahme alter Stände; heute [offlineListeningLog]. */
     const val pendingOfflineListeningSeconds = "abstand_pending_offline_listening_seconds"
+    const val offlineListeningLog = "abstand_offline_listening_log_v1"
     const val localFinishedProgressKeys = "abstand_local_finished_progress_keys"
     const val discardedProgressKeys = "abstand_discarded_progress_keys"
     const val pendingLocalProgressSyncKeys = "abstand_pending_local_progress_sync_keys"

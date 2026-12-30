@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
+import de.letzgo.abstand.l10n.tr
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.sample
@@ -42,12 +43,13 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     }
                 }
         }
-        try {
+        val retryLater = try {
             DownloadManager.runQueue()
         } finally {
             updates.cancel()
         }
-        Result.success()
+        // Vorübergehend gescheitert: WorkManager versucht es mit wachsendem Abstand und Netzbedingung erneut.
+        if (retryLater) Result.retry() else Result.success()
     }
 
     private companion object {
@@ -64,8 +66,8 @@ object DownloadNotifications {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Downloads", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Progress of audiobook and episode downloads"
+            NotificationChannel(CHANNEL_ID, tr("Downloads"), NotificationManager.IMPORTANCE_LOW).apply {
+                description = tr("Progress of audiobook and episode downloads")
                 setShowBadge(false)
             },
         )
@@ -79,8 +81,8 @@ object DownloadNotifications {
         val percent = progress?.let { (it * 100).roundToInt().coerceIn(0, 100) }
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title?.takeIf { it.isNotBlank() } ?: "Downloading")
-            .setContentText(if (queued > 0) "$queued more queued" else null)
+            .setContentTitle(title?.takeIf { it.isNotBlank() } ?: tr("Downloading"))
+            .setContentText(if (queued > 0) tr("%1\$s more queued", queued) else null)
             .setProgress(100, percent ?: 0, percent == null)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

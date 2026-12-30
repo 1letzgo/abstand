@@ -3,6 +3,7 @@ package de.letzgo.abstand.model
 import de.letzgo.abstand.data.Keys
 import de.letzgo.abstand.data.Prefs
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.player.SleepNightWindow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,6 +35,52 @@ object AppSettings {
     private val _smartDownloadRemoveWhenFinished = MutableStateFlow(if (prefsReady()) DownloadManager.smartDownloadRemoveWhenFinished else false)
     val smartDownloadRemoveWhenFinished: StateFlow<Boolean> = _smartDownloadRemoveWhenFinished.asStateFlow()
 
+    private val _downloadOnlyOnWiFi = MutableStateFlow(if (prefsReady()) DownloadManager.downloadOnlyOnWiFi else false)
+    /** Nur Android: alle Downloads nur über WLAN — Standard aus. */
+    val downloadOnlyOnWiFi: StateFlow<Boolean> = _downloadOnlyOnWiFi.asStateFlow()
+
+    private val _rewindAfterPause = MutableStateFlow(if (prefsReady()) Prefs.bool(Keys.rewindAfterPause, true) else true)
+    /** iOS: `rewindAfterPause` — Standard an. */
+    val rewindAfterPause: StateFlow<Boolean> = _rewindAfterPause.asStateFlow()
+
+    /** iOS: `sleepNightAuto` … — Sleep-Timer nachts von selbst starten, Standard aus. */
+    val sleepNightAuto = BoolSetting(Keys.sleepNightAuto, false)
+    val sleepNightFrom = IntSetting(Keys.sleepNightFrom, SleepNightWindow.DEFAULT_FROM)
+    val sleepNightUntil = IntSetting(Keys.sleepNightUntil, SleepNightWindow.DEFAULT_UNTIL)
+    val sleepNightDuration = IntSetting(Keys.sleepNightDuration, SleepNightWindow.DEFAULT_DURATION)
+    /** iOS: `sleepShakeExtend` — Standard aus. */
+    val sleepShakeExtend = BoolSetting(Keys.sleepShakeExtend, false)
+    val sleepNightWindow: SleepNightWindow get() = SleepNightWindow(sleepNightFrom.value, sleepNightUntil.value)
+
+    /** iOS: `continueNextInSeries` / `continueNextEpisode` — Standard an. */
+    val continueNextInSeries = BoolSetting(Keys.continueNextInSeries, true)
+    val continueNextEpisode = BoolSetting(Keys.continueNextEpisode, true)
+    /** iOS: `preloadUpcomingCount` — 0 bis 3, Standard aus. */
+    val preloadUpcomingCount = IntSetting(Keys.preloadUpcomingCount, 0)
+    /** iOS: `evenOutVolume` — Standard aus. */
+    val evenOutVolume = BoolSetting(Keys.evenOutVolume, false)
+
+    /** Einfacher Schalter: `StateFlow` zum Beobachten, [set] speichert. */
+    class BoolSetting(private val key: String, default: Boolean) {
+        private val _flow = MutableStateFlow(if (prefsReady()) Prefs.bool(key, default) else default)
+        val flow: StateFlow<Boolean> = _flow.asStateFlow()
+        val value: Boolean get() = _flow.value
+        fun set(value: Boolean) {
+            _flow.value = value
+            if (prefsReady()) Prefs.setBool(key, value)
+        }
+    }
+
+    class IntSetting(private val key: String, default: Int) {
+        private val _flow = MutableStateFlow(if (prefsReady()) Prefs.int(key, default) else default)
+        val flow: StateFlow<Int> = _flow.asStateFlow()
+        val value: Int get() = _flow.value
+        fun set(value: Int) {
+            _flow.value = value
+            if (prefsReady()) Prefs.setInt(key, value)
+        }
+    }
+
     /** Externe Beobachter (z. B. Transkript-Vorproduktion) — iOS: `transcriptPrefetcher.setEnabled`. */
     var onReadAlongPrefetchChanged: ((Boolean) -> Unit)? = null
 
@@ -60,6 +107,16 @@ object AppSettings {
     fun setSmartDownloadOnWiFi(value: Boolean) {
         DownloadManager.smartDownloadOnWiFi = value
         _smartDownloadOnWiFi.value = value
+    }
+
+    fun setDownloadOnlyOnWiFi(value: Boolean) {
+        DownloadManager.downloadOnlyOnWiFi = value
+        _downloadOnlyOnWiFi.value = value
+    }
+
+    fun setRewindAfterPause(value: Boolean) {
+        _rewindAfterPause.value = value
+        Prefs.setBool(Keys.rewindAfterPause, value)
     }
 
     fun setSmartDownloadRemoveWhenFinished(value: Boolean) {

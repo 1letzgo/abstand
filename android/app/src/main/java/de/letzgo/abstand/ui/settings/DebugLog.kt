@@ -1,5 +1,7 @@
 package de.letzgo.abstand.ui.settings
 
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trCount
 import de.letzgo.abstand.ui.components.SettingsCardActionRow
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,7 +83,7 @@ fun shareDebugLog(context: Context, text: String) {
         putExtra(Intent.EXTRA_SUBJECT, "abstand debug log")
         putExtra(Intent.EXTRA_TEXT, text)
     }
-    context.startActivity(Intent.createChooser(send, "Export").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    context.startActivity(Intent.createChooser(send, tr("Export")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
 /** iOS: `DebugLogExportView` — Sektion „Debug Log“. */
@@ -98,18 +100,18 @@ fun AppVersionSection() {
     var status by remember { mutableStateOf<String?>(null) }
     var found by remember { mutableStateOf<AppUpdate.Release?>(null) }
     found?.let { AppUpdateDialog(it) { found = null } }
-    ServerAdminSection("App") {
+    ServerAdminSection(tr("App")) {
         AbstandGroupedCard {
             SettingsCardInfoRow(
                 icon = SF.infoCircle,
-                title = "Version",
+                title = tr("Version"),
                 subtitle = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             )
             if (updatesEnabled) {
                 SettingsCardDivider()
                 SettingsCardActionRow(
                     icon = SF.arrowDownCircle,
-                    title = "Check for updates",
+                    title = tr("Check for updates"),
                     subtitle = status,
                     isBusy = checking,
                     onClick = {
@@ -117,8 +119,8 @@ fun AppVersionSection() {
                             checking = true
                             status = null
                             runCatching { AppUpdate.newer() }
-                                .onSuccess { found = it; if (it == null) status = "You have the latest version." }
-                                .onFailure { status = "GitHub is not reachable right now." }
+                                .onSuccess { found = it; if (it == null) status = tr("You have the latest version.") }
+                                .onFailure { status = tr("GitHub is not reachable right now.") }
                             checking = false
                         }
                     },
@@ -135,12 +137,12 @@ fun DebugLogSection() {
     val palette = Theme.palette
     var entries by remember { mutableStateOf<List<DebugLogCollector.Entry>>(emptyList()) }
     LaunchedEffect(Unit) { entries = DebugLogCollector.entries }
-    ServerAdminSection("Debug Log") {
+    ServerAdminSection(tr("Debug Log")) {
         AbstandGroupedCard {
             SettingsCardInfoRow(
                 icon = SF.docTextMagnifyingglass,
-                title = "Collected entries",
-                subtitle = if (entries.size == 1) "1 entry" else "${entries.size} entries",
+                title = tr("Collected entries"),
+                subtitle = trCount(entries.size, "%d entry", "%d entries"),
             )
             SettingsCardDivider()
             // Drei gleichrangige, kurze Aktionen nebeneinander (wie iOS).
@@ -150,20 +152,20 @@ fun DebugLogSection() {
                 verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.stackSpacing),
             ) {
                 AbstandProminentButton(
-                    text = "Export", icon = SF.squareAndArrowUp, enabled = entries.isNotEmpty(),
+                    text = tr("Export"), icon = SF.squareAndArrowUp, enabled = entries.isNotEmpty(),
                     onClick = { shareDebugLog(context, DebugLogCollector.exportText) },
                 )
-                AbstandProminentButton(text = "Refresh", icon = SF.arrowClockwise, onClick = { entries = DebugLogCollector.entries })
+                AbstandProminentButton(text = tr("Refresh"), icon = SF.arrowClockwise, onClick = { entries = DebugLogCollector.entries })
                 // Destruktiv: Prominent-Stil mit Danger statt Akzent (iOS: `themeAccent` lokal auf Danger).
                 AbstandProminentButton(
-                    text = "Clear", icon = SF.trash, enabled = entries.isNotEmpty(), destructive = true,
+                    text = tr("Clear"), icon = SF.trash, enabled = entries.isNotEmpty(), destructive = true,
                     onClick = { DebugLogCollector.clear(); entries = emptyList() },
                 )
             }
         }
         if (entries.isEmpty()) {
             AbstandGroupedCard {
-                AbstandCardEmptyState(title = "No log entries yet.", message = "Entries appear here while the app runs.")
+                AbstandCardEmptyState(title = tr("No log entries yet."), message = tr("Entries appear here while the app runs."))
             }
         } else {
             AbstandGroupedCard {

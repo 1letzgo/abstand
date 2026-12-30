@@ -43,6 +43,9 @@ import de.letzgo.abstand.data.AbsBook
 import de.letzgo.abstand.data.AbsPodcastCharts
 import de.letzgo.abstand.data.AbsPodcastDirectorySearchHit
 import de.letzgo.abstand.data.swiftTrim
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trCount
+import de.letzgo.abstand.l10n.trKey
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.PodcastCatalogSortField
 import de.letzgo.abstand.model.PodcastEpisodeSortField
@@ -85,12 +88,12 @@ internal fun <F> PodcastSortMenuButton(
     onSelectField: (F) -> Unit,
     onSelectDescending: (Boolean) -> Unit,
 ) {
-    AbstandMenuButton(SF.arrowUpArrowDown, "Sort", pill = true) {
-        picker(fields, selected, title, onSelectField, title = "Sort by")
+    AbstandMenuButton(SF.arrowUpArrowDown, tr("Sort"), pill = true) {
+        picker(fields, selected, title, onSelectField, title = tr("Sort by"))
         if (showsOrder) {
             divider()
             picker(
-                listOf(false, true), descending, { if (it) "Descending" else "Ascending" }, onSelectDescending,
+                listOf(false, true), descending, { if (it) tr("Descending") else tr("Ascending") }, onSelectDescending,
                 icon = { if (it) SF.arrowDown else SF.arrowUp },
             )
         }
@@ -112,13 +115,13 @@ internal fun PodcastShowEpisodeSortMenuButton(
     onSelectShowField: (PodcastCatalogSortField) -> Unit,
     onSelectShowDescending: (Boolean) -> Unit,
 ) {
-    val orderLabel: (Boolean) -> String = { if (it) "Descending" else "Ascending" }
+    val orderLabel: (Boolean) -> String = { if (it) tr("Descending") else tr("Ascending") }
     val orderIcon: (Boolean) -> ImageVector? = { if (it) SF.arrowDown else SF.arrowUp }
-    AbstandMenuButton(SF.arrowUpArrowDown, "Sort", pill = true) {
-        picker(PodcastEpisodeSortField.entries, episodeField, { it.menuTitle }, onSelectEpisodeField, title = "Episodes")
+    AbstandMenuButton(SF.arrowUpArrowDown, tr("Sort"), pill = true) {
+        picker(PodcastEpisodeSortField.entries, episodeField, { it.menuTitle }, onSelectEpisodeField, title = tr("Episodes"))
         picker(listOf(false, true), episodeDescending, orderLabel, onSelectEpisodeDescending, icon = orderIcon)
         divider()
-        picker(PodcastCatalogSortField.entries, showField, { it.menuTitle }, onSelectShowField, title = "Sort shows")
+        picker(PodcastCatalogSortField.entries, showField, { it.menuTitle }, onSelectShowField, title = tr("Sort shows"))
         if (!showField.suppressesSortOrderPicker) {
             picker(listOf(false, true), showDescending, orderLabel, onSelectShowDescending, icon = orderIcon)
         }
@@ -167,7 +170,10 @@ internal fun <T> PodcastSegmentedPicker(options: List<T>, selection: T, label: (
 // MARK: - Add podcast (Verzeichnissuche + iTunes-Charts)
 
 /** iOS: `PodcastAddSource`. */
-internal enum class PodcastAddSource(val label: String) { search("Search"), charts("Charts") }
+internal enum class PodcastAddSource(private val labelKey: String) { search(trKey("Search")), charts(trKey("Charts"));
+
+    val label: String get() = tr(labelKey)
+}
 
 /** iOS: `PodcastCatalogNavigation.addPodcast` → `PodcastAddFromSearchView` (Titel „Add podcast“). */
 class PodcastAddDestination : TabDestination {
@@ -226,7 +232,7 @@ internal fun PodcastAddScreen(navigator: TabNavigator, self: TabDestination, sto
     }
 
     PodcastInlineTitleScaffold(
-        title = "Add podcast",
+        title = tr("Add podcast"),
         onBack = { navigator.pop() },
         actions = { PodcastDirectoryCountryMenu(store, dir.effectiveCountry) },
     ) { inner ->
@@ -247,19 +253,21 @@ internal fun PodcastAddScreen(navigator: TabNavigator, self: TabDestination, sto
                     AbstandSearchField(
                         query = query,
                         onQueryChange = { query = it },
-                        placeholder = "Search Apple Podcasts",
+                        placeholder = tr("Search Apple Podcasts"),
                         modifier = Modifier.padding(horizontal = AppTheme.Layout.tabPaddingH).padding(bottom = AppTheme.Layout.rowSpacing),
                     )
                     when {
                         query.swiftTrim().length < 2 -> AbstandEmptyScreen(
-                            title = "Search podcasts",
+                            title = tr("Search podcasts"),
                             icon = SF.dotRadiowavesLeftAndRight,
-                            description = "Results come from Apple Podcasts (${dir.effectiveCountry.uppercase()} store). " +
-                                "Subscribing adds the show to your Audiobookshelf library.",
+                            description = tr(
+                                "Results come from Apple Podcasts (%1\$s store). Subscribing adds the show to your Audiobookshelf library.",
+                                dir.effectiveCountry.uppercase(),
+                            ),
                         )
                         dir.searchLoading -> AbstandLoadingSpinner()
                         dir.searchHits.isEmpty() -> AbstandEmptyScreen(
-                            title = "No shows found", icon = SF.magnifyingglass, description = "Try a different search term.",
+                            title = tr("No shows found"), icon = SF.magnifyingglass, description = tr("Try a different search term."),
                         )
                         else -> PodcastHitsList(store, dir.searchHits, shows, reachable, dir.subscribeInProgressHitId, onOpen)
                     }
@@ -274,8 +282,8 @@ internal fun PodcastAddScreen(navigator: TabNavigator, self: TabDestination, sto
                     when {
                         dir.chartsLoading && dir.chartsHits.isEmpty() -> AbstandLoadingSpinner()
                         dir.chartsHits.isEmpty() -> AbstandEmptyScreen(
-                            title = "Charts unavailable", icon = SF.chartBar,
-                            description = "Check your network connection or try another category.",
+                            title = tr("Charts unavailable"), icon = SF.chartBar,
+                            description = tr("Check your network connection or try another category."),
                         )
                         else -> PodcastHitsList(store, dir.chartsHits, shows, reachable, dir.subscribeInProgressHitId, onOpen)
                     }
@@ -290,7 +298,7 @@ internal fun PodcastAddScreen(navigator: TabNavigator, self: TabDestination, sto
 private fun PodcastDirectoryCountryMenu(store: PodcastStore, effective: String) {
     val codes = remember { AbsPodcastCharts.directoryStorefrontMenuCodes(store.defaultPodcastDirectoryCountryCode()) }
     AbstandMenuBox(
-        Modifier.semantics { contentDescription = "Podcast store region" },
+        Modifier.semantics { contentDescription = tr("Podcast store region") },
         anchor = { open -> AbstandTextButton(effective.uppercase(), open, emphasized = true) },
     ) {
         picker(
@@ -393,14 +401,14 @@ internal fun PodcastDirectoryHitRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val n = hit.trackCount ?: 0
                     Text(
-                        if (n > 0) (if (n == 1) "1 episode" else "$n episodes") else "",
+                        if (n > 0) (trCount(n, "%d episode", "%d episodes")) else "",
                         style = AppType.bodyMedium, color = palette.textSecondary, modifier = Modifier.weight(1f),
                     )
                     if (isInLibrary) {
                         PodcastInLibraryLabel()
                     } else {
                         AbstandProminentButton(onClick = onSubscribe, enabled = subscribeEnabled || isSubscribing) {
-                            if (isSubscribing) AbstandInlineSpinner(color = Theme.onAccent) else Text("Subscribe")
+                            if (isSubscribing) AbstandInlineSpinner(color = Theme.onAccent) else Text(tr("Subscribe"))
                         }
                     }
                 }
@@ -414,7 +422,7 @@ internal fun PodcastDirectoryHitRow(
 internal fun PodcastInLibraryLabel(style: androidx.compose.ui.text.TextStyle = AppType.labelMedium) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.tightSpacing)) {
         Icon(SF.checkmarkCircleFill, contentDescription = null, tint = Theme.accent, modifier = Modifier.size(InLibraryIconSize))
-        Text("In library", style = style, color = Theme.accent)
+        Text(tr("In library"), style = style, color = Theme.accent)
     }
 }
 
@@ -425,6 +433,6 @@ private fun directoryHitContextLine(hit: AbsPodcastDirectorySearchHit): String? 
     val parts = mutableListOf<String>()
     val genres = (hit.genres ?: emptyList()).map { it.swiftTrim() }.filter { it.isNotEmpty() }
     if (genres.isNotEmpty()) parts.add(genres.take(2).joinToString(" · "))
-    if (hit.explicit == true) parts.add("Explicit")
+    if (hit.explicit == true) parts.add(tr("Explicit"))
     return if (parts.isEmpty()) null else parts.joinToString(" · ")
 }

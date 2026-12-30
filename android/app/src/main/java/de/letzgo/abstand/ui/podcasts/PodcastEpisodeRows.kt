@@ -19,17 +19,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.letzgo.abstand.data.AbsPodcastEpisodeListItem
 import de.letzgo.abstand.data.AbsUserMediaProgress
+import de.letzgo.abstand.model.UpNextItem
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.Theme
 import de.letzgo.abstand.ui.components.AbstandCard
 import de.letzgo.abstand.ui.components.AbstandCardBottomProgress
+import de.letzgo.abstand.ui.components.AbstandPlayPill
+import de.letzgo.abstand.ui.components.AbstandStatusBadges
 import de.letzgo.abstand.ui.components.CoverImage
 import de.letzgo.abstand.ui.components.LibraryRowCollapsedMetaLine
 import de.letzgo.abstand.ui.formatPlaybackTime
-import de.letzgo.abstand.ui.components.AbstandPlayPill
-import de.letzgo.abstand.ui.components.AbstandStatusBadges
 import de.letzgo.abstand.ui.library.LibraryRowLayout
+import de.letzgo.abstand.ui.player.UpNextLongPress
 
 /** iOS: `LibraryRowLayout` (Ausschnitt) — Maße der Library-Zeilen. */
 internal object PodcastRowLayout {
@@ -76,51 +78,52 @@ internal fun PodcastEpisodeRowCard(
     val showsProgressBar = prog != null && !isFinished && maxOf(prog.duration, total) > 0
     // Beendet: Cover und Play-Pille gedimmt (M3 38 %), Texte bleiben lesbar (Titel onSurfaceVariant).
     val contentAlpha = if (isFinished) AppTheme.disabledContentAlpha else 1f
-    PodcastRowCardChrome(
-        modifier = modifier,
-        onClick = onOpenDetail,
-        bottomProgress = if (showsProgressBar) prog!!.progress.coerceIn(0.0, 1.0) else null,
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(PodcastRowLayout.cardInset)) {
-            CoverImage(
-                itemId = episode.libraryItemId,
-                modifier = Modifier.size(PodcastRowLayout.coverSide).alpha(contentAlpha),
-            )
-            Column(
-                Modifier
-                    .weight(1f)
-                    .height(PodcastRowLayout.coverSide)
-                    .padding(vertical = AppTheme.Layout.libraryRowTextInset)
-                    .padding(end = AppTheme.Layout.libraryRowTextInset),
-                verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.hairlineSpacing),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.compactSpacing)) {
-                    Text(
-                        episode.episodeTitle,
-                        style = AppType.titleMedium,
-                        color = if (isFinished) palette.textSecondary else palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    AbstandStatusBadges(isFinished, live.isDownloaded, live.downloadProgress != null && !live.isDownloaded, live.downloadProgress ?: 0.0)
-                }
-                Text(
-                    episode.showTitle.ifBlank { "—" },
-                    style = AppType.bodyMedium,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+    UpNextLongPress(UpNextItem.of(episode), modifier) {
+        PodcastRowCardChrome(
+            onClick = onOpenDetail,
+            bottomProgress = if (showsProgressBar) prog!!.progress.coerceIn(0.0, 1.0) else null,
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(PodcastRowLayout.cardInset)) {
+                CoverImage(
+                    itemId = episode.libraryItemId,
+                    modifier = Modifier.size(PodcastRowLayout.coverSide).alpha(contentAlpha),
                 )
-                Spacer(Modifier.weight(1f))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .height(PodcastRowLayout.coverSide)
+                        .padding(vertical = AppTheme.Layout.libraryRowTextInset)
+                        .padding(end = AppTheme.Layout.libraryRowTextInset),
+                    verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.hairlineSpacing),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.compactSpacing)) {
+                        Text(
+                            episode.episodeTitle,
+                            style = AppType.titleMedium,
+                            color = if (isFinished) palette.textSecondary else palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AbstandStatusBadges(isFinished, live.isDownloaded, live.downloadProgress != null && !live.isDownloaded, live.downloadProgress ?: 0.0)
+                    }
                     Text(
-                        formatPlaybackTime(total),
+                        episode.showTitle.ifBlank { "—" },
                         style = AppType.bodyMedium,
                         color = palette.textSecondary,
-                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    PodcastPlayPill(isPlaying = live.isPlaying, onClick = onPlayToggle, modifier = Modifier.alpha(contentAlpha))
+                    Spacer(Modifier.weight(1f))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            formatPlaybackTime(total),
+                            style = AppType.bodyMedium,
+                            color = palette.textSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        PodcastPlayPill(isPlaying = live.isPlaying, onClick = onPlayToggle, modifier = Modifier.alpha(contentAlpha))
+                    }
                 }
             }
         }

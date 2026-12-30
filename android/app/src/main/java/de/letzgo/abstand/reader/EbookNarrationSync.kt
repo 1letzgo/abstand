@@ -6,22 +6,27 @@ import de.letzgo.abstand.data.AbsEbookFormat
 import de.letzgo.abstand.data.AbsDownloadManifest
 import de.letzgo.abstand.data.swiftTrim
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.AlignmentInputWord
 import de.letzgo.abstand.logic.EbookAlignmentStore
 import de.letzgo.abstand.logic.EbookNarrationJump
 import de.letzgo.abstand.logic.EbookTrackLookup
 import de.letzgo.abstand.logic.EbookTranscriptCoverage
 import de.letzgo.abstand.logic.PlayerTranscriptLibrary
-import de.letzgo.abstand.logic.speech.SpeechTranscriptionLocaleResolver
+import de.letzgo.abstand.logic.PlayerTranscriptTrackCache
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.player.PlaybackController
 import de.letzgo.abstand.player.TrackTimeline
+import de.letzgo.abstand.transcript.PlaybackTranscription
 import de.letzgo.abstand.transcript.PlayerTranscriptPrefetcher
+import de.letzgo.abstand.transcript.SubtitleLibrary
+import de.letzgo.abstand.transcript.TranscriptionModelSelection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Locator
+import java.io.File
 
 /**
  * iOS: `EbookNarrationSync` (EbookReadAlong.swift) — Hörposition ↔ eBook-Wort über den Abgleich, in beide
@@ -29,18 +34,24 @@ import org.readium.r2.shared.publication.Locator
  * nur auf Knopfdruck — bewusst kein automatischer Seiten-Sync.
  */
 object EbookNarrationSync {
-    const val NOTICE_NO_READING_POSITION = "Open the ebook first — there's no reading position yet."
-    const val NOTICE_EBOOK_NOT_MATCHED =
-        "This part of the ebook can't be matched to the audiobook yet. If its transcript is still being prepared, try again later."
+    val NOTICE_NO_READING_POSITION: String get() = tr("Open the eBook first — there's no reading position yet.")
+    val NOTICE_EBOOK_NOT_MATCHED: String
+        get() = tr("This part of the eBook can't be matched to the audiobook yet. If its transcript is still being prepared, try again later.")
 
     /** iOS: `alignmentMaxAge` — so lange gilt ein Abgleich im Speicher. */
     private const val ALIGNMENT_MAX_AGE_MS = 30_000L
     private val memo = HashMap<String, Pair<EbookTrackLookup, Long>>()
-    private val locales = HashMap<String, String>()
 
     private val player: PlaybackController get() = PlaybackController.shared(AppModel.shared.appContext)
 
-    private class Context(val bookId: String, val localeId: String, val tracks: TrackTimeline)
+    private class Context(
+        val bookId: String,
+        /** Kennung, unter der das Mitlesen Erkanntes ablegt; `null` ohne passendes Sprachmodell (Untertitel gehen trotzdem). */
+        val localeId: String?,
+        val tracks: TrackTimeline,
+        val downloadRoot: File?,
+        val manifest: AbsDownloadManifest?,
+    )
 
     /**
      * iOS: `narrationWord(player:index:)` — zuletzt gesprochenes eBook-Wort an der Hörposition. Steht sie vor
@@ -141,45 +152,55 @@ object EbookNarrationSync {
     private suspend fun context(): Context? {
         val p = player
         val book = p.activeBook.value ?: return null
-        val language = book.media.metadata.language
-        val key = language ?: ""
-        val localeId = locales[key] ?: runCatching {
-            SpeechTranscriptionLocaleResolver.bcp47(SpeechTranscriptionLocaleResolver.resolve(language).locale)
-        }.getOrNull()?.also { locales[key] = it } ?: return null
+        // Dieselbe Auswahl wie beim Mitlesen, sonst sucht der Sprung das Transkript unter anderem Namen (`en-US` statt `en`).
+        val localeId = runCatching {
+            TranscriptionModelSelection.selectForReadAlong(PlaybackTranscription.resolvedTranscriptionLanguageTag(p)).localeIdentifier
+        }.getOrNull()
         // iOS `transcriptionStorageId` (Hörbuch ohne Folge → Buch-ID).
         val bookId = book.id.swiftTrim()
-        val tracks = localTrackTimeline(bookId, book.media.tracks.orEmpty())
+        val root = withContext(Dispatchers.IO) { DownloadManager.existingDownloadFolder(bookId) }
+        val manifest = withContext(Dispatchers.IO) { root?.let { AbsDownloadManifest.load(it) } }
+        val tracks = localTrackTimeline(manifest, book.media.tracks.orEmpty())
         if (tracks.isEmpty) return null
-        return Context(bookId, localeId, tracks)
+        return Context(bookId, localeId, tracks, root, manifest)
     }
 
     /** Wie der Player bei lokaler Wiedergabe: Tracks aus dem `download.json`, sonst aus dem Item. */
-    private suspend fun localTrackTimeline(bookId: String, fallback: List<AbsAudioTrack>): TrackTimeline = withContext(Dispatchers.IO) {
-        val manifest = DownloadManager.existingDownloadFolder(bookId)?.let { AbsDownloadManifest.load(it) }
+    private fun localTrackTimeline(manifest: AbsDownloadManifest?, fallback: List<AbsAudioTrack>): TrackTimeline {
         val fromManifest = manifest?.tracks?.takeIf { it.isNotEmpty() }?.map { row ->
             AbsAudioTrack(index = row.index, startOffset = row.startOffset, duration = row.duration, title = row.title, ino = null)
         }
-        TrackTimeline(fromManifest ?: fallback)
+        return TrackTimeline(fromManifest ?: fallback)
     }
 
     /**
      * iOS: `EbookAlignmentStore.lookup(forTrack:…)` — Abgleich samt Abdeckung des Transkripts. Im Speicher
      * 30 s gültig (iOS prüft stattdessen den Datei-Stempel des Transkripts — hier bewusst nicht portiert).
+     * Untertitel haben wie beim Mitlesen Vorrang vor Erkanntem.
      */
     private suspend fun lookup(trackIndex: Int, c: Context, built: EbookTextIndexProvider.Built): EbookTrackLookup? {
-        val key = EbookAlignmentStore.key(c.bookId, trackIndex, c.localeId, built.index)
+        val key = EbookAlignmentStore.key(c.bookId, trackIndex, c.localeId.orEmpty(), built.index)
         memo[key]?.let { (lookup, at) -> if (SystemClock.elapsedRealtime() - at < ALIGNMENT_MAX_AGE_MS) return lookup }
         val account = AppModel.shared.session.cacheAccountDir()
-        val cache = PlayerTranscriptLibrary.cache(c.bookId, trackIndex, c.localeId, account) ?: return null
+        val subtitles = subtitles(trackIndex, c)
+        val localeId = if (subtitles != null) SubtitleLibrary.LOCALE_IDENTIFIER else c.localeId ?: return null
+        val cache = subtitles ?: PlayerTranscriptLibrary.cache(c.bookId, trackIndex, localeId, account) ?: return null
         val cached = cache.allWords
         if (cached.isEmpty()) return null
         val input = cached.map { AlignmentInputWord(it.t, it.s, it.e) }
         val alignment = withContext(Dispatchers.Default) {
-            EbookAlignmentStore.loadOrBuild(account, c.bookId, trackIndex, c.localeId, input, built.index)
+            EbookAlignmentStore.loadOrBuild(account, c.bookId, trackIndex, localeId, input, built.index)
         }
         val result = EbookTrackLookup(alignment, EbookTranscriptCoverage.of(cache))
         memo[key] = result to SystemClock.elapsedRealtime()
         return result
+    }
+
+    private suspend fun subtitles(trackIndex: Int, c: Context): PlayerTranscriptTrackCache? {
+        val root = c.downloadRoot ?: return null
+        val track = c.tracks.tracks.getOrNull(trackIndex) ?: return null
+        val file = withContext(Dispatchers.IO) { PlaybackController.resolvedLocalTrackFile(root, track.index, c.manifest) } ?: return null
+        return SubtitleLibrary.transcript(file, trackIndex, track.duration)
     }
 }
 

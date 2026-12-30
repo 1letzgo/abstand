@@ -1,5 +1,10 @@
 package de.letzgo.abstand.ui.podcasts
 
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.ui.library.facetColumns
+import de.letzgo.abstand.ui.playlists.rememberPlaylistsBrowseState
+import de.letzgo.abstand.ui.playlists.playlistsBrowseSection
+import de.letzgo.abstand.ui.playlists.PlaylistDetailDestination
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -16,6 +21,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.selected
@@ -24,6 +30,7 @@ import de.letzgo.abstand.data.AbsPodcastEpisodeListItem
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.PodcastCatalogSortField
 import de.letzgo.abstand.model.PodcastCatalogStripSection
+import de.letzgo.abstand.model.PodcastEpisodeFilter
 import de.letzgo.abstand.model.PodcastStore
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.LocalTabNavigator
@@ -31,6 +38,7 @@ import de.letzgo.abstand.ui.SF
 import de.letzgo.abstand.ui.Theme
 import de.letzgo.abstand.ui.components.AbstandBrowseStripItem
 import de.letzgo.abstand.ui.components.AbstandFixedBrowseStripSectionsLayout
+import de.letzgo.abstand.ui.components.AbstandMenuButton
 import de.letzgo.abstand.ui.components.AbstandPillIconButton
 import de.letzgo.abstand.ui.components.AbstandLabeledLoadingState
 import de.letzgo.abstand.ui.components.AbstandLoadingSpinner
@@ -39,6 +47,7 @@ import de.letzgo.abstand.ui.components.AbstandSectionEmptyState
 import de.letzgo.abstand.ui.components.AbstandSpinnerSize
 import de.letzgo.abstand.ui.components.TabContentSectionTitle
 import de.letzgo.abstand.ui.components.TabRootScaffold
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -59,8 +68,8 @@ fun PodcastsTabRoot(model: AppModel = AppModel.shared) {
     val selectedLibrary by session.selectedPodcastLibrary.collectAsState()
     if (selectedLibrary == null) {
         // iOS: `tabLibraryBootstrapPlaceholder` — Bibliothek wird noch aufgelöst.
-        TabRootScaffold(title = "Podcasts") { padding ->
-            AbstandLabeledLoadingState(Modifier.padding(padding), text = "Loading library…")
+        TabRootScaffold(title = tr("Podcasts")) { padding ->
+            AbstandLabeledLoadingState(Modifier.padding(padding), text = tr("Loading library…"))
         }
         return
     }
@@ -99,32 +108,54 @@ fun PodcastsTabRoot(model: AppModel = AppModel.shared) {
         }
     }
 
-    val isNewView = selectedShowId == null
+    val progressMap by store.progressByItemId.collectAsState()
+    var episodeFilter by rememberSaveable { mutableStateOf(PodcastEpisodeFilter.all) }
+    // Nur der Filter hängt am Fortschritt — ohne Filter die Liste nicht bei jedem Tick neu bauen.
+    val filterProgress = progressMap.takeIf { episodeFilter == PodcastEpisodeFilter.inProgress }
+
+    val isPlaylistsView = stripSection == PodcastCatalogStripSection.playlists
+    val isNewView = selectedShowId == null && !isPlaylistsView
+    val playlistsState = rememberPlaylistsBrowseState(store.podcastCatalogLibrary?.id, isPlaylistsView, model)
+    val tileColumns = facetColumns()
     val episodes = remember(
         selectedShowId, newEpisodes, filtered, byShow, episodeSortField, episodeSortDescending,
-        reachable, offline, offlineAuto, actionsRevision,
-    ) { store.podcastEpisodesForPodcastsTab(selectedShowId) }
+        reachable, offline, offlineAuto, actionsRevision, episodeFilter, filterProgress,
+    ) { store.podcastEpisodesForPodcastsTab(selectedShowId, episodeFilter) }
+    // Wenige Treffer lösen kein Nachladen durch Scrollen aus: in „New“ begrenzt weiterblättern.
+    // Schlägt das Laden fehl, bleiben die Größen gleich — dadurch kein endloses Wiederholen.
+    LaunchedEffect(isNewView, episodeFilter, newEpisodes.size, episodes.size) {
+        if (isNewView && episodeFilter == PodcastEpisodeFilter.inProgress &&
+            episodes.size < FilterMinRows && newEpisodes.size < FilterMaxLoadedRows
+        ) {
+            store.isLoadingPodcasts.first { !it }
+            // Eigener Scope: neue Folgen starten diesen Effekt neu und würden das Laden sonst abbrechen.
+            scope.launch { store.loadMorePodcastsIfNeeded(newEpisodes.lastOrNull()?.id) }
+        }
+    }
     val sectionTitle = selectedShowId?.let { sid ->
-        shows.firstOrNull { it.id == sid }?.displayTitle?.trim()?.ifEmpty { null } ?: "Episodes"
-    } ?: "New episodes"
+        shows.firstOrNull { it.id == sid }?.displayTitle?.trim()?.ifEmpty { null } ?: tr("Episodes")
+    } ?: tr("New episodes")
     val listLoading = if (isNewView) isLoadingPodcasts && episodes.isEmpty() else isLoadingShowEpisodes && episodes.isEmpty()
     val activeLibraries = remember(activeIds, libraries) { session.activePodcastLibraries }
 
     TabRootScaffold(
-        title = "Podcasts",
-        actions = {
+        title = tr("Podcasts"),
+        actions = actions@{
+            // Playlists haben weder Filter noch Sortierung.
+            if (isPlaylistsView) return@actions
             if (isRoot && isNewView) {
                 // Leisten-Aktionen als Symbol-Pillen wie Filter/Sortieren in Books.
                 AbstandPillIconButton(
-                    SF.plus, "Add podcast", onClick = { navigator?.push(PodcastAddDestination()) },
+                    SF.plus, tr("Add podcast"), onClick = { navigator?.push(PodcastAddDestination()) },
                     enabled = reachable && store.podcastCatalogLibrary != null,
                 )
             }
             val sid = selectedShowId
             if (isRoot && sid != null) {
-                val title = shows.firstOrNull { it.id == sid }?.displayTitle?.trim()?.ifEmpty { null } ?: "Podcast"
-                AbstandPillIconButton(SF.gearshape, "Show settings", onClick = { navigator?.push(PodcastShowSettingsDestination(sid, title)) })
+                val title = shows.firstOrNull { it.id == sid }?.displayTitle?.trim()?.ifEmpty { null } ?: tr("Podcast")
+                AbstandPillIconButton(SF.gearshape, tr("Show settings"), onClick = { navigator?.push(PodcastShowSettingsDestination(sid, title)) })
             }
+            PodcastEpisodeFilterMenuButton(episodeFilter) { episodeFilter = it }
             if (isNewView) {
                 PodcastSortMenuButton(
                     fields = PodcastCatalogSortField.entries,
@@ -180,14 +211,21 @@ fun PodcastsTabRoot(model: AppModel = AppModel.shared) {
                 contentPadding = padding,
                 verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing),
             ) {
+                if (isPlaylistsView) {
+                    playlistsBrowseSection(playlistsState, tileColumns, countsEpisodes = true) { p ->
+                        navigator?.push(PlaylistDetailDestination(p.id, p.libraryId, p.name))
+                    }
+                    return@LazyColumn
+                }
                 item(key = "title") { TabContentSectionTitle(sectionTitle) }
                 if (listLoading) {
                     item(key = "loading") { AbstandLoadingSpinner() }
                 } else if (episodes.isEmpty()) {
                     item(key = "empty") {
                         AbstandSectionEmptyState(
-                            if (isNewView) "No episodes in the list. Pull to refresh or check your network."
-                            else "No episodes in the library for this show.",
+                            if (episodeFilter != PodcastEpisodeFilter.all) tr("No episodes match the current filter.")
+                            else if (isNewView) tr("No episodes in the list. Pull to refresh or check your network.")
+                            else tr("No episodes in the library for this show."),
                         )
                     }
                 }
@@ -203,6 +241,32 @@ fun PodcastsTabRoot(model: AppModel = AppModel.shared) {
                     }
                 }
             }
+        }
+    }
+}
+
+/** „In progress“-Filter in „New“: so viele Treffer anstreben … */
+private const val FilterMinRows = 10
+/** … aber höchstens so viele Folgen dafür laden. */
+private const val FilterMaxLoadedRows = 300
+
+/** Filter der Folgenliste — gleiche Pille wie in Books. */
+@Composable
+private fun PodcastEpisodeFilterMenuButton(selected: PodcastEpisodeFilter, onSelect: (PodcastEpisodeFilter) -> Unit) {
+    val active = selected != PodcastEpisodeFilter.all
+    AbstandMenuButton(
+        if (active) SF.line3HorizontalDecreaseCircleFill else SF.line3HorizontalDecreaseCircle,
+        tr("Filter"),
+        pill = true,
+        active = active,
+    ) {
+        PodcastEpisodeFilter.entries.forEach { f ->
+            val icon = when (f) {
+                PodcastEpisodeFilter.all -> SF.line3HorizontalDecreaseCircle
+                PodcastEpisodeFilter.inProgress -> SF.playCircle
+                PodcastEpisodeFilter.downloaded -> SF.arrowDownCircle
+            }
+            item(f.menuTitle, { onSelect(f) }, icon = icon, selected = selected == f, selectable = true)
         }
     }
 }
@@ -248,15 +312,16 @@ internal fun PodcastShowsStrip(
     selectedSectionId: String,
     onSelectSection: (String) -> Unit,
 ) {
-    val newItem = AbstandBrowseStripItem(PodcastCatalogStripSection.newEpisodes, "New", SF.squareGrid2x2)
+    val newItem = AbstandBrowseStripItem(PodcastCatalogStripSection.newEpisodes, tr("New"), SF.squareGrid2x2)
+    val playlistsItem = AbstandBrowseStripItem(PodcastCatalogStripSection.playlists, tr("Playlists"), SF.musicNoteList)
     AbstandPinnedBrowseStrip(
-        secondaryItems = listOf(newItem) + shows,
+        secondaryItems = listOf(newItem, playlistsItem) + shows,
         secondarySelectionId = selectedSectionId,
         onSelectSecondary = onSelectSection,
         libraryPickerItems = libraries.map { AbstandBrowseStripItem(it.id, it.name, SF.micFill) },
         libraryPickerSelectionId = selectedLibraryId,
         onSelectLibrary = onSelectLibrary,
         pinnedLeadingItem = newItem,
-        secondaryAccessibilityLabel = "Shows",
+        secondaryAccessibilityLabel = tr("Shows"),
     )
 }

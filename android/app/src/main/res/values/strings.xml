@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nur Texte, die das System selbst anzeigt; alles andere steht in l10n/. -->
+<resources>
+    <string name="widget_continue_label">Continue listening</string>
+    <string name="widget_continue_description">Your current title with cover, progress and play button.</string>
+    <string name="widget_play">Play</string>
+    <string name="widget_pause">Pause</string>
+</resources>

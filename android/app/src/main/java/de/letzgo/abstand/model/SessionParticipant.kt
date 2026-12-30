@@ -3,15 +3,19 @@ package de.letzgo.abstand.model
 import de.letzgo.abstand.data.AbsLibrary
 import de.letzgo.abstand.data.AbsUser
 import de.letzgo.abstand.data.ContinueRefreshAttemptResult
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import de.letzgo.abstand.store.LocalLibraryStore
 
 /** iOS: `AppModel.MainTab` — gleiche Labels, gleiche Reihenfolge wie die Tab-Leiste. */
-enum class MainTab(val label: String) {
-    start("Home"),
-    library("Books"),
-    podcasts("Podcasts"),
-    settings("Settings"),
-    search("Search"),
+enum class MainTab(private val labelKey: String) {
+    start(trKey("Home")),
+    library(trKey("Books")),
+    podcasts(trKey("Podcasts")),
+    settings(trKey("Settings")),
+    search(trKey("Search"));
+
+    val label: String get() = tr(labelKey)
 }
 
 /**
@@ -63,14 +67,26 @@ interface SessionParticipant {
     /** iOS: `applyAuthorizeUser` → `applyUserProgress`/`applyUserBookmarks`. */
     fun onAuthorizeUser(user: AbsUser, persistToDisk: Boolean) {}
 
-    /** Tokens rotiert (iOS: `player.adoptRefreshedTokens`). */
     /**
      * iOS: `parkLocalPlaybackBeforeSessionClear` — ganz am Anfang von `clearInMemorySessionState`, solange Client,
      * User-ID und Server noch zum alten Account gehören.
      */
     fun parkBeforeSessionClear() {}
 
+    /** Gespeichertes Konto wurde entfernt — zugehörige offene Arbeit (wartende Downloads) verwerfen. */
+    fun onAccountRemoved(accountKey: String) {}
+
+    /** Mindestens ein fertiger Download im aktiven Konto (iOS: `!downloadedItemIds.isEmpty`). */
+    fun hasDownloads(): Boolean = false
+
+    /** Der Server antwortet nach einem Verbindungsfehler doch bzw. wieder: Liegengebliebenes nachholen. */
+    fun onServerAnswered() {}
+
+    /** Tokens rotiert (iOS: `player.adoptRefreshedTokens`). */
     fun onTokensRefreshed(accessToken: String, refreshToken: String, previousRefreshToken: String) {}
+
+    /** Abgelaufene Session wurde neu angemeldet — Clients mit [previousAccessToken] übernehmen die neuen Tokens. */
+    fun onSessionReauthenticated(accessToken: String, refreshToken: String, previousAccessToken: String) {}
 
     /** iOS: `clearInMemorySessionState` — eigenen In-Memory-Zustand verwerfen. */
     fun onSessionCleared(clearCredentials: Boolean) {}

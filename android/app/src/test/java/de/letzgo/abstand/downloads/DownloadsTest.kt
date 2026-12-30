@@ -159,7 +159,7 @@ class DownloadsTest {
     }
 
     @Test
-    fun failedDownloadKeepsPartialOnlyForTransientErrors() {
+    fun failedDownloadDropsPartialOnlyForFinalErrors() {
         assertTrue(DownloadFailurePolicy.keepsPartialDownload(java.net.SocketTimeoutException("timeout")))
         assertTrue(DownloadFailurePolicy.keepsPartialDownload(java.net.UnknownHostException("abs.local")))
         assertTrue(DownloadFailurePolicy.keepsPartialDownload(java.io.IOException("unexpected end of stream")))
@@ -168,9 +168,52 @@ class DownloadsTest {
         assertTrue(DownloadFailurePolicy.keepsPartialDownload(de.letzgo.abstand.data.AbsApiError.HttpStatus(408, null)))
         assertTrue(DownloadFailurePolicy.keepsPartialDownload(de.letzgo.abstand.data.AbsApiError.HttpStatus(429, null)))
         assertFalse(DownloadFailurePolicy.keepsPartialDownload(de.letzgo.abstand.data.AbsApiError.HttpStatus(403, null)))
-        assertFalse(DownloadFailurePolicy.keepsPartialDownload(de.letzgo.abstand.data.AbsApiError.Unauthorized(null)))
-        assertFalse(DownloadFailurePolicy.keepsPartialDownload(DownloadManifestWriteException(java.io.IOException("disk full"))))
+        assertTrue(DownloadFailurePolicy.keepsPartialDownload(de.letzgo.abstand.data.AbsApiError.Unauthorized(null)))
+        assertTrue(DownloadFailurePolicy.keepsPartialDownload(DownloadManifestWriteException(java.io.IOException("disk full"))))
         assertFalse(DownloadFailurePolicy.keepsPartialDownload(de.letzgo.abstand.player.PlaybackNoTracksException()))
+        assertFalse(DownloadFailurePolicy.keepsPartialDownload(de.letzgo.abstand.data.AbsApiError.HttpStatus(410, null)))
     }
 
+    @Test
+    fun failureOutcomeDecidesRetry() {
+        assertEquals(DownloadManager.Outcome.RetryLater, DownloadFailurePolicy.outcome(java.net.UnknownHostException("abs.local")))
+        assertEquals(DownloadManager.Outcome.RetryLater, DownloadFailurePolicy.outcome(de.letzgo.abstand.data.AbsApiError.HttpStatus(502, null)))
+        assertEquals(DownloadManager.Outcome.NeedsSignIn, DownloadFailurePolicy.outcome(de.letzgo.abstand.data.AbsApiError.HttpStatus(401, null)))
+        assertEquals(DownloadManager.Outcome.NeedsSignIn, DownloadFailurePolicy.outcome(de.letzgo.abstand.data.AbsApiError.Unauthorized(null)))
+        assertEquals(DownloadManager.Outcome.KeepPartial, DownloadFailurePolicy.outcome(DownloadStorageException(10, 5)))
+        assertEquals(DownloadManager.Outcome.KeepPartial, DownloadFailurePolicy.outcome(java.io.IOException("write failed: ENOSPC (No space left on device)")))
+        assertEquals(DownloadManager.Outcome.Discard, DownloadFailurePolicy.outcome(de.letzgo.abstand.data.AbsApiError.HttpStatus(410, null)))
+    }
+
+    @Test
+    fun storageNeedCountsOnlyMissingTracks() {
+        fun track(i: Int, d: Double, size: Long?) = AbsAudioTrack(index = i, startOffset = 0.0, duration = d, title = null, sizeBytes = size)
+        val sized = listOf(track(1, 10.0, 100), track(2, 30.0, 300))
+        assertEquals(400L, DownloadStorage.neededBytes(sized, emptySet(), null))
+        assertEquals(300L, DownloadStorage.neededBytes(sized, setOf(1), null))
+        assertEquals(0L, DownloadStorage.neededBytes(sized, setOf(1, 2), 400))
+        val unsized = listOf(track(1, 10.0, null), track(2, 30.0, null))
+        assertEquals(400L, DownloadStorage.neededBytes(unsized, emptySet(), 400))
+        assertEquals(300L, DownloadStorage.neededBytes(unsized, setOf(1), 400))
+        assertNull(DownloadStorage.neededBytes(unsized, emptySet(), null))
+        assertTrue(DownloadStorage.fits(0, 0))
+        assertFalse(DownloadStorage.fits(1_000_000_000, 1_000_000_000))
+        assertTrue(DownloadStorage.fits(1_000_000_000, 2_000_000_000))
+        assertEquals("Not enough storage. This download needs 1 GB, 200 MB is free.", DownloadStorage.message("1 GB", "200 MB"))
+    }
+
+    @Test
+    fun queueSkipsOtherAccountsAndKeepsThem() {
+        val q = DownloadQueue<String> { it }
+        q.enqueue("b:1"); q.enqueue("a:1"); q.enqueue("b:2")
+        assertEquals("a:1", q.takeNext { it.startsWith("a:") })
+        q.finishActive()
+        assertNull(q.takeNext { it.startsWith("a:") })
+        assertEquals(listOf("b:1", "b:2"), q.snapshot())
+        assertEquals("b:1", q.takeNext())
+        q.requeueActiveAtFront { "$it!" }
+        assertEquals(listOf("b:1!", "b:2"), q.snapshot())
+        assertEquals(listOf("b:2"), q.removeQueuedWhere { it == "b:2" })
+        assertEquals(listOf("b:1!"), q.snapshot())
+    }
 }

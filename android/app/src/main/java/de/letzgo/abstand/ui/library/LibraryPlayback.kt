@@ -9,6 +9,7 @@ import de.letzgo.abstand.data.Keys
 import de.letzgo.abstand.data.Prefs
 import de.letzgo.abstand.data.swiftTrim
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.ProgressStore
 import de.letzgo.abstand.player.PlaybackController
@@ -61,10 +62,14 @@ object LibraryPlayback {
         val localInfo = withContext(Dispatchers.IO) { DownloadManager.resolvedLocalDownloadForPlayback(book, downloaded) }
         val local = localInfo?.root
         if (session.offlineHomeUIActive && local == null) {
-            session.setErrorMessage("Download this title to play it offline.")
+            session.setErrorMessage(tr("Download this title to play it offline."))
             return
         }
         val client = session.clientForOfflineLocalPlayback() ?: return
+        if (autoPlay) {
+            model.playlists.noteStarted(book.id)
+            model.upNext.noteStarted(book.id)
+        }
         session.setErrorMessage(null)
         progress.ensureLocalProgressLoaded()
         val playbackItemId = localInfo?.libraryItemId ?: book.id

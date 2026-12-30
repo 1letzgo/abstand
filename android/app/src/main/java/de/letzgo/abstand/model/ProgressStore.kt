@@ -566,9 +566,8 @@ class ProgressStore(private val model: AppModel) : SessionParticipant {
         existing ?: return finish(incoming)
         if (key in pendingLocalProgressSyncKeys) {
             if (existing.isFinished != incoming.isFinished) return finish(existing)
-            val localTs = existing.lastUpdate ?: 0
-            val serverTs = incoming.lastUpdate ?: 0
-            if (existing.currentTime + 1 >= incoming.currentTime || localTs >= serverTs) return finish(existing)
+            // Der neuere Stand gilt, nicht der weiter fortgeschrittene.
+            if (isActivelyPlaying(existing) || (existing.lastUpdate ?: 0) >= (incoming.lastUpdate ?: 0)) return finish(existing)
         }
         if (incoming.isFinished != existing.isFinished) {
             if (isActivelyPlaying(existing) || isActivelyPlaying(incoming)) {
@@ -615,13 +614,18 @@ class ProgressStore(private val model: AppModel) : SessionParticipant {
     private fun guardUserId(): String =
         session.sessionUserId.swiftTrim().ifEmpty { Prefs.string(Keys.sessionUserId)?.swiftTrim().orEmpty() }
 
-    /** iOS: `pendingOfflineListeningStorageKey()` — gleicher Scope wie die Schutz-Keys. */
-    fun pendingOfflineListeningStorageKey(): String =
-        de.letzgo.abstand.player.PendingOfflineListening.storageKey(AbsApiClient.normalizeServerURL(session.serverURL.value), guardUserId())
+    /** iOS: `offlineListeningStorageKey()` — gleicher Scope wie die Schutz-Keys. */
+    fun offlineListeningStorageKey(): String =
+        de.letzgo.abstand.player.OfflineListeningStore.storageKey(AbsApiClient.normalizeServerURL(session.serverURL.value), guardUserId())
 
-    /** Server und User stehen fest (Bedingung der Legacy-Migration). */
-    val hasCompleteGuardScope: Boolean
-        get() = !AbsApiClient.normalizeServerURL(session.serverURL.value).isNullOrEmpty() && guardUserId().isNotEmpty()
+    /** Bis 2.1 nur Sekunden je Titel gemerkt: einmalig übernehmen, Tag und Stelle stehen in der Fortschrittszeile. */
+    suspend fun migrateLegacyOfflineListening() {
+        ensureLocalProgressLoaded()
+        if (!localProgressLoaded) return
+        de.letzgo.abstand.player.OfflineListeningStore.migrateLegacy(
+            AbsApiClient.normalizeServerURL(session.serverURL.value), guardUserId(), progress = ::progress,
+        )
+    }
 
     private fun loadGuardKeys() {
         localFinishedProgressKeys = loadStringSet(Keys.localFinishedProgressKeys)

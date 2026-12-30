@@ -1,5 +1,7 @@
 package de.letzgo.abstand.ui
 
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trCount
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -15,13 +17,13 @@ fun formatPlaybackTime(seconds: Double): String {
 
 /** iOS: `formatPlaybackDurationShortHuman(_:)` — z. B. „2 hrs 15 min“, unter einer Minute „< 1 min“. */
 fun formatPlaybackDurationShortHuman(seconds: Double): String {
-    if (!seconds.isFinite() || seconds < 0) return "< 1 min"
+    if (!seconds.isFinite() || seconds < 0) return tr("< 1 min")
     val s = seconds.roundToInt()
     val h = s / 3600
     val m = (s % 3600) / 60
-    if (h == 0 && m == 0) return "< 1 min"
+    if (h == 0 && m == 0) return tr("< 1 min")
     val parts = mutableListOf<String>()
-    if (h > 0) parts += if (h == 1) "1 hr" else "$h hrs"
-    if (m > 0) parts += if (m == 1) "1 min" else "$m min"
+    if (h > 0) parts += trCount(h, "%d hr", "%d hrs")
+    if (m > 0) parts += trCount(m, "%d min", "%d min")
     return parts.joinToString(" ")
 }

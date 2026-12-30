@@ -8,6 +8,8 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import de.letzgo.abstand.data.Prefs
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -24,13 +26,15 @@ import kotlin.math.sqrt
  * iOS: `AudioEQPreset` — Kaskaden von Biquad-Filtern (RBJ-Cookbook), bewusst dezent für Sprache.
  * `rawValue`s identisch zu iOS (gespeichert unter `abstand_eq_preset`).
  */
-enum class AudioEQPreset(val rawValue: String, val label: String) {
-    flat("flat", "Flat"),
-    voiceFocus("voiceFocus", "Voice Focus"),
-    bassBoost("bassBoost", "Bass Boost"),
-    trebleBoost("trebleBoost", "Treble Boost"),
+enum class AudioEQPreset(val rawValue: String, private val labelKey: String) {
+    flat("flat", trKey("Flat")),
+    voiceFocus("voiceFocus", trKey("Voice Focus")),
+    bassBoost("bassBoost", trKey("Bass Boost")),
+    trebleBoost("trebleBoost", trKey("Treble Boost")),
     /** Frei eingestellte Bänder aus dem EQ-Panel ([AudioEQBands]). */
-    custom("custom", "Custom");
+    custom("custom", trKey("Custom"));
+
+    val label: String get() = tr(labelKey)
 
     /** Reihenfolge = Kaskadierungs-Reihenfolge. [custom] hat keine feste Kette, die liefert [AudioEQBands.filters]. */
     val filters: List<AudioEQBiquadFilter>

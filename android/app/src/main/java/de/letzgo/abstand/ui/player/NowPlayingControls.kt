@@ -57,7 +57,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.PlayerWiring
+import de.letzgo.abstand.player.CastOutput
 import de.letzgo.abstand.player.AudioEQPreset
 import de.letzgo.abstand.player.ChapterTimeline
 import de.letzgo.abstand.player.PlaybackSkipDefaults
@@ -68,6 +70,7 @@ import de.letzgo.abstand.ui.SF
 import de.letzgo.abstand.ui.Theme
 import de.letzgo.abstand.ui.components.AbstandInlineSpinner
 import de.letzgo.abstand.ui.components.AbstandProgressBar
+import de.letzgo.abstand.ui.components.RemoveDownloadDialog
 import de.letzgo.abstand.ui.formatPlaybackTime
 import kotlin.math.max
 import kotlin.math.min
@@ -77,7 +80,7 @@ import kotlinx.coroutines.delay
 // MARK: - Scrubber (iOS: `FullPlayerScrubberSection` + `FullPlayerProgressTrack`)
 
 /** iOS: `.accessibilityHint` der Scrubber-Sektion. */
-private const val SCRUB_ACCESSIBILITY_HINT = "Long press and drag on the bar to seek."
+private val SCRUB_ACCESSIBILITY_HINT: String get() = tr("Long press and drag on the bar to seek.")
 
 /**
  * iOS: `FullPlayerProgressTrack` — Kapsel-Spur mit Füllung und Kapitelmarken; Daumen nur beim Scrubben.
@@ -118,14 +121,14 @@ private fun ProgressTrack(
             .semantics {
                 contentDescription = "$accessibilityLabel. $SCRUB_ACCESSIBILITY_HINT"
                 val pct = (fraction * 100).roundToInt()
-                stateDescription = if (chapterMarkers.isEmpty()) "$pct percent" else "$pct percent, ${chapterMarkers.size + 1} chapters"
+                stateDescription = if (chapterMarkers.isEmpty()) tr("%1\$s percent", pct) else tr("%1\$s percent, %2\$s chapters", pct, chapterMarkers.size + 1)
                 progressBarRangeInfo = ProgressBarRangeInfo(fraction.toFloat(), 0f..1f)
                 if (enabled && total > 0) {
                     val step = max(15.0, total * 0.02)
                     setProgress { v -> currentOnSeek(v.toDouble() * currentTotal); true }
                     customActions = listOf(
-                        CustomAccessibilityAction("Skip forward") { currentOnSeek(min(currentTotal, currentValue + step)); true },
-                        CustomAccessibilityAction("Skip back") { currentOnSeek(max(0.0, currentValue - step)); true },
+                        CustomAccessibilityAction(tr("Skip forward")) { currentOnSeek(min(currentTotal, currentValue + step)); true },
+                        CustomAccessibilityAction(tr("Skip back")) { currentOnSeek(max(0.0, currentValue - step)); true },
                     )
                 }
             }
@@ -243,7 +246,7 @@ fun FullPlayerScrubberSection(wiring: PlayerWiring) {
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MiniPlayerMetrics.scrubberBlockSpacing)) {
         Column(verticalArrangement = Arrangement.spacedBy(MiniPlayerMetrics.scrubberBarToTimeSpacing)) {
-            ProgressTrack(display, dur, enabled, markers, "Playback position", onScrub = { scrubGlobal = it }, onSeek = { player.seek(it) })
+            ProgressTrack(display, dur, enabled, markers, tr("Playback position"), onScrub = { scrubGlobal = it }, onSeek = { player.seek(it) })
             TimesRow(display, max(0.0, dur - display), "")
         }
         // Kapitelzeile reservieren, solange es Kapitel gibt — sonst springt der Block beim Einblenden.
@@ -251,10 +254,10 @@ fun FullPlayerScrubberSection(wiring: PlayerWiring) {
             val chapter = scrubChapter?.let { c -> c.copy(position = display - c.start) } ?: player.currentChapterProgress(display)
             val chDur = chapter?.duration ?: 1.0
             val chPos = (chapter?.position ?: 0.0).coerceIn(0.0, chDur)
-            val caption = chapterTitle.trim().ifEmpty { if (chapterOrdinal > 0) "Chapter $chapterOrdinal" else "Chapter" }
+            val caption = chapterTitle.trim().ifEmpty { if (chapterOrdinal > 0) tr("Chapter %1\$s", chapterOrdinal) else tr("Chapter") }
             Column(verticalArrangement = Arrangement.spacedBy(MiniPlayerMetrics.scrubberBarToTimeSpacing)) {
                 ProgressTrack(
-                    chPos, chDur, enabled && chapter != null, emptyList(), "Chapter position",
+                    chPos, chDur, enabled && chapter != null, emptyList(), tr("Chapter position"),
                     onScrubStart = { scrubChapter = player.currentChapterProgress(display) },
                     onScrub = { rel ->
                         val c = scrubChapter
@@ -309,7 +312,7 @@ fun FullPlayerTransportRow(wiring: PlayerWiring, modifier: Modifier = Modifier) 
         modifier.fillMaxWidth().padding(bottom = MiniPlayerMetrics.spacingBelowPlayRow),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TransportIcon(SF.backwardEnd, "Previous chapter", enabled = hasChapters && canPrev, visible = hasChapters) { player.skipToPreviousChapter() }
+        TransportIcon(SF.backwardEnd, tr("Previous chapter"), enabled = hasChapters && canPrev, visible = hasChapters) { player.skipToPreviousChapter() }
         TransportIcon(SF.gobackward(back), PlaybackSkipDefaults.accessibilityLabel(true, back), enabled = !busy) { player.skipBackward() }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             Box(
@@ -318,7 +321,7 @@ fun FullPlayerTransportRow(wiring: PlayerWiring, modifier: Modifier = Modifier) 
                     .clip(CircleShape)
                     .background(Theme.ink)
                     .clickable(enabled = hasBook) { player.togglePlayPause() }
-                    .semantics { contentDescription = if (busy) "Loading" else if (isPlaying) "Pause" else "Play" },
+                    .semantics { contentDescription = if (busy) tr("Loading") else if (isPlaying) tr("Pause") else tr("Play") },
                 contentAlignment = Alignment.Center,
             ) {
                 if (busy) {
@@ -329,7 +332,7 @@ fun FullPlayerTransportRow(wiring: PlayerWiring, modifier: Modifier = Modifier) 
             }
         }
         TransportIcon(SF.goforward(fwd), PlaybackSkipDefaults.accessibilityLabel(false, fwd), enabled = !busy) { player.skipForward() }
-        TransportIcon(SF.forwardEnd, "Next chapter", enabled = hasChapters && canNext, visible = hasChapters) { player.skipToNextChapter() }
+        TransportIcon(SF.forwardEnd, tr("Next chapter"), enabled = hasChapters && canNext, visible = hasChapters) { player.skipToNextChapter() }
     }
 }
 
@@ -441,11 +444,18 @@ fun FullPlayerUtilityBar(
     val downloadProgress by DownloadManager.progress.collectAsState()
     // iOS: `.disabled(!isLoggedIn)` am Download-Knopf.
     val loggedIn by wiring.loggedIn.collectAsState()
+    var confirmRemoveDownload by remember { mutableStateOf(false) }
+    if (confirmRemoveDownload) {
+        RemoveDownloadDialog(
+            onConfirm = { wiring.removeLocalDownloadForActivePlayback() },
+            onDismiss = { confirmRemoveDownload = false },
+        )
+    }
     val eqActive = activePanel == FullPlayerCoverPanel.equalizer
     val rateActive = activePanel == FullPlayerCoverPanel.playbackRate
 
     Row(modifier.fillMaxWidth().padding(vertical = AppTheme.Layout.stackSpacing)) {
-        UtilityColumn("EQ", "Equalizer, ${eq.label}", onClick = { onToggle(FullPlayerCoverPanel.equalizer) }, active = eqActive) {
+        UtilityColumn(tr("EQ"), tr("Equalizer, %1\$s", eq.label), onClick = { onToggle(FullPlayerCoverPanel.equalizer) }, active = eqActive) {
             Icon(
                 eq.icon,
                 contentDescription = null,
@@ -457,29 +467,40 @@ fun FullPlayerUtilityBar(
             )
         }
 
-        UtilityColumn("Tempo", "Playback speed, ${formatPlaybackRate(rate)}", onClick = { onToggle(FullPlayerCoverPanel.playbackRate) }, active = rateActive) {
+        UtilityColumn(tr("Tempo"), tr("Playback speed, %1\$s", formatPlaybackRate(rate)), onClick = { onToggle(FullPlayerCoverPanel.playbackRate) }, active = rateActive) {
             Text(formatPlaybackRate(rate), style = AppType.titleSmall, color = if (rateActive) Theme.onInk else palette.textPrimary, maxLines = 1)
         }
 
         SleepTimerColumn(wiring, activePanel == FullPlayerCoverPanel.sleepTimer) { onToggle(FullPlayerCoverPanel.sleepTimer) }
 
-        UtilityColumn("Output", "Audio output", onClick = { AudioOutputSwitcher.show(context) }) {
-            Icon(SF.speakerWave3, contentDescription = null, tint = palette.textPrimary)
+        // Mit Chromecast eine eigene Auswahl, sonst direkt der Umschalter des Systems.
+        val castAvailable by CastOutput.isAvailable.collectAsState()
+        val castName by CastOutput.connectedName.collectAsState()
+        var showOutputs by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { CastOutput.prepare(context) }
+        if (showOutputs) AudioOutputSheet { showOutputs = false }
+        UtilityColumn(
+            tr("Output"),
+            castName?.let { tr("Audio output, %1\$s", it) } ?: tr("Audio output"),
+            onClick = { if (castAvailable) showOutputs = true else AudioOutputSwitcher.show(context) },
+        ) {
+            Icon(if (castName != null) SF.castConnected else SF.speakerWave3, contentDescription = null, tint = if (castName != null) accent else palette.textPrimary)
         }
 
         if (sid != null) {
             when {
-                dlState?.isDownloaded == true -> UtilityColumn("Download", "Remove download", onClick = { wiring.removeLocalDownloadForActivePlayback() }.takeIf { loggedIn }) {
+                // „Download“ bleibt in beiden Sprachen: „Herunterladen“ passt nicht in die Spalte.
+                dlState?.isDownloaded == true -> UtilityColumn("Download", tr("Remove download"), onClick = { confirmRemoveDownload = true }.takeIf { loggedIn }) {
                     Icon(SF.arrowDownCircleFill, contentDescription = null, tint = accent)
                 }
-                activeDownload == sid -> UtilityColumn("Download", "Download in progress", onClick = null) {
+                activeDownload == sid -> UtilityColumn(tr("Cancel"), tr("Cancel download"), onClick = { wiring.removeLocalDownloadForActivePlayback() }) {
                     AbstandProgressBar(dlState?.progress ?: downloadProgress, Modifier.padding(horizontal = AppTheme.Layout.screenPadding))
                 }
                 // iOS: wartend in der Download-Warteschlange → gestrichelter Kreis in Akzent.
-                sid in queued -> UtilityColumn("Download", "Queued", onClick = null) {
+                sid in queued -> UtilityColumn(tr("Cancel"), tr("Cancel download"), onClick = { wiring.removeLocalDownloadForActivePlayback() }) {
                     Icon(SF.circleDashed, contentDescription = null, tint = accent)
                 }
-                else -> UtilityColumn("Download", "Download", onClick = { wiring.startDownloadForActivePlayback() }.takeIf { loggedIn }) {
+                else -> UtilityColumn("Download", tr("Download"), onClick = { wiring.startDownloadForActivePlayback() }.takeIf { loggedIn }) {
                     Icon(SF.arrowDownCircle, contentDescription = null, tint = palette.textPrimary.copy(alpha = if (loggedIn) 1f else AppTheme.disabledContentAlpha))
                 }
             }
@@ -508,18 +529,18 @@ private fun androidx.compose.foundation.layout.RowScope.SleepTimerColumn(wiring:
     val chapters = (mode as? SleepTimerMode.Chapters)?.chapters ?: 0
     // iOS: `sleepAccessibilityLabel`.
     val a11yLabel = when {
-        seconds != null && seconds > 0 -> "Sleep timer, ${formatPlaybackTime(max(0.0, seconds))} remaining"
-        chapters > 0 -> "Sleep timer, $chapters chapter(s)"
-        else -> "Sleep timer, Off"
+        seconds != null && seconds > 0 -> tr("Sleep timer, %1\$s remaining", formatPlaybackTime(max(0.0, seconds)))
+        chapters > 0 -> tr("Sleep timer, %1\$s chapter(s)", chapters)
+        else -> tr("Sleep timer, Off")
     }
-    UtilityColumn("Sleep", a11yLabel, onClick = onToggle, active = active) {
+    UtilityColumn(tr("Sleep"), a11yLabel, onClick = onToggle, active = active) {
         // iOS: `SleepTimerUtilityLabel` — Countdown, sonst „n ch/chs“ (Akzent), sonst „Off“.
         val running = if (active) Theme.onInk else accent
         val s = seconds
         when {
             s != null && s > 0 -> Text(formatPlaybackTime(s), style = AppType.titleSmall, color = running, maxLines = 1)
-            chapters > 0 -> Text(if (chapters == 1) "$chapters ch" else "$chapters chs", style = AppType.titleSmall, color = running, maxLines = 1)
-            else -> Text("Off", style = AppType.titleSmall, color = if (active) Theme.onInk else palette.textSecondary, maxLines = 1)
+            chapters > 0 -> Text(if (chapters == 1) tr("%1\$s ch", chapters) else tr("%1\$s chs", chapters), style = AppType.titleSmall, color = running, maxLines = 1)
+            else -> Text(tr("Off"), style = AppType.titleSmall, color = if (active) Theme.onInk else palette.textSecondary, maxLines = 1)
         }
     }
 }

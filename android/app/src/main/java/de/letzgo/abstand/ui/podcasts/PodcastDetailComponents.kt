@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.SF
@@ -137,7 +138,7 @@ internal fun PodcastDetailPlayActions(
             isFinished = isFinished,
             enabled = true,
             size = PodcastDetailMetrics.sideControlSize,
-            description = if (isFinished) "Mark as not finished" else "Mark as finished",
+            description = if (isFinished) tr("Mark as not finished") else tr("Mark as finished"),
             onClick = onMark,
         )
         Column(Modifier.fillMaxWidth(PodcastDetailMetrics.singlePrimaryWidthFraction)) {
@@ -148,7 +149,7 @@ internal fun PodcastDetailPlayActions(
             ) {
                 Icon(if (isPlaying) SF.pauseFill else SF.playFill, contentDescription = null)
                 Box(Modifier.size(AppTheme.Layout.inlineSpacing))
-                Text(if (isPlaying) "Pause" else if (isFinished) "Play again" else if (progress01 > 0) "Resume" else "Play")
+                Text(if (isPlaying) tr("Pause") else if (isFinished) tr("Play again") else if (progress01 > 0) tr("Resume") else tr("Play"))
             }
             if (progress01 > 0 && !isFinished) {
                 AbstandProgressBar(
@@ -205,7 +206,7 @@ internal fun PodcastDetailExpandableText(text: String, expanded: MutableState<Bo
         )
         if (canExpand) {
             Text(
-                if (expanded.value) "Less" else "More",
+                if (expanded.value) tr("Less") else tr("More"),
                 style = AppType.titleSmall,
                 color = Theme.accent,
                 modifier = Modifier.clickable { expanded.value = !expanded.value },
@@ -226,7 +227,7 @@ internal fun PodcastDetailDisclosure(title: String, expanded: MutableState<Boole
             Text(title, style = AppType.titleSmall, color = palette.textSecondary, modifier = Modifier.weight(1f))
             Icon(
                 if (expanded.value) SF.chevronDown else SF.chevronRight,
-                contentDescription = if (expanded.value) "Collapse" else "Expand",
+                contentDescription = if (expanded.value) tr("Collapse") else tr("Expand"),
                 tint = Theme.accent,
                 modifier = Modifier.size(MetaIconSize),
             )

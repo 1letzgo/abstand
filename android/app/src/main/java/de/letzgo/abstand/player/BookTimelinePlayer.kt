@@ -20,7 +20,6 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
 
 /**
  * Sicht der MediaSession (Benachrichtigung, Sperrbildschirm, Bluetooth, Android Auto) auf die
@@ -31,7 +30,7 @@ import androidx.media3.exoplayer.ExoPlayer
  * [PlaybackController] (Play holt bei Bedarf die Session neu, Seek rechnet global → Spur).
  * Vor/Zurück (Kopfhörer-Doppelklick, Benachrichtigung) = Skip-Intervalle wie die iOS-Remote-Commands.
  */
-class BookTimelinePlayer(private val exo: ExoPlayer, private val controller: PlaybackController) : ForwardingPlayer(exo) {
+class BookTimelinePlayer(private val exo: Player, private val controller: PlaybackController) : ForwardingPlayer(exo) {
 
     private val wrappers = LinkedHashMap<Player.Listener, TranslatingListener>()
 

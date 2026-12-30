@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Papier und Tinte wie ui/Palette.kt (dunkel). -->
+    <color name="widget_surface">#1B1814</color>
+    <color name="widget_ink">#EFE8DA</color>
+    <color name="widget_secondary">#B8AD9B</color>
+    <color name="widget_track">#3B352C</color>
+</resources>

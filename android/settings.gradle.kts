@@ -7,3 +7,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "abstand"
 include(":app")
+// Wear-OS-App (eigene APK) und ihr gemeinsames Protokoll mit der Handy-App.
+include(":wear", ":watchlink")

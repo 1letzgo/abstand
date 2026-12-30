@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_continue_label">Weiterhören</string>
+    <string name="widget_continue_description">Dein aktueller Titel mit Cover, Fortschritt und Play-Knopf.</string>
+    <string name="widget_play">Abspielen</string>
+    <string name="widget_pause">Pause</string>
+</resources>

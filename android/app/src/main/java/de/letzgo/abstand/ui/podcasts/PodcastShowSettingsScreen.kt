@@ -30,9 +30,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import de.letzgo.abstand.data.AbsPodcastEpisodeListItem
 import de.letzgo.abstand.data.AbsPodcastRssFeedEpisodeDraft
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.PodcastAutoDownloadInterval
 import de.letzgo.abstand.model.PodcastStore
+import de.letzgo.abstand.model.PodcastTranscriptionLanguage
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.SF
@@ -69,13 +72,15 @@ class PodcastShowSettingsDestination(val showId: String, val showTitle: String) 
 }
 
 /** iOS: `ServerAdminPodcastShowTab`. */
-private enum class PodcastShowSettingsTab(val label: String) { feed("RSS feed"), settings("Settings") }
+private enum class PodcastShowSettingsTab(private val labelKey: String) { feed(trKey("RSS feed")), settings(trKey("Settings"));
+
+    val label: String get() = tr(labelKey)
+}
 
 /**
  * iOS: `ServerAdminPodcastShowView` (Settings-Unterseite) — Segment „RSS feed“ (Feed-Folgen mit
  * Server-Download bzw. Löschen, „In library only“) und „Settings“ (Auto-Download, Check new,
  * Remove from library). Toolbar: Feed neu laden, Sendung entfernen.
- * Abweichung: die Transkriptions-Sprache fehlt (Transkription ist noch nicht portiert).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,14 +109,14 @@ fun PodcastShowSettingsScreen(showId: String, showTitle: String, navigator: TabN
             if (tab == PodcastShowSettingsTab.feed) {
                 AbstandIconButton(
                     SF.arrowClockwise,
-                    "Refresh RSS feed",
+                    tr("Refresh RSS feed"),
                     onClick = { scope.launch { store.ensurePodcastRssFeedLoaded(showId, forceReload = true) } },
                     enabled = reachable && showId !in admin.rssFeedLoadInProgressShowIds,
                 )
             }
             AbstandIconButton(
                 SF.trash,
-                "Remove from library",
+                tr("Remove from library"),
                 onClick = { confirmRemove = true },
                 enabled = reachable,
                 tint = if (reachable) AppTheme.danger else Theme.palette.textSecondary,
@@ -145,8 +150,26 @@ fun PodcastShowSettingsScreen(showId: String, showTitle: String, navigator: TabN
                     ),
                     verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.sectionSpacing),
                 ) {
+                    admin.autoDownload?.takeIf { it.showId == showId }?.let { settings ->
+                        item(key = "language") {
+                            ServerAdminSection(tr("Language")) {
+                                AbstandGroupedCard {
+                                    val options = PodcastTranscriptionLanguage.optionsIncluding(settings.transcriptionLanguage)
+                                    SettingsCardPickerRow(
+                                        icon = SF.captionsBubble,
+                                        title = tr("Language"),
+                                        selection = options.first { it.first == settings.transcriptionLanguage },
+                                        options = options,
+                                        label = { tr(it.second) },
+                                        onSelect = { scope.launch { store.savePodcastTranscriptionLanguage(showId, it.first) } },
+                                        enabled = reachable && !admin.autoDownloadSaving,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     item(key = "auto") {
-                        ServerAdminSection("Auto download") {
+                        ServerAdminSection(tr("Auto download")) {
                             AutoDownloadSettingsCard(store, showId, admin.autoDownload, admin.autoDownloadSaving, reachable)
                         }
                     }
@@ -156,7 +179,7 @@ fun PodcastShowSettingsScreen(showId: String, showTitle: String, navigator: TabN
                             AbstandGroupedCard {
                                 SettingsCardActionRow(
                                     icon = SF.arrowClockwiseCircle,
-                                    title = "Check & download new episodes",
+                                    title = tr("Check & download new episodes"),
                                     onClick = { scope.launch { store.checkAndDownloadNewPodcastEpisodes(showId) } },
                                     enabled = reachable && !busy,
                                     isBusy = busy,
@@ -168,7 +191,7 @@ fun PodcastShowSettingsScreen(showId: String, showTitle: String, navigator: TabN
                         AbstandGroupedCard {
                             SettingsCardActionRow(
                                 icon = SF.minusCircle,
-                                title = "Remove from library",
+                                title = tr("Remove from library"),
                                 onClick = { confirmRemove = true },
                                 tint = AppTheme.danger,
                                 enabled = reachable,
@@ -182,10 +205,10 @@ fun PodcastShowSettingsScreen(showId: String, showTitle: String, navigator: TabN
 
     if (confirmRemove) {
         AbstandDialog(
-            title = "Remove from library?",
+            title = tr("Remove from library?"),
             onDismiss = { confirmRemove = false },
-            message = "\"$showTitle\" will be deleted on the server. Local downloads for this show will be removed.",
-            confirmLabel = "Remove from library",
+            message = tr("\"%1\$s\" will be deleted on the server. Local downloads for this show will be removed.", showTitle),
+            confirmLabel = tr("Remove from library"),
             destructive = true,
             dismissOnConfirm = false,
             onConfirm = {
@@ -217,7 +240,7 @@ private fun AutoDownloadSettingsCard(
         }
         SettingsCardToggleRow(
             icon = SF.arrowDownCircle,
-            title = "Download new episodes automatically",
+            title = tr("Download new episodes automatically"),
             checked = settings.enabled,
             onCheckedChange = { save(settings.copy(enabled = it)) },
             enabled = enabled,
@@ -226,7 +249,7 @@ private fun AutoDownloadSettingsCard(
             SettingsCardDivider()
             SettingsCardPickerRow(
                 icon = SF.clock,
-                title = "Check interval",
+                title = tr("Check interval"),
                 selection = settings.interval,
                 options = PodcastAutoDownloadInterval.entries,
                 label = { it.label },
@@ -237,8 +260,8 @@ private fun AutoDownloadSettingsCard(
         SettingsCardDivider()
         SettingsCardStepperRow(
             icon = SF.trayFull,
-            title = "Max. episodes to keep",
-            valueLabel = if (settings.maxEpisodesToKeep == 0) "All episodes" else "${settings.maxEpisodesToKeep}",
+            title = tr("Max. episodes to keep"),
+            valueLabel = if (settings.maxEpisodesToKeep == 0) tr("All episodes") else "${settings.maxEpisodesToKeep}",
             value = settings.maxEpisodesToKeep,
             range = 0..500,
             onValueChange = { if (enabled) save(settings.copy(maxEpisodesToKeep = it)) },
@@ -246,8 +269,8 @@ private fun AutoDownloadSettingsCard(
         SettingsCardDivider()
         SettingsCardStepperRow(
             icon = SF.plusRectangleOnRectangle,
-            title = "Max. new episodes per check",
-            valueLabel = if (settings.maxNewEpisodesToDownload == 0) "No limit" else "${settings.maxNewEpisodesToDownload}",
+            title = tr("Max. new episodes per check"),
+            valueLabel = if (settings.maxNewEpisodesToDownload == 0) tr("No limit") else "${settings.maxNewEpisodesToDownload}",
             value = settings.maxNewEpisodesToDownload,
             range = 0..100,
             onValueChange = { if (enabled) save(settings.copy(maxNewEpisodesToDownload = it)) },
@@ -299,7 +322,7 @@ private fun PodcastRssFeedSection(
             if (loading && drafts.isEmpty() && libraryOnly.isEmpty() && unavailable == null) {
                 item(key = "loading") { AbstandLoadingSpinner(verticalPadding = AppTheme.Layout.emptyStateVerticalPadding) }
             } else if (drafts.isEmpty() && libraryOnly.isEmpty() && unavailable == null) {
-                item(key = "empty") { AbstandSectionEmptyState("No episodes found in the feed.", isStandalone = true) }
+                item(key = "empty") { AbstandSectionEmptyState(tr("No episodes found in the feed."), isStandalone = true) }
             } else {
                 items(drafts, key = { "draft-${it.id}" }) { draft ->
                     val match = libraryEpisodes.firstOrNull { draft.matchesLibraryEpisode(it) }
@@ -312,7 +335,7 @@ private fun PodcastRssFeedSection(
                         when {
                             match != null -> AbstandIconButton(
                                 SF.trash,
-                                "Delete episode from library",
+                                tr("Delete episode from library"),
                                 onClick = { deleteConfirmation = match },
                                 enabled = reachable,
                                 tint = AppTheme.danger,
@@ -321,7 +344,7 @@ private fun PodcastRssFeedSection(
                             draft.id in completedDraftIds -> PodcastInLibraryLabel()
                             else -> AbstandIconButton(
                                 SF.arrowDownCircle,
-                                "Download episode to server",
+                                tr("Download episode to server"),
                                 onClick = { scope.launch { store.downloadPodcastRssEpisodeDraft(draft, showId) } },
                                 enabled = reachable,
                                 tint = Theme.accent,
@@ -331,13 +354,13 @@ private fun PodcastRssFeedSection(
                 }
                 if (libraryOnly.isNotEmpty()) {
                     item(key = "library-only-title") {
-                        TabContentSectionTitle("In library only", Modifier.padding(top = AppTheme.Layout.withinSectionSpacing))
+                        TabContentSectionTitle(tr("In library only"), Modifier.padding(top = AppTheme.Layout.withinSectionSpacing))
                     }
                     items(libraryOnly, key = { "lib-${it.progressLookupKey}" }) { episode ->
                         FeedDraftRow(showId, episode.episodeTitle, showTitle, episode.publishedAt) {
                             AbstandIconButton(
                                 SF.trash,
-                                "Delete episode from library",
+                                tr("Delete episode from library"),
                                 onClick = { deleteConfirmation = episode },
                                 enabled = reachable,
                                 tint = AppTheme.danger,
@@ -351,10 +374,10 @@ private fun PodcastRssFeedSection(
 
     deleteConfirmation?.let { episode ->
         AbstandDialog(
-            title = "Delete episode?",
+            title = tr("Delete episode?"),
             onDismiss = { deleteConfirmation = null },
-            message = "\"${episode.episodeTitle}\" will be removed from the server library.",
-            confirmLabel = "Delete",
+            message = tr("\"%1\$s\" will be removed from the server library.", episode.episodeTitle),
+            confirmLabel = tr("Delete"),
             destructive = true,
             dismissOnConfirm = false,
             onConfirm = {
@@ -387,7 +410,7 @@ private fun FeedDraftRow(
                 verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.hairlineSpacing),
             ) {
                 Text(title, style = AppType.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                PodcastRowMetaLine("Show", showTitle)
+                PodcastRowMetaLine(tr("Show"), showTitle)
                 Spacer(Modifier.weight(1f))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(

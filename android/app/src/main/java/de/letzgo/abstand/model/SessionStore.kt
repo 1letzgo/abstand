@@ -3,6 +3,9 @@ package de.letzgo.abstand.model
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import android.util.Log
 import de.letzgo.abstand.data.AbsApiClient
 import de.letzgo.abstand.data.AbsApiError
@@ -19,7 +22,12 @@ import de.letzgo.abstand.data.CustomHeadersStore
 import de.letzgo.abstand.data.Keys
 import de.letzgo.abstand.data.Net
 import de.letzgo.abstand.data.Prefs
+import de.letzgo.abstand.data.ServerCertificates
+import de.letzgo.abstand.data.ServerRoute
+import de.letzgo.abstand.data.ServerUrl
+import de.letzgo.abstand.data.SignInMethod
 import de.letzgo.abstand.data.swiftTrim
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.store.AccountCacheDirectory
 import de.letzgo.abstand.store.ActiveLibraryIdsStore
 import de.letzgo.abstand.store.CoverImageCache
@@ -35,6 +43,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -93,6 +102,12 @@ class SessionStore internal constructor(
     val isServerAdmin: StateFlow<Boolean> = _isServerAdmin.asStateFlow()
     private val _isServerRoot = MutableStateFlow(false)
     val isServerRoot: StateFlow<Boolean> = _isServerRoot.asStateFlow()
+
+    /** Rechte des Nutzers auf dem Server (Sammlungen ändern bzw. löschen). */
+    private val _canUpdateLibrary = MutableStateFlow(false)
+    val canUpdateLibrary: StateFlow<Boolean> = _canUpdateLibrary.asStateFlow()
+    private val _canDeleteLibrary = MutableStateFlow(false)
+    val canDeleteLibrary: StateFlow<Boolean> = _canDeleteLibrary.asStateFlow()
     private val _serverSettings = MutableStateFlow<AbsServerSettings?>(null)
     val serverSettings: StateFlow<AbsServerSettings?> = _serverSettings.asStateFlow()
 
@@ -103,7 +118,7 @@ class SessionStore internal constructor(
     val sessionAccountTypeLabel: String
         get() {
             val t = _sessionUserType.value.swiftTrim().lowercase()
-            return if (t.isEmpty()) "User" else t.replaceFirstChar { it.uppercase() }
+            return if (t.isEmpty()) tr("User") else t.replaceFirstChar { it.uppercase() }
         }
 
     // MARK: - Accounts
@@ -184,8 +199,11 @@ class SessionStore internal constructor(
     private val _isHomeContinueRestoreInProgress = MutableStateFlow(false)
     val isHomeContinueRestoreInProgress: StateFlow<Boolean> = _isHomeContinueRestoreInProgress.asStateFlow()
     private val _sessionRejected = MutableStateFlow(false)
-    /** Letzter Request bekam 401 trotz Refresh (iOS loggt nur; Android markiert zusätzlich für die UI). */
+    /** Session abgelaufen: 401 und keine Erneuerung mehr möglich — nur [reauthenticate] hilft. */
     val sessionRejected: StateFlow<Boolean> = _sessionRejected.asStateFlow()
+    private val _isReauthPromptPresented = MutableStateFlow(false)
+    /** Dialog „Session expired“ sichtbar; öffnet einmal je Ablauf von selbst, danach über Settings. */
+    val isReauthPromptPresented: StateFlow<Boolean> = _isReauthPromptPresented.asStateFlow()
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     /** iOS: `errorMessage` (Root-Alert) — abgebrochene Requests werden gefiltert. */
@@ -208,6 +226,13 @@ class SessionStore internal constructor(
     private var modeTransitionTask: Job? = null
     private var started = false
 
+    /** Fragt nach, solange der Server nicht antwortet, und schaltet von selbst um. */
+    val serverWatcher = ServerWatcher(scope, this) { participants.any { it.hasDownloads() } }
+
+    /** iOS: `isLeavingOfflineMode`. */
+    internal var isLeavingOfflineMode = false
+        private set
+
     // MARK: - Start (iOS: Teil von `AppModel.init`)
 
     /**
@@ -226,10 +251,21 @@ class SessionStore internal constructor(
             }
         }
         watchNetworkReachability()
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                ServerRoute.recheck(stale = false)
+                serverWatcher.setForeground(true)
+            }
+
+            override fun onStop(owner: LifecycleOwner) = serverWatcher.setForeground(false)
+        })
+        // Andere Adresse als bisher: nach „nicht erreichbar" gleich erneut verbinden.
+        scope.launch { ServerRoute.activeAddress.drop(1).collect { if (it != null) serverWatcher.checkNow() } }
 
         val accountBootstrap = bootstrapStoredAccountsState()
         _storedAccounts.value = accountBootstrap.accounts
         _activeAccountKey.value = accountBootstrap.activeKey
+        syncServerRoute()
         hydrateSessionUserIdForLocalStore()
         loadActiveLibraryIdsFromPrefs()
         if (_isLoggedIn.value) {
@@ -237,6 +273,7 @@ class SessionStore internal constructor(
             participants.forEach { it.onSessionActivated() }
         }
         scheduleHomeLaunchRestoreFromLocalStore()
+        serverWatcher.start()
         if (offlineHomeUIActive) {
             _mainTab.value = MainTab.start
             scope.launch { loadStartDashboard(skipAuthorizeRefresh = false, force = true) }
@@ -369,13 +406,106 @@ class SessionStore internal constructor(
     fun publishErrorUnlessBenignCancellation(error: Throwable, forceDisplay: Boolean = false) {
         if (AbstandErrorFilter.isBenignCancellation(error)) return
         if (!forceDisplay && hasCachedBootstrapContent() && AbstandErrorFilter.isTransientNetworkError(error)) return
+        if (error is AbsApiError.Unauthorized && _isLoggedIn.value) {
+            // Abgelaufene Session meldet der Anmelde-Dialog — kein zweiter Fehler-Alert darüber.
+            handleSessionUnauthorized()
+            if (_sessionRejected.value) return
+        }
         setErrorMessage(error.message ?: error.toString())
     }
 
     private fun handleSessionUnauthorized() {
-        // iOS: nur prominent loggen; der Client wird beim nächsten Request neu aufgebaut.
-        Log.w(TAG, "401 from server — token rejected")
+        if (!_isLoggedIn.value) return
+        val c = client ?: synchronized(offlineClientLock) { offlineClient }
+        if (!SessionLogic.isSessionExpired(c != null, c?.currentRefreshToken(), refreshToken)) {
+            Log.w(TAG, "401 from server — refresh failed, will retry")
+            return
+        }
+        if (_sessionRejected.value) return
+        Log.w(TAG, "401 from server — session expired, sign-in required")
         _sessionRejected.value = true
+        _isReauthPromptPresented.value = true
+    }
+
+    fun presentReauthPrompt() { if (_sessionRejected.value) _isReauthPromptPresented.value = true }
+
+    fun dismissReauthPrompt() { _isReauthPromptPresented.value = false }
+
+    private fun clearSessionRejected() {
+        _sessionRejected.value = false
+        _isReauthPromptPresented.value = false
+    }
+
+    /** Benutzername zum Vorbelegen — nach Kaltstart mit abgelaufener Session nur im gespeicherten Account bekannt. */
+    fun reauthUsername(): String = _sessionUsername.value.ifEmpty {
+        _storedAccounts.value.firstOrNull { it.accountKey == _activeAccountKey.value }?.username.orEmpty()
+    }
+
+    /**
+     * Abgelaufene Session des aktiven Accounts neu anmelden, ohne Abmelden: Downloads, Fortschritt,
+     * Bibliothekswahl und laufende Wiedergabe bleiben. `null` bei Erfolg, sonst Fehlertext (leer = abgebrochen).
+     */
+    suspend fun reauthenticate(method: SignInMethod): String? {
+        val url = AbsApiClient.normalizeServerURL(_serverURL.value) ?: return tr("Please enter a valid server URL.")
+        val epoch = _accountSessionEpoch.value
+        val accountKey = _activeAccountKey.value
+        val storedAccount = _storedAccounts.value.firstOrNull { it.accountKey == accountKey }
+        val expectedUserId = SessionLogic.expectedUserIdForReauthentication(sessionUserId, storedAccount, accountKey)
+        val expectedUsername = reauthUsername()
+        ServerCertificates.askAgain()
+        return try {
+            val res = method.signIn(url)
+            if (res.user.effectiveBearerToken.isEmpty()) return tr("Server returned no session token.")
+            val sameSession = _accountSessionEpoch.value == epoch && _isLoggedIn.value &&
+                AbsApiClient.normalizeServerURL(_serverURL.value) == url && _activeAccountKey.value == accountKey
+            if (!sameSession || !SessionLogic.isSameUserForReauthentication(expectedUserId, res.user, expectedUsername)) {
+                // Die eben eröffnete Server-Session wird nicht gebraucht — nicht verwaisen lassen.
+                res.user.refreshToken?.swiftTrim()?.takeIf { it.isNotEmpty() }?.let { unused ->
+                    scope.launch(Dispatchers.IO) { AbsApiClient.logout(url, unused) }
+                }
+                return if (sameSession) tr("This is a different account. Use “Add account” in Settings instead.") else ""
+            }
+            adoptReauthenticatedSession(res)
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            when {
+                AbstandErrorFilter.isBenignCancellation(e) -> ""
+                e is AbsApiError.HttpStatus && e.code == 401 -> tr("Wrong username or password.")
+                else -> e.message ?: e.toString()
+            }
+        }
+    }
+
+    /** Neue Tokens in Session, gespeicherten Account und alle lebenden Clients übernehmen, dann nachladen. */
+    private fun adoptReauthenticatedSession(res: AbsLoginResponse) {
+        val previousAccess = token
+        val access = res.user.effectiveBearerToken
+        val refresh = res.user.refreshToken?.swiftTrim().orEmpty()
+        setCredentials(_serverURL.value, access, refresh)
+        val offline = synchronized(offlineClientLock) {
+            offlineClient?.also { offlineClientCacheKey = AbsApiClient.normalizeServerURL(_serverURL.value)?.let { u -> offlineClientKey(u, access) } }
+        }
+        listOfNotNull(client, offline).distinct().forEach {
+            it.replaceTokensAfterSignIn(access, refresh)
+        }
+        participants.forEach { it.onSessionReauthenticated(access, refresh, previousAccess) }
+        clearSessionRejected()
+        setErrorMessage(null)
+        applyAuthorizeSession(res)
+        _tokenRevision.value += 1
+        if (offlineHomeUIActive) return
+        restoreServerClientIfNeeded()
+        _isServerReachable.value = true
+        // Wie nach „Go online“: offenen Fortschritt senden, Bibliotheken und Home neu laden.
+        val epoch = _accountSessionEpoch.value
+        scope.launch {
+            reloadSettingsTab(reloadCatalogs = true)
+            if (_accountSessionEpoch.value != epoch || offlineHomeUIActive) return@launch
+            participants.forEach { it.onOfflineHomeModeExited() }
+            loadStartDashboard(skipAuthorizeRefresh = true, force = true)
+        }
     }
 
     // MARK: - Bootstrap (iOS: AppModelSessionAuth.swift)
@@ -494,12 +624,12 @@ class SessionStore internal constructor(
             _selectedBooksLibrary.value = null
         } else if (libId.isNotEmpty() && _selectedBooksLibrary.value?.id != libId) {
             _selectedBooksLibrary.value = _libraries.value.firstOrNull { it.id == libId && it.isBookLibrary }
-                ?: AbsLibrary(id = libId, name = "Books", mediaType = "book")
+                ?: AbsLibrary(id = libId, name = tr("Books"), mediaType = "book")
         }
         val podId = Prefs.string(Keys.podcastsLibrary)?.swiftTrim().orEmpty()
         if (podId.isNotEmpty() && podId != Keys.librarySelectionNone && _selectedPodcastLibrary.value?.id != podId) {
             _selectedPodcastLibrary.value = _libraries.value.firstOrNull { it.id == podId && it.isPodcastLibrary }
-                ?: AbsLibrary(id = podId, name = "Podcasts", mediaType = "podcast")
+                ?: AbsLibrary(id = podId, name = tr("Podcasts"), mediaType = "podcast")
         }
         val store = currentLocalLibraryStore() ?: return
         homeLaunchLocalRestoreTask?.cancel()
@@ -576,8 +706,8 @@ class SessionStore internal constructor(
             }
             if (bootstrapSupersededByOffline || offlineHomeUIActive) return
 
-            if (!result.attemptedNetwork) {
-                // `loadStartDashboard` hat keinen Request gestartet — Erreichbarkeit nicht annehmen, echter Probe-Call.
+            if (!result.attemptedNetwork || !result.appliedOnline) {
+                // Kein Request oder ein gescheiterter — Erreichbarkeit nicht annehmen, echter Probe-Call.
                 probeServerConnection()
                 if (!_isServerReachable.value) return
                 scheduleDeferredLibrariesFetchFromServer()
@@ -702,7 +832,7 @@ class SessionStore internal constructor(
                 applyAuthorizeSession(auth)
                 adoptLegacyTokenIfNeeded(auth, c)
                 _isServerReachable.value = true
-                _sessionRejected.value = false
+                clearSessionRejected()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -793,9 +923,29 @@ class SessionStore internal constructor(
         _isNetworkReachable.value = reachable
         if (!reachable) {
             _isServerReachable.value = false
-        } else if (!was && !offlineHomeUIActive && !_isAppBootstrapInProgress.value && !_isDeferredBootstrapNetworkRefreshInProgress.value) {
-            probeServerConnectionIfNeededAsync()
         }
+        if (was != reachable) serverWatcher.checkNow()
+    }
+
+    /** iOS: `serverAnswers()` — beide Adressen, ohne Anmeldedaten. Manche Server sperren `/status`: dann angemeldet fragen. */
+    internal suspend fun serverAnswers(): Boolean {
+        if (!_isNetworkReachable.value) return false
+        val primary = AbsApiClient.normalizeServerURL(_serverURL.value) ?: return false
+        if (ServerRoute.answers(primary)) return true
+        return clientForOfflineLocalPlayback()?.answersAtAll() ?: false
+    }
+
+    internal fun markServerUnreachable() {
+        _isServerReachable.value = false
+    }
+
+    internal fun notifyServerAnswered() = participants.forEach { it.onServerAnswered() }
+
+    /** Der Server schweigt, und es gibt Downloads. */
+    internal fun enterAutomaticOfflineMode() {
+        if (offlineHomeUIActive) return
+        _offlineHomeModeAuto.value = true
+        scheduleOfflineModeTransition(entering = true)
     }
 
     // MARK: - Offline-Modus
@@ -822,30 +972,44 @@ class SessionStore internal constructor(
     /** Serialisiert Offline↔Online: eine laufende Transition. */
     private fun scheduleOfflineModeTransition(entering: Boolean) {
         modeTransitionTask?.cancel()
+        isLeavingOfflineMode = !entering
         modeTransitionTask = scope.launch {
             if (entering) {
                 if (_isAppBootstrapInProgress.value) bootstrapSupersededByOffline = true
                 cancelDeferredBootstrapWork()
                 _isAppBootstrapInProgress.value = false
-                _mainTab.value = MainTab.start
+                flushTabVisibilityAfterBootstrap()
+                // Von selbst umgeschaltet: den Nutzer nicht aus seiner Ansicht reißen.
+                if (_offlineHomeMode.value) _mainTab.value = MainTab.start
                 prepareForOfflineHomeMode()
                 bootstrapLocalSessionOnly()
             } else {
-                restoreServerClientIfNeeded()
-                probeServerConnection()
-                if (_isServerReachable.value) reloadSettingsTab(reloadCatalogs = false)
-                participants.forEach { it.onOfflineHomeModeExited() }
-                loadStartDashboard(skipAuthorizeRefresh = true, force = true)
+                try {
+                    restoreServerClientIfNeeded()
+                    probeServerConnection()
+                    participants.forEach { it.onOfflineHomeModeExited() }
+                    // Nach einem Start ohne Server fehlen auch die Kataloge.
+                    if (_isServerReachable.value) reloadSettingsTab(reloadCatalogs = true)
+                    loadStartDashboard(skipAuthorizeRefresh = true, force = true)
+                } finally {
+                    if (!offlineHomeUIActive) isLeavingOfflineMode = false
+                }
             }
         }
     }
 
     // MARK: - Login / Logout / Accounts
 
-    suspend fun login(server: String, username: String, password: String) {
+    /**
+     * Läuft im Store-Scope: Sobald die Session steht, verschwindet der Anmeldeschirm samt seinem Scope —
+     * Bibliotheken und Startseite müssen trotzdem zu Ende laden.
+     */
+    suspend fun login(server: String, method: SignInMethod) = scope.launch { performLogin(server, method) }.join()
+
+    private suspend fun performLogin(server: String, method: SignInMethod) {
         setErrorMessage(null)
         val url = AbsApiClient.normalizeServerURL(server) ?: run {
-            setErrorMessage("Please enter a valid server URL.")
+            setErrorMessage(tr("Please enter a valid server URL."))
             return
         }
         if (_isLoggedIn.value) syncStoredAccountFromSession()
@@ -854,16 +1018,16 @@ class SessionStore internal constructor(
         _offlineHomeModeAuto.value = false
         var serverSessionEstablished = false
         try {
-            val res = AbsApiClient.login(url, username, password)
+            val res = method.signIn(url)
             if (bootstrapSupersededByOffline || offlineHomeUIActive) return
             // Ohne Token keine Session — lieber sauberer Login-Fehler als leerer Bearer.
-            if (res.user.effectiveBearerToken.isEmpty()) throw AbsApiError.Unauthorized("Server returned no session token.")
+            if (res.user.effectiveBearerToken.isEmpty()) throw AbsApiError.Unauthorized(tr("Server returned no session token."))
             val newRefresh = res.user.refreshToken?.swiftTrim().orEmpty()
             setCredentials(server.swiftTrim(), res.user.effectiveBearerToken, newRefresh)
             val c = AbsApiClient(url, token, newRefresh.ifEmpty { null })
             client = c
             serverSessionEstablished = true
-            _sessionRejected.value = false
+            clearSessionRejected()
             applyAuthorizeSession(res)
             syncStoredAccountFromSession()
             participants.forEach { it.onSessionActivated() }
@@ -920,6 +1084,7 @@ class SessionStore internal constructor(
         }
         _storedAccounts.value = _storedAccounts.value.filterNot { it.accountKey == key }
         persistStoredAccounts()
+        participants.forEach { it.onAccountRemoved(key) }
         if (!removingActive) return
         val next = _storedAccounts.value.firstOrNull()
         if (next != null) {
@@ -956,6 +1121,7 @@ class SessionStore internal constructor(
             setCredentials(account.serverURL, account.token, account.refreshToken ?: "")
             _activeAccountKey.value = accountKey
             AbsStoredAccountsPersistence.saveActiveAccountKey(accountKey)
+            syncServerRoute()
             // Vor Authorize: UserId setzen, damit LocalStore und Home sofort zum richtigen Account zeigen.
             val switchedUserId = account.userId.swiftTrim()
             if (switchedUserId.isNotEmpty()) {
@@ -997,14 +1163,20 @@ class SessionStore internal constructor(
      * Neuen Account speichern, ohne die aktuelle Session zu wechseln. `null` bei Erfolg, sonst
      * Fehlertext für das Sheet (leer = abgebrochen). Kein globales [errorMessage].
      */
-    suspend fun addStoredAccount(server: String, username: String, password: String): String? {
-        val url = AbsApiClient.normalizeServerURL(server) ?: return "Please enter a valid server URL."
+    suspend fun addStoredAccount(server: String, method: SignInMethod): String? {
+        val url = AbsApiClient.normalizeServerURL(server) ?: return tr("Please enter a valid server URL.")
         syncStoredAccountFromSession()
         val preserveActiveKey = _activeAccountKey.value
         return try {
-            val res = AbsApiClient.login(url, username, password)
-            SessionLogic.upsertStoredAccountFromUser(_storedAccounts.value, res.user, server.swiftTrim(), System.currentTimeMillis())
-                ?.let { (list, _) -> _storedAccounts.value = list }
+            val res = method.signIn(url)
+            val upserted = SessionLogic.upsertStoredAccountFromUser(_storedAccounts.value, res.user, server.swiftTrim(), System.currentTimeMillis())
+            if (upserted != null && upserted.second == _activeAccountKey.value && res.user.effectiveBearerToken.isNotEmpty()) {
+                // Aktiver Account erneut hinzugefügt: laufende Session erneuern, sonst überschreibt der nächste
+                // Sync die neuen Tokens wieder mit den alten.
+                adoptReauthenticatedSession(res)
+                return null
+            }
+            upserted?.let { (list, _) -> _storedAccounts.value = list }
             _activeAccountKey.value = preserveActiveKey
             AbsStoredAccountsPersistence.saveActiveAccountKey(preserveActiveKey)
             persistStoredAccounts()
@@ -1074,7 +1246,7 @@ class SessionStore internal constructor(
         // Compare-and-Swap: eine verspätete Meldung darf einen neueren Stand nicht zurückrollen.
         listOfNotNull(client, offline).distinct().forEach { c -> c.adoptRotatedTokens(accessToken, refreshToken, previous) }
         participants.forEach { it.onTokensRefreshed(accessToken, refreshToken, previous) }
-        _sessionRejected.value = false
+        clearSessionRejected()
         _tokenRevision.value += 1
     }
 
@@ -1109,7 +1281,51 @@ class SessionStore internal constructor(
         return AbsStoredAccount.makeKey(_serverURL.value, userId)
     }
 
-    fun persistStoredAccounts() = AbsStoredAccountsPersistence.saveAccounts(_storedAccounts.value)
+    fun persistStoredAccounts() {
+        AbsStoredAccountsPersistence.saveAccounts(_storedAccounts.value)
+        syncServerRoute()
+    }
+
+    // MARK: - Zweite Adresse
+
+    private fun activeStoredAccount(): AbsStoredAccount? = _storedAccounts.value.firstOrNull { it.accountKey == _activeAccountKey.value }
+
+    fun alternateServer(): String = activeStoredAccount()?.alternateServerURL.orEmpty()
+
+    /** Zweite Adresse des aktiven Accounts in den Netz-Stack geben. */
+    private fun syncServerRoute() {
+        val account = activeStoredAccount()
+        ServerRoute.configure(account?.serverURL, account?.alternateServerURL)
+    }
+
+    /**
+     * Zweite Adresse speichern; leer = entfernen. Nicht erreichbar (z. B. gerade unterwegs) ist erlaubt,
+     * ein anderer Server nicht.
+     */
+    suspend fun setAlternateServer(raw: String): AlternateServerResult {
+        val account = activeStoredAccount() ?: return AlternateServerResult.invalid
+        if (raw.swiftTrim().isEmpty()) {
+            storeAlternateServer(account.accountKey, null)
+            return AlternateServerResult.removed
+        }
+        val address = ServerUrl.normalize(raw) ?: return AlternateServerResult.invalid
+        if (address == ServerUrl.normalize(account.serverURL)) return AlternateServerResult.sameAsMain
+        restoreServerClientIfNeeded()
+        val bearer = client?.let { runCatching { it.freshBearerToken() }.getOrNull() }?.takeIf { it.isNotEmpty() } ?: token
+        val result = when (ServerRoute.check(address, bearer, account.userId)) {
+            ServerRoute.Check.differentServer -> return AlternateServerResult.differentServer
+            ServerRoute.Check.unreachable -> AlternateServerResult.savedUnreachable
+            ServerRoute.Check.sameServer -> AlternateServerResult.saved
+        }
+        storeAlternateServer(account.accountKey, address.toString().trimEnd('/'))
+        return result
+    }
+
+    private fun storeAlternateServer(accountKey: String, address: String?) {
+        _storedAccounts.value = _storedAccounts.value.map { if (it.accountKey == accountKey) it.copy(alternateServerURL = address) else it }
+        persistStoredAccounts()
+        probeServerConnectionIfNeededAsync()
+    }
 
     /** iOS: `applyLibraryPreferencesFromStoredAccount`. */
     fun applyLibraryPreferencesFromStoredAccount(account: AbsStoredAccount) {
@@ -1164,7 +1380,7 @@ class SessionStore internal constructor(
         _offlineHomeModeAuto.value = false
         _isServerReachable.value = false
         _isAppBootstrapInProgress.value = false
-        _sessionRejected.value = false
+        clearSessionRejected()
         // Offline-Hörsekunden liegen je Account (Server + User) und bleiben für dessen nächsten Sync erhalten.
         participants.forEach { it.onSessionCleared(clearCredentials) }
         if (clearCredentials) {
@@ -1178,6 +1394,8 @@ class SessionStore internal constructor(
         }
         _isServerAdmin.value = false
         _isServerRoot.value = false
+        _canUpdateLibrary.value = false
+        _canDeleteLibrary.value = false
         _serverSettings.value = null
         client = null
         dropOfflineClient()
@@ -1220,6 +1438,8 @@ class SessionStore internal constructor(
     fun applyAuthorizeUser(user: AbsUser, persistToDisk: Boolean = true) {
         _isServerRoot.value = user.isRoot
         _isServerAdmin.value = user.isAdmin
+        _canUpdateLibrary.value = user.canUpdate
+        _canDeleteLibrary.value = user.canDelete
         sessionUserId = user.id
         _sessionUsername.value = user.username
         _sessionUserType.value = user.type ?: "user"
@@ -1592,3 +1812,5 @@ class SessionStore internal constructor(
         const val TAG = "SessionStore"
     }
 }
+
+enum class AlternateServerResult { saved, savedUnreachable, removed, invalid, sameAsMain, differentServer }

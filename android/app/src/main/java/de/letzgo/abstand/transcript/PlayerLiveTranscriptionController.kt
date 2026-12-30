@@ -1,7 +1,15 @@
 package de.letzgo.abstand.transcript
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.logic.AlignmentInputWord
+import de.letzgo.abstand.logic.EbookAlignmentBuilder
+import de.letzgo.abstand.logic.EbookAlignmentStore
+import de.letzgo.abstand.logic.EbookDisplayWords
+import de.letzgo.abstand.logic.EbookReadAlongIndex
+import de.letzgo.abstand.logic.EbookTextPassages
 import de.letzgo.abstand.logic.PlayerTeleprompterLayout
 import de.letzgo.abstand.logic.PlayerTeleprompterMetrics
 import de.letzgo.abstand.logic.PlayerTranscriptLibrary
@@ -12,11 +20,15 @@ import de.letzgo.abstand.logic.PlayerTranscriptRunWindow
 import de.letzgo.abstand.logic.PlayerTranscriptTrackCache
 import de.letzgo.abstand.logic.PlayerTranscriptWord
 import de.letzgo.abstand.logic.PlayerTranscriptWordLookup
+import de.letzgo.abstand.logic.TranscriptReadinessPolicy
+import de.letzgo.abstand.logic.TranscriptRetryGate
 import de.letzgo.abstand.logic.speech.SpeechModelCatalog
 import de.letzgo.abstand.logic.speech.SpeechModelStore
 import de.letzgo.abstand.logic.speech.SpeechTranscriberAvailability
 import de.letzgo.abstand.logic.speech.SpeechTranscriptionLocaleResolver
+import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.player.PlaybackController
+import de.letzgo.abstand.reader.EbookTextIndexProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,16 +52,16 @@ import kotlin.math.max
 
 /** iOS: `PlayerLiveTranscriptionError` (Texte identisch, wo die Plattform gleich ist). */
 object PlayerLiveTranscriptionError {
-    const val noActivePlayback = "Nothing is playing."
-    const val localeNotSupported =
-        "Speech recognition is not available for this language on this device. Try setting the book language in Audiobookshelf."
-    const val modelDownloadFailed = "Could not download the speech model. Check your connection and try again."
-    const val conversionFailed = "Audio could not be prepared for transcription."
-    const val audioSourceUnavailable = "No audio source for transcription."
-    const val streamingPlaybackUnavailable =
-        "Read along needs a fully downloaded audiobook. Finish the download and try again."
-    const val transcriptionProgressStalled = "Transcription stopped making progress. Try again."
-    const val recognizerUnavailable = "Speech recognition is not available on this device."
+    val noActivePlayback: String get() = tr("Nothing is playing.")
+    val localeNotSupported: String
+        get() = tr("Speech recognition is not available for this language on this device. Try setting the book language in Audiobookshelf.")
+    val modelDownloadFailed: String get() = tr("Could not download the speech model. Check your connection and try again.")
+    val conversionFailed: String get() = tr("Audio could not be prepared for transcription.")
+    val audioSourceUnavailable: String get() = tr("No audio source for transcription.")
+    val streamingPlaybackUnavailable: String
+        get() = tr("Read along needs a fully downloaded audiobook. Finish the download and try again.")
+    val transcriptionProgressStalled: String get() = tr("Transcription stopped making progress. Try again.")
+    val recognizerUnavailable: String get() = tr("Speech recognition is not available on this device.")
 }
 
 /** iOS: `PlayerTranscriptWordLookupSelection` — beim Tippen eingefroren. */
@@ -91,6 +104,9 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
     val isSessionBusy: StateFlow<Boolean> = _isSessionBusy.asStateFlow()
     private val _isTeleprompterReady = MutableStateFlow(false)
     val isTeleprompterReady: StateFlow<Boolean> = _isTeleprompterReady.asStateFlow()
+    private val _isTranscriptionStalled = MutableStateFlow(false)
+    /** Erkennung an der Hörstelle gescheitert, der nächste Versuch wartet noch ([TranscriptRetryGate]). */
+    val isTranscriptionStalled: StateFlow<Boolean> = _isTranscriptionStalled.asStateFlow()
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
     private val _transcriptLines = MutableStateFlow<List<PlayerTranscriptLine>>(emptyList())
@@ -117,13 +133,27 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
 
     // MARK: - Interner Zustand
 
-    /** Erkennungswörter des aktiven Tracks — der Teleprompter zeigt immer das Transkript (iOS gleich). */
+    /** Erkennungswörter des aktiven Tracks. Angezeigt werden [displayWords]. */
     private var finalizedWords: List<PlayerTranscriptWord> = emptyList()
-    private val lineAccumulator = PlayerTranscriptLineAccumulator()
+    private var lineAccumulator = PlayerTranscriptLineAccumulator()
+
+    /** Text des geladenen EPUBs; ohne eBook, bei Folgen und bei Untertiteln bleibt es beim Transkript. */
+    private var ebookIndex: EbookReadAlongIndex? = null
+    private var ebookJob: Job? = null
+    /** Sicher ausgerichtete eBook-Sätze des aktiven Tracks. */
+    private var ebookDisplay: EbookDisplayWords? = null
+    /** Wortzahl beim letzten Abgleich. */
+    private var ebookAlignedWordCount = 0
+    private var ebookNotBefore = 0L
+    /** Steigt, sobald sich [finalizedWords] anders als durch Anhängen ändert. */
+    private var wordsEpoch = 0
+    private var showsSubtitles = false
     private var reflowFontSize = 0.0
     private var reflowWidth = 0.0
     private var activeContext: PlayerTranscriptionAudioContext? = null
+    /** `null`, solange nur Untertitel gezeigt werden. */
     private var activeModel: SpeechModelCatalog.Entry? = null
+    private var recognitionLocale = ""
 
     private var trackCache: PlayerTranscriptTrackCache? = null
     private var activeTrackKey: String? = null
@@ -135,6 +165,9 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
     private var productionStartLocalTime = 0.0
     private var productionThroughLocalTime = 0.0
     private var isProducingTranscript = false
+    private var readyRunId = -1
+    private val retryGate = TranscriptRetryGate()
+    private var lastTickPosition = 0.0
 
     private var pendingStartupSyncTicks = 0
     private var enableJob: Job? = null
@@ -305,6 +338,7 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
         resetTranscriptContent()
         activeTranscriptionBookId = PlaybackTranscription.transcriptionStorageId(player)
         if (player.activeBook.value == null) throw SessionFailure(PlayerLiveTranscriptionError.noActivePlayback)
+        loadEbookText(generation)
         val context = withContext(Dispatchers.IO) {
             // `isUsingLocalTrackFiles` liest das Manifest — nicht auf dem Main-Thread.
             PlaybackTranscription.isReadAlongDownloadReady(player)
@@ -316,15 +350,37 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
         if (!sessionIsCurrent(generation)) return
 
         val languageTag = PlaybackTranscription.resolvedTranscriptionLanguageTag(player)
-        val selection = TranscriptionModelSelection.select(languageTag)
+        activeModel = null
+        fetchSubtitles(languageTag)
+        if (!sessionIsCurrent(generation)) return
+        // Untertitel zu diesem Track: kein Sprachmodell nötig.
+        if (withContext(Dispatchers.IO) { SubtitleLibrary.localFileFor(context.assetFile) } != null &&
+            activateTrack(context.copy(localeIdentifier = languageTag.orEmpty()), generation, subtitlesOnly = true)
+        ) return
+        startRecognition(context, languageTag, generation)
+    }
+
+    /** Sprachmodell wählen (und anbieten), dann den Track mit eigener Erkennung mitlesen. */
+    private suspend fun startRecognition(context: PlayerTranscriptionAudioContext, languageTag: String?, generation: Int) {
+        val selection = TranscriptionModelSelection.selectForReadAlong(languageTag)
         _localeFallbackNotice.value = if (selection.usedFallback) {
-            "Using ${languageName(selection.locale)} speech recognition (book language not installed)."
+            tr("Using %1\$s speech recognition (book language not installed).", languageName(selection.locale))
         } else null
 
         ensureSpeechModel(selection.entry, generation)
         if (!sessionIsCurrent(generation)) return
         activeModel = selection.entry
+        recognitionLocale = selection.localeIdentifier
         activateTrack(context.copy(localeIdentifier = selection.localeIdentifier), generation)
+    }
+
+    /** Nach dem Download hinzugefügte Untertitel nachholen. */
+    private suspend fun fetchSubtitles(languageTag: String?) {
+        val book = player.activeBook.value ?: return
+        val root = player.transcriptionLocalRoot ?: return
+        val session = AppModel.shared.session
+        val client = session.client?.takeIf { session.mayUseServerNetwork && session.isNetworkReachable.value } ?: return
+        SubtitleLibrary.fetchIfNeeded(client, book.id, player.activePlaybackEpisodeId.value, root, languageTag)
     }
 
     /**
@@ -360,8 +416,11 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
         }
     }
 
-    /** iOS: `activateTrack` — Cache laden, anzeigen, Produktion anstoßen. */
-    private suspend fun activateTrack(context: PlayerTranscriptionAudioContext, generation: Int) {
+    /**
+     * iOS: `activateTrack` — Untertitel oder Cache laden, anzeigen, Produktion anstoßen.
+     * `false` nur mit [subtitlesOnly]: die Untertiteldatei war nicht lesbar.
+     */
+    private suspend fun activateTrack(context: PlayerTranscriptionAudioContext, generation: Int, subtitlesOnly: Boolean = false): Boolean {
         // Alten Lauf erst abwarten: sein Abbruchpfad persistiert noch für den alten Track.
         productionJob?.let { running ->
             productionJob = null
@@ -374,13 +433,20 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
         val trackKey = PlaybackTranscription.transcriptionTrackKey(player)
         val trackDuration = PlaybackTranscription.currentTranscriptionTrackDuration(player)
         PlayerTranscriptLibrary.activeAccount = TranscriptAccount.current()
-        val loaded = PlayerTranscriptLibrary.cache(bookId, context.trackIndex, context.localeIdentifier)
-        if (!sessionIsCurrent(generation) || trackActivationGeneration != activation) return
+        val subtitles = SubtitleLibrary.transcript(context.assetFile, context.trackIndex, trackDuration)
+        if (subtitles == null && subtitlesOnly) return false
+        val loaded = subtitles ?: PlayerTranscriptLibrary.cache(bookId, context.trackIndex, context.localeIdentifier)
+        if (!sessionIsCurrent(generation) || trackActivationGeneration != activation) return true
         activeContext = context
         activeTrackKey = trackKey
         activeTrackDuration = trackDuration
-        finalizedWords = emptyList()
-        lineAccumulator.reset()
+        showsSubtitles = subtitles != null
+        // Stand des alten Laufs gilt nicht für diesen Track.
+        isProducingTranscript = false
+        productionStartLocalTime = 0.0
+        productionThroughLocalTime = 0.0
+        retryGate.recordProgress()
+        _isTranscriptionStalled.value = false
         // iOS gleich: alter Stand (unverfeinerte Wortanfänge) nur, wenn er den Track ganz abdeckt — mit Lücken
         // würde die Produktion ihn beim ersten Zwischenspeichern ersetzen; dann gleich frisch beginnen.
         val usable = loaded?.takeIf { it.isOnsetRefined || it.firstUncoveredTime(0.0, trackDuration) == null }
@@ -388,13 +454,16 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
 
         rebuildDisplayFromCache()
         val playbackLocal = PlaybackTranscription.localPlaybackSeconds(player, context.trackGlobalOffset)
+        // Ein Untertitel-Track deckt sich selbst ganz ab — `startProduction` hat dann nichts zu tun.
         startProduction(playbackLocal - PRE_ROLL_SECONDS, generation)
         syncTeleprompterToPlayback(PlaybackTranscription.livePosition(player))
+        return true
     }
 
     private fun rebuildDisplayFromCache() {
         val cache = trackCache
         val context = activeContext
+        resetEbookDisplay()
         if (cache == null || context == null) {
             finalizedWords = emptyList()
             lineAccumulator.reset()
@@ -404,6 +473,92 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
         finalizedWords = PlayerTranscriptTimeline.recognizedWords(cache, context.trackIndex, context.trackGlobalOffset)
         lineAccumulator.rebuildLines(finalizedWords, lineAccumulator.maxCharactersPerLine)
         publishWords()
+        updateEbookDisplay()
+    }
+
+    /** Erkannter Text, an sicheren Stellen durch den eBook-Text ersetzt. */
+    private fun displayWords(): List<PlayerTranscriptWord> =
+        ebookDisplay?.let { PlayerTranscriptTimeline.merged(it, finalizedWords) } ?: finalizedWords
+
+    // MARK: - eBook-Text
+
+    /** Text des lokal geladenen EPUBs nebenbei einlesen; der Start wartet nicht darauf. */
+    private fun loadEbookText(generation: Int) {
+        ebookIndex = null
+        if (player.activePlaybackEpisodeId.value != null) return
+        val bookId = player.activeBook.value?.id ?: return
+        // Nicht abbrechen: der Reader-Sprung wartet womöglich auf denselben Index.
+        scope.launch {
+            val index = EbookTextIndexProvider.index(bookId)?.index ?: return@launch
+            if (!sessionIsCurrent(generation)) return@launch
+            ebookIndex = index
+            updateEbookDisplay()
+        }
+    }
+
+    private fun resetEbookDisplay() {
+        ebookJob?.cancel()
+        ebookJob = null
+        ebookDisplay = null
+        ebookAlignedWordCount = 0
+        wordsEpoch += 1
+    }
+
+    /**
+     * Abgleich mit dem eBook im Hintergrund auffrischen. Während der Erkennung erst ab
+     * [EBOOK_MIN_NEW_WORDS] neuen Wörtern und mit Pausen, die höchstens ein Zehntel der Zeit rechnen lassen.
+     */
+    private fun updateEbookDisplay() {
+        val index = ebookIndex ?: return
+        if (showsSubtitles || ebookJob?.isActive == true || !needsEbookUpdate()) return
+        ebookJob = scope.launch {
+            while (needsEbookUpdate()) {
+                val wait = ebookNotBefore - SystemClock.elapsedRealtime()
+                if (wait > 0) delay(wait)
+                val context = activeContext ?: return@launch
+                val words = finalizedWords
+                val epoch = wordsEpoch
+                val cache = trackCache
+                val limit = lineAccumulator.maxCharactersPerLine
+                val fullyCovered = !isProducingTranscript && cache?.firstUncoveredTime(0.0, activeTrackDuration) == null
+                val bookId = activeTranscriptionBookId ?: return@launch
+                val startedAt = SystemClock.elapsedRealtime()
+                val (display, lines) = withContext(Dispatchers.Default) {
+                    val offset = context.trackGlobalOffset
+                    val input = words.map { AlignmentInputWord(it.text.trimEnd(), it.globalStart - offset, it.globalEnd - offset) }
+                    val alignment = if (fullyCovered && cache != null) {
+                        // Vollständiges Transkript: gespeicherten Abgleich nutzen (derselbe wie für die Sprünge).
+                        val stored = cache.allWords.map { AlignmentInputWord(it.t, it.s, it.e) }
+                        EbookAlignmentStore.loadOrBuild(TranscriptAccount.current(), bookId, context.trackIndex, context.localeIdentifier, stored, index)
+                    } else {
+                        EbookAlignmentBuilder.build(input, index)
+                    }
+                    val display = EbookTextPassages.displayWords(alignment, index, input, offset)
+                    display to PlayerTranscriptLineAccumulator().apply {
+                        rebuildLines(PlayerTranscriptTimeline.merged(display, words), limit)
+                    }
+                }
+                val finishedAt = SystemClock.elapsedRealtime()
+                ebookNotBefore = finishedAt + max(EBOOK_MIN_PAUSE_MS, (finishedAt - startedAt) * 10)
+                // Inzwischen umsortiert: Ergebnis passt nicht mehr, nach der Pause neu.
+                if (epoch != wordsEpoch) continue
+                ebookAlignedWordCount = words.size
+                if (display.words.isEmpty() && ebookDisplay == null) continue
+                ebookDisplay = display.takeIf { it.words.isNotEmpty() }
+                if (lineAccumulator.maxCharactersPerLine == limit) {
+                    lineAccumulator = lines
+                    if (finalizedWords.size > words.size) lineAccumulator.appendFinalizedWords(finalizedWords.subList(words.size, finalizedWords.size))
+                } else {
+                    lineAccumulator.rebuildLines(displayWords(), lineAccumulator.maxCharactersPerLine)
+                }
+                publishWords()
+            }
+        }
+    }
+
+    private fun needsEbookUpdate(): Boolean {
+        val change = abs(finalizedWords.size - ebookAlignedWordCount)
+        return finalizedWords.isNotEmpty() && change >= if (isProducingTranscript) EBOOK_MIN_NEW_WORDS else 1
     }
 
     // MARK: - Produktion
@@ -431,6 +586,7 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
         productionStartLocalTime = start
         productionThroughLocalTime = start
         isProducingTranscript = true
+        _isTranscriptionStalled.value = false
 
         productionJob = scope.launch {
             // Hintergrund-Vorproduktion pausiert, solange der Teleprompter selbst produziert.
@@ -453,6 +609,8 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
                     through = max(through, batch.processedThrough)
                     if (batch.isFinalBatch) sawFinalBatch = true
                     productionThroughLocalTime = through
+                    if (through - start >= TranscriptRetryGate.PROGRESS_SECONDS) retryGate.recordProgress()
+                    refreshTeleprompterReadiness()
                     if (through - segmentStart >= PlayerTranscriptLibrary.TRANSCRIPT_PERSIST_INTERVAL_SECONDS) {
                         persistProducedSegment(segmentStart, through, pending.toList(), bookId, trackIndex, localeId)
                         pending.clear()
@@ -472,6 +630,11 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
                 if (completed && !sawWords && _transcriptLines.value.isEmpty()) {
                     scope.launch { failTeleprompterSession(PlayerLiveTranscriptionError.transcriptionProgressStalled, generation) }
                 }
+                if (completed && (end == null || through >= end - 1)) {
+                    retryGate.recordProgress()
+                } else {
+                    productionDidFail(runId, generation)
+                }
                 if (end != null && completed) {
                     scope.launch { if (productionRunId == runId) startProduction(end, generation) }
                 }
@@ -485,6 +648,7 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
                     persistProducedSegment(segmentStart, through, pending.toList(), bookId, trackIndex, localeId)
                 }
                 Log.w(TAG, "read along production failed", t)
+                productionDidFail(runId, generation)
                 // Nur melden, wenn nichts angezeigt werden kann — sonst läuft der Cache-Teil weiter.
                 if (_transcriptLines.value.isEmpty() && sessionIsCurrent(generation)) {
                     val message = userMessage(t)
@@ -494,9 +658,24 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
                 PlayerTranscriptLibrary.endPriorityWork()
                 if (productionRunId == runId && sessionIsCurrent(generation) && activeContext?.trackIndex == trackIndex) {
                     isProducingTranscript = false
+                    refreshTeleprompterReadiness()
+                    updateEbookDisplay()
                 }
             }
         }
+    }
+
+    private fun productionDidFail(runId: Int, generation: Int) {
+        if (productionRunId != runId || !sessionIsCurrent(generation)) return
+        retryGate.recordFailure(now())
+    }
+
+    private fun now(): Double = SystemClock.elapsedRealtime() / 1000.0
+
+    /** Hörstelle abgedeckt? Die letzte Sekunde des Tracks zählt mit (wie `firstUncoveredTime`). */
+    private fun isCovered(local: Double): Boolean {
+        val cache = trackCache ?: return false
+        return cache.covers(local) || cache.firstUncoveredTime(local, activeTrackDuration) == null
     }
 
     /** iOS: `appendProducedWords` — Normalfall anhängen, sonst einsortieren und neu umbrechen. */
@@ -520,9 +699,11 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
             lineAccumulator.appendFinalizedWords(mapped)
         } else {
             finalizedWords = TranscriptWordMerge.mergedByTime(finalizedWords + mapped)
-            lineAccumulator.rebuildLines(finalizedWords, lineAccumulator.maxCharactersPerLine)
+            wordsEpoch += 1
+            lineAccumulator.rebuildLines(displayWords(), lineAccumulator.maxCharactersPerLine)
         }
         publishWords()
+        updateEbookDisplay()
     }
 
     /** iOS: `persistProducedSegment` — mit den beim Produktionsstart eingefangenen Werten. */
@@ -565,7 +746,25 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
                     if (!sessionIsCurrent(generation)) return@launch
                     val fresh = PlaybackTranscription.makeTranscriptionAudioContext(player) ?: return@launch
                     if (!sessionIsCurrent(generation)) return@launch
-                    activateTrack(fresh.copy(localeIdentifier = context.localeIdentifier), generation)
+                    // Bisher nur Untertitel, dieser Track hat keine: jetzt doch mit eigener Erkennung.
+                    val hasSubtitles = withContext(Dispatchers.IO) { SubtitleLibrary.localFileFor(fresh.assetFile) } != null
+                    if (hasSubtitles && activateTrack(fresh.copy(localeIdentifier = context.localeIdentifier), generation, subtitlesOnly = true)) return@launch
+                    val model = activeModel
+                    if (model == null) {
+                        activeTrackKey = PlaybackTranscription.transcriptionTrackKey(player)
+                        resetTranscriptContent()
+                        try {
+                            startRecognition(fresh, PlaybackTranscription.resolvedTranscriptionLanguageTag(player), generation)
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            failTeleprompterSession(userMessage(t), generation)
+                        } finally {
+                            if (sessionIsCurrent(generation)) _isPreparing.value = false
+                        }
+                    } else {
+                        activateTrack(fresh.copy(localeIdentifier = recognitionLocale), generation)
+                    }
                 } finally {
                     isActivatingTrack = false
                 }
@@ -573,15 +772,20 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
             return
         }
         val playbackLocal = PlaybackTranscription.localPlaybackSeconds(player, context.trackGlobalOffset)
-        val cache = trackCache ?: return
+        if (trackCache == null) return
         if (!TranscriptFollowPolicy.shouldRestartProduction(
                 playbackLocal = playbackLocal,
-                covered = cache.covers(playbackLocal),
+                covered = isCovered(playbackLocal),
                 isProducing = isProducingTranscript,
                 productionStart = productionStartLocalTime,
                 productionThrough = productionThroughLocalTime,
             )
         ) return
+        // Gescheiterte Erkennung nicht mit jedem Tick neu ansetzen.
+        if (activeModel == null || !retryGate.mayStart(now())) {
+            _isTranscriptionStalled.value = activeModel != null
+            return
+        }
         startProduction(playbackLocal - PRE_ROLL_SECONDS, generation)
     }
 
@@ -595,6 +799,8 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
         trackCache = null
         activeContext = null
         activeTrackKey = null
+        ebookIndex = null
+        resetEbookDisplay()
         productionStartLocalTime = 0.0
         productionThroughLocalTime = 0.0
     }
@@ -628,6 +834,9 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
     }
 
     private fun handlePlaybackTick() {
+        val position = player.globalPosition.value
+        if (abs(position - lastTickPosition) > TranscriptRetryGate.JUMP_SECONDS) retryGate.allowOneAttempt()
+        lastTickPosition = position
         followPlaybackPosition()
         refreshTeleprompterReadiness()
         if (pendingStartupSyncTicks > 0) {
@@ -637,8 +846,10 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
     }
 
     private fun resetTranscriptContent() {
+        resetEbookDisplay()
         finalizedWords = emptyList()
         lineAccumulator.reset()
+        _isTranscriptionStalled.value = false
         _transcriptLines.value = emptyList()
         _isTeleprompterReady.value = false
         reflowFontSize = 0.0
@@ -657,10 +868,16 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
             return
         }
         val playback = PlaybackTranscription.livePosition(player)
-        val lines = _transcriptLines.value
-        val progressEnd = finalizedWords.lastOrNull()?.globalEnd ?: 0.0
-        val ready = lines.isNotEmpty() &&
-            (progressEnd >= playback - 1 || lines.any { it.globalStart <= playback && it.globalEnd >= playback })
+        val local = playback - (activeContext?.trackGlobalOffset ?: 0.0)
+        val ready = _transcriptLines.value.isNotEmpty() && TranscriptReadinessPolicy.isReady(
+            playback = local,
+            covered = isCovered(local),
+            isProducing = isProducingTranscript,
+            runStart = productionStartLocalTime,
+            runThrough = productionThroughLocalTime,
+            wasReady = _isTeleprompterReady.value && readyRunId == productionRunId,
+        )
+        if (ready) readyRunId = productionRunId
         if (ready == _isTeleprompterReady.value) return
         _isTeleprompterReady.value = ready
         if (ready) syncTeleprompterToPlayback(playback)
@@ -678,7 +895,7 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
             lineAccumulator.maxCharactersPerLine = limit
             return
         }
-        lineAccumulator.rebuildLines(finalizedWords, limit)
+        lineAccumulator.rebuildLines(displayWords(), limit)
         publishWords()
     }
 
@@ -702,6 +919,8 @@ class PlayerLiveTranscriptionController private constructor(private val appConte
     companion object {
         private const val TAG = "ReadAlong"
         const val PRE_ROLL_SECONDS = 4.0
+        private const val EBOOK_MIN_NEW_WORDS = 40
+        private const val EBOOK_MIN_PAUSE_MS = 2_000L
 
         @Volatile private var instance: PlayerLiveTranscriptionController? = null
 

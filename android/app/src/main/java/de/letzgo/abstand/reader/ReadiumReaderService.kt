@@ -4,6 +4,7 @@ package de.letzgo.abstand.reader
 
 import android.content.Context
 import de.letzgo.abstand.data.AbsEbookFormat
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.EbookReadAlongIndex
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.store.EbookLocalStore
@@ -39,8 +40,8 @@ import java.io.File
 /** iOS: `ReadiumReaderError`. */
 class ReadiumReaderException(message: String) : Exception(message) {
     companion object {
-        fun invalidFile() = ReadiumReaderException("The eBook file could not be opened.")
-        fun formatNotSupported() = ReadiumReaderException("This file format is not supported.")
+        fun invalidFile() = ReadiumReaderException(tr("The eBook file could not be opened."))
+        fun formatNotSupported() = ReadiumReaderException(tr("This file format is not supported."))
     }
 }
 

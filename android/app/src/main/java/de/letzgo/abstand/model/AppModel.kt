@@ -52,6 +52,9 @@ class AppModel(context: Context) {
     /** Bücher-Katalog/Browse (iOS: Katalog-Teile von `AppModel`). */
     val catalog = CatalogStore(this).also { participants.add(it) }
 
+    /** Playlists, Sammlungen ändern, Durchspielen (iOS: `PlaylistStore`). */
+    val playlists = PlaylistStore(this).also { register(it) }
+
     /**
      * Player-/Download-Verdrahtung (iOS: `AppModel.player` + Wiedergabe-/Download-Teile von `AppModel`).
      * Setzt [playbackLauncher], [downloadStatus] und `podcasts.actions`; `attach()` in `Application.onCreate`.
@@ -62,6 +65,12 @@ class AppModel(context: Context) {
         downloadStatus = it.downloads
         podcasts.actions = it.podcastActions
     }
+
+    /** Warteschlange „Als Nächstes“, nächster Band / nächste Folge, Vorabladen (iOS: `UpNextStore`). */
+    val upNext = UpNextStore(this).also { register(it) }
+
+    /** Ganze Playlist, Sammlung oder Reihe laden und einreihen. */
+    val titleLists = TitleListActions(this)
 
     /** Teilnehmer für Bootstrap-/Session-Lebenszyklus anmelden (Reihenfolge = Aufrufreihenfolge). */
     fun register(participant: SessionParticipant) {

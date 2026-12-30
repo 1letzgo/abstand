@@ -6,6 +6,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.automirrored.outlined.List
@@ -64,12 +66,15 @@ object SF {
     val characterBookClosed = Icons.Outlined.Spellcheck
     val chartBar = Icons.Outlined.BarChart
     val chartBarFill = Icons.Filled.BarChart
+    val cast = Icons.Outlined.Cast
+    val castConnected = Icons.Outlined.CastConnected
     val checkmark = Icons.Filled.Check
     val checkmarkCircle = Icons.Outlined.CheckCircle
     val checkmarkCircleFill = Icons.Filled.CheckCircle
     val chevronDown = Icons.Filled.KeyboardArrowDown
     val chevronLeft = Icons.AutoMirrored.Filled.KeyboardArrowLeft
     val chevronRight = Icons.AutoMirrored.Filled.KeyboardArrowRight
+    val chevronUp = Icons.Filled.KeyboardArrowUp
     val chevronUpChevronDown = Icons.Filled.UnfoldMore
     val circle = Icons.Outlined.Circle
     val circleDashed = Icons.Outlined.RadioButtonUnchecked
@@ -108,6 +113,7 @@ object SF {
     val line3Horizontal = Icons.Outlined.Menu
     val line3HorizontalDecreaseCircle = Icons.Outlined.FilterAlt
     val line3HorizontalDecreaseCircleFill = Icons.Filled.FilterAlt
+    val iphoneRadiowavesLeftAndRight = Icons.Outlined.Vibration
     val link = Icons.Outlined.Link
     val listBullet = Icons.AutoMirrored.Outlined.List
     val listBulletBelowRectangle = Icons.AutoMirrored.Outlined.ListAlt
@@ -125,6 +131,7 @@ object SF {
     val paintbrushFill = Icons.Filled.Brush
     val paintpaletteFill = Icons.Filled.Palette
     val pauseFill = Icons.Filled.Pause
+    val musicNoteList = Icons.AutoMirrored.Outlined.QueueMusic
     val pencil = Icons.Outlined.Edit
     val person2Fill = Icons.Filled.People
     val person2Slash = Icons.Outlined.PersonOff
@@ -142,6 +149,7 @@ object SF {
     val playCircleFill = Icons.Filled.PlayCircle
     val playFill = Icons.Filled.PlayArrow
     val plus = Icons.Outlined.Add
+    val phone = Icons.Outlined.PhoneAndroid
     val plusCircle = Icons.Outlined.AddCircleOutline
     val plusCircleFill = Icons.Filled.AddCircle
     val plusRectangleOnRectangle = Icons.Outlined.LibraryAdd
@@ -165,6 +173,7 @@ object SF {
     val textBookClosed = Icons.Outlined.ImportContacts
     val textBookClosedFill = Icons.Filled.ImportContacts
     val textBubble = Icons.Outlined.ChatBubbleOutline
+    val textInsert = Icons.AutoMirrored.Outlined.PlaylistPlay
     val textMagnifyingglass = Icons.AutoMirrored.Outlined.ManageSearch
     val textPage = Icons.AutoMirrored.Outlined.Article
     val textQuote = Icons.Outlined.FormatQuote
@@ -175,6 +184,7 @@ object SF {
     val trash = Icons.Outlined.Delete
     val trayFull = Icons.Outlined.Inbox
     val waveform = Icons.Filled.GraphicEq
+    val wifi = Icons.Outlined.Wifi
     val xmark = Icons.Outlined.Close
     val xmarkCircle = Icons.Outlined.Cancel
     val xmarkCircleFill = Icons.Filled.Cancel
@@ -229,7 +239,7 @@ object SF {
             "line.3.horizontal.decrease.circle.fill" to line3HorizontalDecreaseCircleFill, "link" to link,
             "list.bullet" to listBullet, "list.bullet.below.rectangle" to listBulletBelowRectangle, "list.star" to listStar,
             "lock.fill" to lockFill, "lock.open.fill" to lockOpenFill, "lock.rotation" to lockRotation,
-            "magnifyingglass" to magnifyingglass, "mic" to mic, "mic.fill" to micFill, "minus" to minus,
+            "magnifyingglass" to magnifyingglass, "mic" to mic, "mic.fill" to micFill, "minus" to minus, "music.note.list" to musicNoteList,
             "minus.circle" to minusCircle, "minus.circle.fill" to minusCircleFill, "moon" to moon,
             "paintbrush.fill" to paintbrushFill, "paintpalette.fill" to paintpaletteFill, "pause.fill" to pauseFill,
             "pencil" to pencil, "person.2.fill" to person2Fill, "person.2.slash" to person2Slash,
@@ -250,7 +260,7 @@ object SF {
             "text.magnifyingglass" to textMagnifyingglass, "text.page" to textPage, "text.quote" to textQuote,
             "text.word.spacing" to textWordSpacing, "textformat.size.larger" to textformatSizeLarger,
             "textformat.size.smaller" to textformatSizeSmaller, "translate" to translate, "trash" to trash,
-            "tray.full" to trayFull, "waveform" to waveform, "xmark" to xmark, "xmark.circle" to xmarkCircle,
+            "tray.full" to trayFull, "waveform" to waveform, "wifi" to wifi, "xmark" to xmark, "xmark.circle" to xmarkCircle,
             "xmark.circle.fill" to xmarkCircleFill,
         )
     }

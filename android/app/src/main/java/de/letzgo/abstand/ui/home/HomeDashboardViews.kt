@@ -1,9 +1,17 @@
 package de.letzgo.abstand.ui.home
 
+import de.letzgo.abstand.model.HomeServerNotice
+import de.letzgo.abstand.ui.components.AbstandTextButton
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.Row
+import de.letzgo.abstand.ui.components.AbstandGroupedCard
+import androidx.compose.ui.unit.dp
 import de.letzgo.abstand.data.AbsStartShelfMergedRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.Theme
+import de.letzgo.abstand.ui.player.UpNextDestination
 import de.letzgo.abstand.ui.AppType
 import androidx.compose.material3.Text
 import androidx.compose.ui.semantics.semantics
@@ -82,6 +90,14 @@ fun HomeTabRoot(model: AppModel = AppModel.shared) {
     val offlineAuto by session.offlineHomeModeAuto.collectAsState()
     val offline = offlineManual || offlineAuto
     val username by session.sessionUsername.collectAsState()
+    val queue by model.upNext.queue.collectAsState()
+    val isLoggedIn by session.isLoggedIn.collectAsState()
+    val isServerReachable by session.isServerReachable.collectAsState()
+    val isServerSilent by session.serverWatcher.isSilent.collectAsState()
+    val isCheckingServer by session.serverWatcher.isChecking.collectAsState()
+    val downloadedIds by model.catalog.downloadedItemIds.collectAsState()
+    val notice = HomeServerNotice.of(isLoggedIn, offlineManual, offlineAuto, isServerSilent, isServerReachable, downloadedIds.isNotEmpty())
+    val navigator = LocalTabNavigator.current
     var showOfflineConfirmation by remember { mutableStateOf(false) }
 
     // iOS: `.task(id: sessionUserId-isAppBootstrapInProgress)` → `probeServerConnectionIfNeeded`.
@@ -124,12 +140,18 @@ fun HomeTabRoot(model: AppModel = AppModel.shared) {
         listState = listState,
         fullBleed = true,
         actions = {
+            if (queue.isNotEmpty()) {
+                AbstandIconButton(SF.listBullet, tr("Up next"), onClick = { navigator?.push(UpNextDestination) }, tint = Theme.palette.textSecondary)
+            }
             HomeGoOfflineToolbarButton(offline) {
                 if (offline) session.exitOfflineHomeUI() else showOfflineConfirmation = true
             }
         },
         onRefresh = { home.refreshStartTabPullToRefresh() },
     ) {
+        if (notice != null) item(key = "server-notice") {
+            HomeServerNoticeCard(notice, isCheckingServer, onRetry = session.serverWatcher::checkNow)
+        }
         when {
             isRestoring -> item(key = "bootstrap") {
                 // Kurz leer halten, bis die lokal rekonstruierten Regale atomar vorliegen.
@@ -150,10 +172,10 @@ fun HomeTabRoot(model: AppModel = AppModel.shared) {
 
     if (showOfflineConfirmation) {
         AbstandDialog(
-            title = "Enable offline mode?",
+            title = tr("Enable offline mode?"),
             onDismiss = { showOfflineConfirmation = false },
-            message = "The server connection will be paused. You can only play downloaded content. Progress syncs when you go back online.",
-            confirmLabel = "Go offline",
+            message = tr("The server connection will be paused. You can only play downloaded content. Progress syncs when you go back online."),
+            confirmLabel = tr("Go offline"),
             dismissOnConfirm = false,
             onConfirm = {
                 showOfflineConfirmation = false
@@ -168,7 +190,7 @@ fun HomeTabRoot(model: AppModel = AppModel.shared) {
 private fun HomeGoOfflineToolbarButton(offline: Boolean, onClick: () -> Unit) {
     AbstandIconButton(
         if (offline) SF.icloudSlash else SF.icloud,
-        if (offline) "Go online" else "Go offline",
+        if (offline) tr("Go online") else tr("Go offline"),
         onClick = onClick,
         tint = if (offline) Theme.accent else Theme.palette.textSecondary,
     )
@@ -177,27 +199,29 @@ private fun HomeGoOfflineToolbarButton(offline: Boolean, onClick: () -> Unit) {
 /** iOS: `startDashboardShelfContent` — Continue listening als Hero-Karten, sonst Kompaktkarten. */
 @Composable
 private fun StartDashboardShelf(shelf: AbsStartShelfSection) {
+    // Regale kommen auch aus dem Speicher: Titel erst hier in der aktuellen Sprache bilden.
+    val title = AbsStartShelfLocalization.displayTitle(shelf.category, shelf.displayTitle)
     val rowPadding = PaddingValues(horizontal = AppTheme.Layout.tabPaddingH)
     val titleModifier = Modifier.padding(horizontal = AppTheme.Layout.tabPaddingH)
     if (shelf.category == HomeShelfLogic.homeContinueCategory) {
         Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.sectionSpacing)) {
             if (shelf.hasBooks || shelf.hasPodcastEpisodes) {
                 Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing)) {
-                    TabContentSectionTitle(shelf.displayTitle, titleModifier)
+                    TabContentSectionTitle(title, titleModifier)
                     // iOS: „Continue listening“ als große Hero-Karten.
                     ContinueListeningHeroCarousel(shelf, rowPadding)
                 }
             }
             if (shelf.hasAuthors) {
                 Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing)) {
-                    TabContentSectionTitle(shelf.displayTitle, titleModifier)
+                    TabContentSectionTitle(title, titleModifier)
                     HomeAuthorsCompactCarousel(shelf.authors, rowPadding)
                 }
             }
         }
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing)) {
-            TabContentSectionTitle(shelf.displayTitle, titleModifier)
+            TabContentSectionTitle(title, titleModifier)
             if (shelf.hasBooks) {
                 HomeBooksCompactCarousel(shelf.books, rowPadding, usesEbookProgressDisplay = shelf.category == HomeShelfLogic.continueEbooksCategory)
             }
@@ -299,10 +323,10 @@ private fun HomeSeriesCompactCarousel(series: List<AbsLibrarySeriesListItem>, co
         Column(Modifier.width(width)) {
             HomeEntityCompactCard(
                 title = item.name,
-                subtitleLabel = if (authors.isEmpty()) "Books" else "Author",
+                subtitleLabel = if (authors.isEmpty()) tr("Books") else tr("Author"),
                 subtitle = if (authors.isEmpty()) (if (count > 0) "$count" else "—") else authors,
                 footer = booksCountLabel(count),
-                accessibilityHint = "Opens series details.",
+                accessibilityHint = tr("Opens series details."),
                 onOpen = { navigator?.push(SeriesDestination(item.id, item.name)) },
             ) {
                 if (coverId != null) SquareCoverImage(itemId = coverId, tint = coverTint(coverId)) else HomeEntityCoverPlaceholder(SF.booksVerticalFill)
@@ -319,10 +343,10 @@ private fun HomeAuthorsCompactCarousel(authors: List<AbsAuthorShelfEntity>, cont
         Column(Modifier.width(width)) {
             HomeEntityCompactCard(
                 title = author.name,
-                subtitleLabel = "Books",
+                subtitleLabel = tr("Books"),
                 subtitle = author.numBooks?.toString() ?: "—",
                 footer = booksCountLabel(author.numBooks),
-                accessibilityHint = "Opens author details.",
+                accessibilityHint = tr("Opens author details."),
                 onOpen = { navigator?.push(AuthorDestination(author.id, author.name)) },
             ) {
                 if (author.hasAuthorImage) AuthorImage(author.id) else HomeEntityCoverPlaceholder(SF.personFill)
@@ -338,9 +362,9 @@ private fun HomeAuthorsCoverCardCarousel(authors: List<AbsAuthorShelfEntity>, co
     HomeCoverCardCarousel(authors, { it.id }, contentPadding) { author, width ->
         HomeEntityCoverCard(
             title = author.name,
-            detailLabel = "Books",
+            detailLabel = tr("Books"),
             detailValue = author.numBooks?.toString() ?: "—",
-            accessibilityHint = "Opens author details.",
+            accessibilityHint = tr("Opens author details."),
             cardWidth = width,
             onOpen = { navigator?.push(AuthorDestination(author.id, author.name)) },
         ) {
@@ -366,9 +390,9 @@ private fun LazyItemScope.HomeSectionEmptyState(category: String, offline: Boole
         else -> AbsStartShelfLocalization.displayTitle(category, "")
     }
     val description = if (offline) {
-        "Titles you're currently playing will appear here once downloaded."
+        tr("Titles you're currently playing will appear here once downloaded.")
     } else {
-        "Content for this shelf appears when your server provides it."
+        tr("Content for this shelf appears when your server provides it.")
     }
     AbstandEmptyScreen(
         title = label,
@@ -383,12 +407,12 @@ private fun LazyItemScope.HomeSectionEmptyState(category: String, offline: Boole
 private fun LazyItemScope.HomeAllShelvesDisabledState() {
     val navigator = LocalTabNavigator.current
     AbstandEmptyScreen(
-        title = "All shelves are off",
+        title = tr("All shelves are off"),
         icon = SF.gearshape2,
-        description = "Open Settings → Appearance → Home to turn shelves back on.",
+        description = tr("Open Settings → Appearance → Home to turn shelves back on."),
         modifier = Modifier.fillParentMaxHeight(EmptyStateParentFraction),
         actions = {
-            AbstandProminentButton("Home settings", onClick = { navigator?.push(HomeShelvesSettingsDestination) })
+            AbstandProminentButton(tr("Home settings"), onClick = { navigator?.push(HomeShelvesSettingsDestination) })
         },
     )
 }
@@ -398,3 +422,21 @@ private const val EmptyStateParentFraction = 0.8f
 
 /** Stabiler Schlüssel eines Home-Regals (Listen-Key und Pill-ID). */
 private fun homeShelfKey(shelf: AbsStartShelfSection): String = "${shelf.category}-${shelf.id}"
+
+/** iOS: `HomeServerNoticeCard` — sagt, dass der Server fehlt, und lässt sofort neu prüfen. */
+@Composable
+private fun HomeServerNoticeCard(notice: HomeServerNotice, isChecking: Boolean, onRetry: () -> Unit) {
+    AbstandGroupedCard(Modifier.padding(horizontal = AppTheme.Layout.tabPaddingH)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(SF.icloudSlash, contentDescription = null, tint = Theme.accent)
+            Text(
+                when (notice) {
+                    HomeServerNotice.usingDownloads -> tr("Server not reachable. You are listening to your downloads.")
+                    HomeServerNotice.unreachable -> tr("Server not reachable. The app keeps trying to connect.")
+                },
+                style = AppType.bodyMedium, color = Theme.palette.textPrimary, modifier = Modifier.weight(1f),
+            )
+            AbstandTextButton(tr("Try again"), onRetry, enabled = !isChecking, compact = true, color = Theme.accent)
+        }
+    }
+}

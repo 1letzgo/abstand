@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.PlayerWiring
 import de.letzgo.abstand.player.PlaybackSkipDefaults
 import de.letzgo.abstand.ui.AppTheme
@@ -81,7 +82,7 @@ data class MiniPlayerSnapshot(
 ) {
     /** iOS: `FloatingPlayerChromeController.refresh` — sichtbar nur mit geladenem Titel. */
     val chromeVisible: Boolean
-        get() = activeBookId != null && primaryLine.isNotBlank() && primaryLine != "Loading…"
+        get() = activeBookId != null && primaryLine.isNotBlank() && primaryLine != tr("Loading…")
 
     companion object {
         val hidden = MiniPlayerSnapshot(null, "", null, false, false, false, PlaybackSkipDefaults.backwardSeconds)
@@ -108,11 +109,11 @@ fun rememberMiniPlayerSnapshot(wiring: PlayerWiring): MiniPlayerSnapshot {
     val connecting = isBuffering || preparing
     val showTitle = remember(b.id, episodeId) { wiring.podcastEpisodeForActivePlayback()?.showTitle }
     val primary = remember(b, showTitle) { playerDashTitleLine(b, showTitle) }.let { line ->
-        if (line.isNotBlank() && line != "—" && line != "…") line else if (connecting) "Loading…" else ""
+        if (line.isNotBlank() && line != "—" && line != "…") line else if (connecting) tr("Loading…") else ""
     }
     // Ohne bekannte Dauer (Restore lädt noch) keine Restzeit — sonst kurz „< 1 min“.
     val subtitle = when {
-        connecting -> "Loading…"
+        connecting -> tr("Loading…")
         total <= 0 -> ""
         else -> formatPlaybackDurationShortHuman(remainingMinutes * 60.0 + REMAINING_ROUNDING_SECONDS)
     }
@@ -221,11 +222,11 @@ private fun MiniPlayerBar(snapshot: MiniPlayerSnapshot, wiring: PlayerWiring, mo
                         Modifier
                             .weight(1f)
                             .heightIn(min = MiniPlayerMetrics.rowMinHeight)
-                            .clickable(onClickLabel = "Shows the full player") { wiring.openNowPlaying() }
+                            .clickable(onClickLabel = tr("Shows the full player")) { wiring.openNowPlaying() }
                             .semantics {
-                                contentDescription = "Open now playing"
+                                contentDescription = tr("Open now playing")
                                 // Barrierefreie Alternative zum Wischen / Lange-Drücken.
-                                customActions = listOf(CustomAccessibilityAction("Stop playback") { stopPlayback(); true })
+                                customActions = listOf(CustomAccessibilityAction(tr("Stop playback")) { stopPlayback(); true })
                             },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -242,7 +243,7 @@ private fun MiniPlayerBar(snapshot: MiniPlayerSnapshot, wiring: PlayerWiring, mo
                             }
                             // iOS: Kontextmenü am Cover → „Stop playback“.
                             AbstandMenu(menuOpen, { menuOpen = false }) {
-                                item("Stop playback", { stopPlayback() }, icon = SF.xmarkCircle, destructive = true)
+                                item(tr("Stop playback"), { stopPlayback() }, icon = SF.xmarkCircle, destructive = true)
                             }
                         }
                         Column(
@@ -293,7 +294,7 @@ private fun MiniPlayerSwipeBackground(direction: SwipeToDismissBoxValue) {
             horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.inlineSpacing),
         ) {
             Icon(SF.xmarkCircle, contentDescription = null, tint = scheme.onSurfaceVariant)
-            Text("Stop", style = AppType.labelLarge, color = scheme.onSurfaceVariant)
+            Text(tr("Stop"), style = AppType.labelLarge, color = scheme.onSurfaceVariant)
         }
     }
 }
@@ -314,7 +315,7 @@ private fun MiniTransport(snapshot: MiniPlayerSnapshot, wiring: PlayerWiring) {
             Modifier
                 .size(MiniPlayerMetrics.accessoryPlayWidth + AppTheme.Layout.stackSpacing, MiniPlayerMetrics.accessoryTransportSide)
                 .clickable(enabled = snapshot.canTogglePlayback) { wiring.player.togglePlayPause() }
-                .semantics { contentDescription = if (snapshot.isPlaying) "Pause" else "Play" },
+                .semantics { contentDescription = if (snapshot.isPlaying) tr("Pause") else tr("Play") },
             contentAlignment = Alignment.Center,
         ) {
             Box(
@@ -350,7 +351,7 @@ private fun MiniProgressLine(wiring: PlayerWiring, modifier: Modifier = Modifier
     val fraction = if (total > 0) (position / total).coerceIn(0.0, 1.0).toFloat() else 0f
     AbstandProgressBar(
         fraction.toDouble(), modifier, height = MiniPlayerMetrics.accessoryProgressHeight, shape = RectangleShape,
-        contentDescription = "Playback progress",
+        contentDescription = tr("Playback progress"),
     )
 }
 

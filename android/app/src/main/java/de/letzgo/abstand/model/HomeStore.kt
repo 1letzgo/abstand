@@ -15,6 +15,7 @@ import de.letzgo.abstand.data.ContinueRefreshAttemptResult
 import de.letzgo.abstand.data.Keys
 import de.letzgo.abstand.data.Prefs
 import de.letzgo.abstand.data.swiftTrim
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.store.ActiveLibraryIdsStore
 import de.letzgo.abstand.reader.EbookProgressRules
 import de.letzgo.abstand.store.EbookLocalStore
@@ -305,7 +306,7 @@ class HomeStore internal constructor(private val model: AppModel) : SessionParti
             val c = session.client
             if (c == null) {
                 applyCachedStartDashboard()
-                if (forPullToRefresh) session.setErrorMessage("Not connected to the server.")
+                if (forPullToRefresh) session.setErrorMessage(tr("Not connected to the server."))
                 return result
             }
             if (!forPullToRefresh && !session.isNetworkReachable.value) {

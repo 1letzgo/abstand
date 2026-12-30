@@ -1,5 +1,9 @@
 package de.letzgo.abstand.data
 
+import de.letzgo.abstand.logic.OfflineListeningLog
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trCount
+import de.letzgo.abstand.l10n.trKey
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -18,14 +22,14 @@ import java.util.Locale
 
 /** iOS: `formatPlaybackDurationShortHuman` (AppTheme.swift). */
 fun formatPlaybackDurationShortHuman(seconds: Double): String {
-    if (!seconds.isFinite() || seconds < 0) return "< 1 min"
+    if (!seconds.isFinite() || seconds < 0) return tr("< 1 min")
     val s = seconds.roundedSwift().toLong()
     val h = s / 3600
     val m = (s % 3600) / 60
-    if (h == 0L && m == 0L) return "< 1 min"
+    if (h == 0L && m == 0L) return tr("< 1 min")
     val parts = mutableListOf<String>()
-    if (h > 0) parts.add(if (h == 1L) "1 hr" else "$h hrs")
-    if (m > 0) parts.add(if (m == 1L) "1 min" else "$m min")
+    if (h > 0) parts.add(trCount(h.toInt(), "%d hr", "%d hrs"))
+    if (m > 0) parts.add(trCount(m.toInt(), "%d min", "%d min"))
     return parts.joinToString(" ")
 }
 
@@ -39,16 +43,16 @@ fun relativeShortEnglish(millis: Long, nowMillis: Long = System.currentTimeMilli
     val past = !then.isAfter(now)
     val (a, b) = if (past) then to now else now to then
     fun phrase(n: Long, unit: String, plural: String = unit): String {
-        val u = if (n == 1L) unit else plural
-        return if (past) "$n $u ago" else "in $n $u"
+        val u = tr(if (n == 1L) unit else plural)
+        return if (past) tr("%1\$s %2\$s ago", n, u) else tr("in %1\$s %2\$s", n, u)
     }
-    ChronoUnit.YEARS.between(a, b).takeIf { it > 0 }?.let { return phrase(it, "yr.") }
-    ChronoUnit.MONTHS.between(a, b).takeIf { it > 0 }?.let { return phrase(it, "mo.") }
-    ChronoUnit.WEEKS.between(a, b).takeIf { it > 0 }?.let { return phrase(it, "wk.") }
-    ChronoUnit.DAYS.between(a, b).takeIf { it > 0 }?.let { return phrase(it, "day", "days") }
-    ChronoUnit.HOURS.between(a, b).takeIf { it > 0 }?.let { return phrase(it, "hr.") }
-    ChronoUnit.MINUTES.between(a, b).takeIf { it > 0 }?.let { return phrase(it, "min.") }
-    return phrase(ChronoUnit.SECONDS.between(a, b), "sec.")
+    ChronoUnit.YEARS.between(a, b).takeIf { it > 0 }?.let { return phrase(it, trKey("yr.")) }
+    ChronoUnit.MONTHS.between(a, b).takeIf { it > 0 }?.let { return phrase(it, trKey("mo.")) }
+    ChronoUnit.WEEKS.between(a, b).takeIf { it > 0 }?.let { return phrase(it, trKey("wk.")) }
+    ChronoUnit.DAYS.between(a, b).takeIf { it > 0 }?.let { return phrase(it, trKey("day"), trKey("days")) }
+    ChronoUnit.HOURS.between(a, b).takeIf { it > 0 }?.let { return phrase(it, trKey("hr.")) }
+    ChronoUnit.MINUTES.between(a, b).takeIf { it > 0 }?.let { return phrase(it, trKey("min.")) }
+    return phrase(ChronoUnit.SECONDS.between(a, b), trKey("sec."))
 }
 
 // MARK: - Listening sessions (`GET /api/me/listening-sessions`)
@@ -256,8 +260,8 @@ data class AbsAdminUserDetail(
 
     fun lastSeenCaption(nowMillis: Long = System.currentTimeMillis()): String {
         val ms = lastSeen
-        if (ms == null || ms <= 0) return "Never signed in"
-        return "● Last seen ${relativeShortEnglish(ms, nowMillis)}"
+        if (ms == null || ms <= 0) return tr("Never signed in")
+        return tr("● Last seen %1\$s", relativeShortEnglish(ms, nowMillis))
     }
 
     val mediaProgressSorted: List<AbsAdminMediaProgressRow>
@@ -341,7 +345,7 @@ data class AbsAdminMediaProgressRow(
         }
 
     val progressCaption: String
-        get() = if (isFinished) "Finished" else "${(displayProgressFraction * 100).roundedSwift().toInt()}%"
+        get() = if (isFinished) tr("Finished") else "${(displayProgressFraction * 100).roundedSwift().toInt()}%"
 
     val durationCaption: String
         get() = "${formatPlaybackDurationShortHuman(currentTime)} / ${formatPlaybackDurationShortHuman(maxOf(duration, currentTime, 1.0))}"
@@ -836,7 +840,43 @@ data class AbsProgressPatch(
     val isFinished: Boolean? = null,
     /** E-Book-Lesefortschritt 0…1 — eigene Spalte in der Progress-Zeile, unabhängig vom Hör-Fortschritt. */
     val ebookProgress: Double? = null,
+    /** Zeitpunkt des Stands (ms seit 1970) — ohne ihn setzt der Server die Ankunftszeit ein. */
+    val lastUpdate: Long? = null,
 )
+
+/** iOS: `ABSLocalSession` — ohne Play-Session gehörte Zeit eines Titels an einem Tag. */
+@Serializable
+data class AbsLocalSession(
+    val id: String,
+    val libraryItemId: String,
+    val episodeId: String? = null,
+    val mediaType: String,
+    val displayTitle: String? = null,
+    val displayAuthor: String? = null,
+    val duration: Double,
+    val currentTime: Double,
+    val timeListening: Int,
+    val startedAt: Long,
+    val updatedAt: Long,
+    val date: String,
+    val dayOfWeek: String? = null,
+    /** 3 = lokale Datei. */
+    val playMethod: Int,
+    val mediaPlayer: String,
+)
+
+@Serializable
+data class AbsLocalSessionsRequest(val sessions: List<AbsLocalSession>, val deviceInfo: AbsPlaySessionRequest.DeviceInfo)
+
+/** iOS: `ABSLocalSessionResult`. */
+@Serializable
+data class AbsLocalSessionResult(val id: String = "", val success: Boolean = false, val error: String? = null) {
+    /** Titel oder Folge gibt es auf dem Server nicht mehr: erneutes Senden ändert nichts. */
+    val isGone: Boolean get() = !success && error.orEmpty().contains("not found", ignoreCase = true)
+}
+
+@Serializable
+data class AbsLocalSessionsResponse(val results: List<AbsLocalSessionResult> = emptyList())
 
 // MARK: - Listening stats (`GET /api/me/listening-stats`)
 
@@ -859,6 +899,27 @@ data class AbsListeningStatsResponse(
     val items: Map<String, AbsListeningStatsItemAggregate>,
     val recentSessions: List<AbsListeningStatsRecentSession>,
 ) {
+    /** iOS: `adding(_:now:)` — Hörzeit, die im Serverstand noch fehlt. */
+    fun adding(log: OfflineListeningLog, now: Long = System.currentTimeMillis()): AbsListeningStatsResponse {
+        val byDay = log.uncountedSecondsByDay
+        if (byDay.isEmpty()) return this
+        val weekdays = dayOfWeek.toMutableMap()
+        val allDays = days.toMutableMap()
+        byDay.forEach { (day, seconds) ->
+            allDays[day] = (allDays[day] ?: 0) + seconds
+            OfflineListeningLog.weekday(day)?.let { weekdays[it] = (weekdays[it] ?: 0) + seconds }
+        }
+        val merged = items.toMutableMap()
+        log.uncountedSecondsByItem.forEach { (id, seconds) ->
+            val item = merged[id]
+            merged[id] = AbsListeningStatsItemAggregate(id = id, timeListening = (item?.timeListening ?: 0) + seconds, mediaMetadata = item?.mediaMetadata)
+        }
+        return copy(
+            totalTime = totalTime + byDay.values.sum(), today = today + (byDay[OfflineListeningLog.dayKey(now)] ?: 0),
+            days = allDays, dayOfWeek = weekdays, items = merged,
+        )
+    }
+
     /** Höchste Hördauer zuerst (für „Meist gehört“). */
     val itemsSortedByListeningTime: List<Pair<String, AbsListeningStatsItemAggregate>>
         get() = items.map { it.key to it.value }.filter { it.second.id.isNotEmpty() }.sortedByDescending { it.second.timeListening }
@@ -878,7 +939,10 @@ data class AbsListeningStatsResponse(
             val d = monday.plusDays(offset.toLong())
             val weekday = d.swiftWeekday()
             val jsDow = weekday - 1
-            val sec = dayOfWeek[jsDow.toString()] ?: dayOfWeek[weekday.toString()] ?: 0
+            // Audiobookshelf speichert englische Namen; Zahlen kommen von älteren Servern.
+            val name = d.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH)
+            val numeric = dayOfWeek[jsDow.toString()] ?: dayOfWeek[weekday.toString()] ?: 0
+            val sec = numeric + (dayOfWeek[name] ?: 0)
             Triple(offset.toString(), label.format(d), sec)
         }
     }
@@ -1013,9 +1077,9 @@ data class AbsListeningStatsResponse(
             val level = heatmapColorLevel(if (item.inMonth) item.seconds else 0, minValue, maxValue)
             val pretty = prettyFormatter.format(item.date)
             val a11y = when {
-                !item.inMonth -> "$pretty, outside month"
+                !item.inMonth -> tr("%1\$s, outside month", pretty)
                 item.seconds > 0 -> "$pretty, ${formatPlaybackDurationShortHuman(item.seconds.toDouble())}"
-                else -> "$pretty, no listening"
+                else -> tr("%1\$s, no listening", pretty)
             }
             AbsListeningMonthHeatmap.Cell(item.key, item.col, item.row, item.day, item.inMonth, item.seconds, level, a11y)
         }
@@ -1065,7 +1129,7 @@ data class AbsListeningStatsResponse(
         val cells = staged.map { item ->
             val level = heatmapColorLevel(item.seconds, minValue, maxValue)
             val pretty = prettyFormatter.format(item.date)
-            val a11y = if (item.seconds > 0) "$pretty, ${formatPlaybackDurationShortHuman(item.seconds.toDouble())}" else "$pretty, no listening"
+            val a11y = if (item.seconds > 0) "$pretty, ${formatPlaybackDurationShortHuman(item.seconds.toDouble())}" else tr("%1\$s, no listening", pretty)
             AbsListeningYearHeatmap.Cell(item.key, item.col, item.row, item.seconds, level, a11y)
         }
         val columnCount = (cells.maxOfOrNull { it.column } ?: 0) + 1

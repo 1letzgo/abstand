@@ -1,5 +1,6 @@
 package de.letzgo.abstand.data
 
+import de.letzgo.abstand.l10n.tr
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -63,7 +64,13 @@ data class AbsUser(
     val type: String?,
     val mediaProgress: List<AbsUserMediaProgress>?,
     val bookmarks: List<AbsAudioBookmark>?,
+    /** Serverseitige Rechte — nur was die App zum Ein- und Ausblenden braucht. */
+    val mayUpdate: Boolean? = null,
+    val mayDelete: Boolean? = null,
 ) {
+    val canUpdate: Boolean get() = mayUpdate ?: isAdmin
+    val canDelete: Boolean get() = mayDelete ?: isAdmin
+
     val normalizedType: String get() = type?.swiftTrim()?.lowercase() ?: ""
 
     /** Bearer für API-Calls: neues Access-Token bevorzugt, sonst Legacy-Token (alte Server). */
@@ -90,6 +97,8 @@ object AbsUserSerializer : SwiftObjectSerializer<AbsUser>("ABSUser") {
         type = c.stringOrNull("type"),
         mediaProgress = c.listOrNull("mediaProgress", AbsUserMediaProgressSerializer),
         bookmarks = c.listOrNull("bookmarks", AbsAudioBookmarkSerializer),
+        mayUpdate = c.tryNested("permissions")?.tryBool("update"),
+        mayDelete = c.tryNested("permissions")?.tryBool("delete"),
     )
 }
 
@@ -398,7 +407,7 @@ object AbsRecentPodcastEpisodeDTOSerializer : SwiftObjectSerializer<AbsRecentPod
         return AbsRecentPodcastEpisodeDTO(
             libraryItemId = c.tryString("libraryItemId") ?: "",
             id = c.tryString("id") ?: "",
-            title = rawTitle.ifEmpty { "Episode" },
+            title = rawTitle.ifEmpty { tr("Episode") },
             subtitle = c.tryString("subtitle"),
             description = c.tryString("description"),
             pubDate = c.tryString("pubDate"),
@@ -492,7 +501,7 @@ data class AbsPodcastRssFeedEpisodeDraft(
             for (ep in episodes) {
                 val payload = ep.toString()
                 val titleRaw = SwiftJson.anyString(ep["title"])?.swiftTrim() ?: ""
-                val title = titleRaw.ifEmpty { "Episode" }
+                val title = titleRaw.ifEmpty { tr("Episode") }
                 val subRaw = SwiftJson.anyString(ep["subtitle"])?.swiftTrim() ?: ""
                 val subtitle = subRaw.ifEmpty { null }
                 val publishedAt = int64Millis(ep["publishedAt"]) ?: int64Millis(ep["pubDate"])
@@ -670,7 +679,7 @@ data class AbsPodcastFeedPreviewEpisode(
     companion object {
         fun fromJson(ep: JsonObject, fallbackIndex: Int): AbsPodcastFeedPreviewEpisode {
             val rawTitle = AbsPodcastFeedPreview.string(ep["title"]) ?: ""
-            val resolvedTitle = rawTitle.ifEmpty { "Episode ${fallbackIndex + 1}" }
+            val resolvedTitle = rawTitle.ifEmpty { tr("Episode %1\$s", fallbackIndex + 1) }
             return AbsPodcastFeedPreviewEpisode(
                 // GUIDs fehlen in manchen Feeds — dann Index + Titel als stabiler Listenschlüssel.
                 id = AbsPodcastFeedPreview.string(ep["guid"]) ?: AbsPodcastFeedPreview.string(ep["id"])
@@ -855,7 +864,7 @@ data class AbsPodcastEpisodeListItem(
             val eid = e.id.swiftTrim()
             if (lid.isEmpty() || eid.isEmpty()) return null
             val et = e.title.swiftTrim()
-            val episodeTitle = et.ifEmpty { "Episode" }
+            val episodeTitle = et.ifEmpty { tr("Episode") }
             var show = e.podcast?.metadata?.title?.swiftTrim() ?: ""
             if (show.isEmpty() && fallbackShow != null) {
                 val t = fallbackShow.displayTitle.swiftTrim()
@@ -890,7 +899,7 @@ data class AbsPodcastEpisodeListItem(
                 libraryItemId = progress.libraryItemId,
                 libraryId = libraryId,
                 episodeId = eid,
-                episodeTitle = "Episode",
+                episodeTitle = tr("Episode"),
                 showTitle = "—",
                 authorLine = "—",
                 duration = progress.duration,

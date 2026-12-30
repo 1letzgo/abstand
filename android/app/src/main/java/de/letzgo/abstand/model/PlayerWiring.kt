@@ -1,5 +1,8 @@
 package de.letzgo.abstand.model
 
+import de.letzgo.abstand.data.AbsUser
+import de.letzgo.abstand.logic.ListeningPositionRule
+import kotlinx.coroutines.sync.Mutex
 import android.net.ConnectivityManager
 import android.util.Log
 import de.letzgo.abstand.data.AbsApiClient
@@ -17,8 +20,13 @@ import de.letzgo.abstand.data.Prefs
 import de.letzgo.abstand.data.swiftTrim
 import de.letzgo.abstand.downloads.DownloadMaintenance
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.BookDetailLogic
 import de.letzgo.abstand.player.AbstandPlaybackService
+import de.letzgo.abstand.player.AutoBrowseTree
+import de.letzgo.abstand.player.AutoFolder
+import de.letzgo.abstand.player.AutoFolderPage
+import de.letzgo.abstand.player.AutoPlaylistRef
 import de.letzgo.abstand.player.BrowseSource
 import de.letzgo.abstand.player.LocalDownloadSwitch
 import de.letzgo.abstand.player.PlaybackController
@@ -29,8 +37,12 @@ import de.letzgo.abstand.ui.formatPlaybackTime
 import de.letzgo.abstand.ui.library.LibraryPlayback
 import de.letzgo.abstand.ui.permissions.NotificationPermission
 import de.letzgo.abstand.ui.podcasts.PodcastActions
+import de.letzgo.abstand.widget.WidgetFeed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +50,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * iOS: Player-Teil von `AppModel` — `playPodcastEpisode`, `restoreLastPlayedOnLaunch`,
@@ -111,12 +124,13 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
             }
         }
         model.scope.launch { downloads.revision.collect { _revision.value += 1 } }
-        // Wieder online: Offline-Hörzeit und lokale Fortschritte nachsenden (iOS: `flushPendingOfflineListeningTime`).
+        // Neues Netz: Wiedergabe gleich fortsetzen, alles andere, sobald der Server antwortet.
+        model.scope.launch { session.isNetworkReachable.collect { if (it) player.resumeAfterNetworkLoss() } }
+        // iOS: `serverReachabilityDidChange` — Hörzeit, Fortschritt und Downloads nachholen.
         model.scope.launch {
-            var wasReachable = session.isNetworkReachable.value
-            session.isNetworkReachable.collect { reachable ->
-                if (reachable && !wasReachable) syncPendingProgressToServer()
-                wasReachable = reachable
+            session.isServerReachable.collect { reachable ->
+                // Beim Verlassen des Offline-Modus übernimmt das [onOfflineHomeModeExited].
+                if (reachable && session.mayUseServerNetwork && !session.isLeavingOfflineMode) catchUpWithServer()
             }
         }
         model.scope.launch(Dispatchers.IO) { runCatching { DownloadMaintenance.removeStaleDownloadTempFiles() } }
@@ -170,9 +184,46 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
 
     override fun clearPendingLocalProgressSync(progressKey: String) = progressStore.clearPendingLocalProgressSync(progressKey)
 
-    override val pendingOfflineListeningStorageKey: String get() = progressStore.pendingOfflineListeningStorageKey()
+    override val offlineListeningStorageKey: String get() = progressStore.offlineListeningStorageKey()
 
-    override val hasCompleteAccountScope: Boolean get() = progressStore.hasCompleteGuardScope
+    override suspend fun migrateLegacyOfflineListening() = progressStore.migrateLegacyOfflineListening()
+
+    override fun verifyServerReachable() = session.serverWatcher.verifyReachable()
+
+    // MARK: - Welche Hörposition gilt (iOS: `AppModelOffline.swift`)
+
+    private suspend fun fetchServerState(libraryItemId: String, episodeId: String?, withinMs: Long): ListeningPositionRule.ServerState? {
+        val c = session.client ?: return null
+        if (!canUseServer) return null
+        val row = withTimeoutOrNull(withinMs) {
+            try {
+                c.fetchMediaProgress(libraryItemId, episodeId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+        }
+        return row?.let(::serverState)
+    }
+
+    private fun serverState(row: AbsUserMediaProgress) = ListeningPositionRule.ServerState(row.currentTime, row.lastUpdate, row.isFinished)
+
+    override suspend fun resolvedStartPosition(libraryItemId: String, episodeId: String?, local: Double, session: Double): Double {
+        if (kotlin.math.abs(session - local) <= ListeningPositionRule.SAME_SPOT_TOLERANCE) return local
+        val key = NowPlayingState.progressKeyOf(libraryItemId, episodeId)
+        val row = progress(key)
+        // Der Abgleich beim App-Start kann die Zeile inzwischen ersetzt haben: Stelle und Zeitpunkt gehören zusammen.
+        val known = if (row == null || row.isFinished) local else row.currentTime
+        val isUnsent = key in progressStore.pendingLocalProgressSyncKeys
+        val server = fetchServerState(libraryItemId, episodeId, START_POSITION_TIMEOUT_MS)
+        return ListeningPositionRule.startPosition(known, row?.lastUpdate, isUnsent, session, server)
+    }
+
+    override suspend fun newerServerPosition(libraryItemId: String, episodeId: String?, position: Double, since: Long, lastSent: Double?): Double? {
+        if (!session.isServerReachable.value) return null
+        return ListeningPositionRule.jumpTarget(position, since, lastSent, fetchServerState(libraryItemId, episodeId, RESUME_POSITION_TIMEOUT_MS))
+    }
 
     override val accountSessionEpoch: Long get() = session.accountSessionEpoch.value
 
@@ -188,7 +239,27 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
         return downloads.downloadedEpisodes().firstOrNull { it.progressLookupKey == key }
     }
 
-    override suspend fun markPlaybackFinished(libraryItemId: String, episodeId: String?) {
+    /**
+     * iOS: `handlePlaybackCompleted` + `continuePlaylist` — zu Ende gehört: fertig markieren, dann der nächste
+     * Titel der laufenden Playlist. Ein Kapitel-Sleep-Timer endet mit dem Titel, ein Zeit-Timer läuft weiter.
+     */
+    override suspend fun handlePlaybackCompleted(libraryItemId: String, episodeId: String?) {
+        val key = NowPlayingState.progressKeyOf(libraryItemId, episodeId)
+        val sleepTimer = player.sleepTimerSnapshot()
+        val continues = sleepTimer?.chapterTarget == null && model.upNext.mayContinueAfter(key, isEpisode = episodeId != null)
+        model.upNext.rememberEndingTitle(key)
+        if (continues) player.beginTitleHandover()
+        try {
+            markPlaybackFinished(libraryItemId, episodeId)
+            // Inzwischen etwas anderes gestartet: nicht dazwischenfunken.
+            if (!continues || player.activeBook.value != null) return
+            if (model.upNext.continueAfter(key) && sleepTimer != null) player.restoreSleepTimer(sleepTimer)
+        } finally {
+            if (continues) player.endTitleHandover()
+        }
+    }
+
+    internal suspend fun markPlaybackFinished(libraryItemId: String, episodeId: String?) {
         val ep = episodeId?.swiftTrim()?.ifEmpty { null }
         val key = NowPlayingState.progressKeyOf(libraryItemId, ep)
         val storageId = if (ep == null) libraryItemId else DownloadStatusSource.storageId(libraryItemId, ep)
@@ -271,13 +342,13 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
             return
         }
         val book = resolveBook(itemId) ?: run {
-            session.setErrorMessage(if (session.offlineHomeUIActive) "Download this title to play it offline." else "Couldn't load this title.")
+            session.setErrorMessage(if (session.offlineHomeUIActive) tr("Download this title to play it offline.") else tr("Couldn't load this title."))
             return
         }
         playBook(book, autoPlay = autoPlay)
     }
 
-    private suspend fun resolveBook(itemId: String): AbsBook? {
+    internal suspend fun resolveBook(itemId: String): AbsBook? {
         model.home.startBooks.value.firstOrNull { it.id == itemId }?.let { return it }
         model.home.startShelves.value.forEach { s -> s.books.firstOrNull { it.id == itemId }?.let { return it } }
         model.catalog.lookupBookStub(itemId)?.let { return it }
@@ -295,7 +366,7 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
         }
     }
 
-    private suspend fun resolveEpisode(itemId: String, episodeId: String): AbsPodcastEpisodeListItem {
+    internal suspend fun resolveEpisode(itemId: String, episodeId: String): AbsPodcastEpisodeListItem {
         podcastEpisode(itemId, episodeId)?.let { return it }
         val key = NowPlayingState.progressKeyOf(itemId, episodeId)
         session.currentLocalLibraryStore()?.let { store -> runCatching { store.fetchPodcastEpisode(key) }.getOrNull()?.let { return it } }
@@ -304,7 +375,7 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
             libraryItemId = itemId,
             libraryId = session.resolvedPodcastLibraryId(),
             episodeId = episodeId,
-            episodeTitle = "Episode",
+            episodeTitle = tr("Episode"),
             showTitle = "—",
             authorLine = "—",
             duration = 0.0,
@@ -328,10 +399,14 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
         val offlineKey = DownloadManager.podcastEpisodeOfflineStorageId(episode)
         val local = DownloadManager.localDownloadRoot(offlineKey, downloads.downloadedIds.value)
         if (session.offlineHomeUIActive && local == null) {
-            session.setErrorMessage("Download this episode to play it offline.")
+            session.setErrorMessage(tr("Download this episode to play it offline."))
             return
         }
         val c = session.clientForOfflineLocalPlayback() ?: return
+        if (autoPlay) {
+            model.playlists.noteStarted(episode.progressLookupKey)
+            model.upNext.noteStarted(episode.progressLookupKey)
+        }
         _isPreparingPlayback.value = true
         try {
             session.setErrorMessage(null)
@@ -481,11 +556,38 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
      * nachsenden, dann jede lokal geänderte Zeile per PATCH. Keys bleiben bei Fehlern stehen.
      */
     suspend fun syncPendingProgressToServer() {
+        if (!syncingProgress.tryLock()) return
+        try {
+            syncPendingProgress()
+        } finally {
+            syncingProgress.unlock()
+        }
+    }
+
+    private val syncingProgress = Mutex()
+
+    private suspend fun syncPendingProgress() {
         // Prüft Verbindung selbst; läuft auch, wenn der Fortschritts-Sync gleich früh aussteigt.
         progressStore.flushPendingBookmarkChanges()
         val c = session.client ?: return
         if (!canUseServer) return
-        runCatching { bridge.flushPendingOfflineListeningTime() }
+        progressStore.ensureLocalProgressLoaded()
+        // Stand des Servers, bevor die Hörzeit unten ihn verändert: Inzwischen kann ein anderes Gerät weiter sein.
+        val serverRows = HashMap<String, AbsUserMediaProgress?>()
+        for (key in progressStore.pendingLocalProgressSyncKeys) {
+            val p = progress(key) ?: continue
+            try {
+                serverRows[key] = c.fetchMediaProgress(p.libraryItemId, p.episodeId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Unbekannt: Der Key bleibt unten für den nächsten Versuch stehen.
+                Log.w(TAG, "Server progress unknown for $key: ${e.message}")
+            }
+        }
+        if (!canUseServer) return
+        player.flushPendingPlaySessionSync()
+        bridge.flushPendingOfflineListeningTime()
         // Offline gesetztes eBook „Mark as read"/Reset (nur Android persistiert).
         runCatching { de.letzgo.abstand.reader.EbookProgressSync.flushUnsentOverrides() }
         val activeKey = player.activeBook.value?.let { NowPlayingState.progressKeyOf(it.id, player.activePlaybackEpisodeId.value) }
@@ -497,14 +599,28 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
                 progressStore.clearPendingLocalProgressSync(key)
                 continue
             }
+            if (key !in serverRows) continue
+            val server = serverRows[key]
+            if (server != null && !ListeningPositionRule.mayOverwrite(p.lastUpdate, p.currentTime, p.isFinished, serverState(server))) {
+                progressStore.clearPendingLocalProgressSync(key)
+                progressStore.clearLocallyFinishedProgressKey(key)
+                upsertProgress(server, markPendingServerSync = false)
+                continue
+            }
+            val lastUpdate = p.lastUpdate?.let { minOf(it, System.currentTimeMillis()) }
             try {
                 if (p.isFinished) {
-                    c.markFinished(p.libraryItemId, p.episodeId)
+                    c.markFinished(p.libraryItemId, p.episodeId, lastUpdate)
                     progressStore.clearLocallyFinishedProgressKey(key)
                 } else {
-                    c.patchProgress(p.libraryItemId, p.episodeId, AbsProgressPatch(currentTime = p.currentTime, duration = p.duration, progress = p.progress, isFinished = false))
+                    c.patchProgress(
+                        p.libraryItemId, p.episodeId,
+                        AbsProgressPatch(currentTime = p.currentTime, duration = p.duration, progress = p.progress, isFinished = false, lastUpdate = lastUpdate),
+                    )
                 }
-                progressStore.clearPendingLocalProgressSync(key)
+                // Währenddessen weitergehört? Dann bleibt der Key für den nächsten Sync stehen.
+                val now = progress(key)
+                if (now?.currentTime == p.currentTime && now.isFinished == p.isFinished) progressStore.clearPendingLocalProgressSync(key)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -523,7 +639,7 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
     suspend fun addBookmarkAtCurrentPosition(title: String): Boolean {
         val itemId = activeAudiobookBookmarkId ?: return false
         val time = player.snapshotPlaybackTimeSeconds()
-        val t = title.swiftTrim().ifEmpty { "Bookmark at ${formatPlaybackTime(time.toDouble())}" }
+        val t = title.swiftTrim().ifEmpty { tr("Bookmark at %1\$s", formatPlaybackTime(time.toDouble())) }
         val rejected = progressStore.createBookmark(itemId, time, t) ?: return true
         session.publishErrorUnlessBenignCancellation(rejected, forceDisplay = true)
         return false
@@ -564,30 +680,38 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
 
     /**
      * Nach abgeschlossenem Download auf lokale Dateien umschalten, wenn noch derselbe Titel aus dem Stream
-     * läuft — gleiche Position, gleicher Play/Pause-Zustand, Sleep-Timer bleibt erhalten.
+     * läuft. Der Player läuft dabei weiter ([PlaybackController.handOverToLocalFiles]). Passt der Download nicht zum
+     * Stream, wird nur in der Pause neu geladen: Mitten im Hören wäre das ein Aussetzer.
      */
     suspend fun applyLocalPlaybackIfDownloadMatchesCurrent(storageId: String) {
         val c = session.client ?: return
         val folder = DownloadManager.existingDownloadFolder(storageId) ?: return
         val manifest = withContext(Dispatchers.IO) { AbsDownloadManifest.load(folder) } ?: return
         val stub = AbsBook.fromDownloadManifest(manifest)
-        val isOffline = player.isPlaybackFromOfflineDownload
         // Track-Prüfung liest das Dateisystem — erst nach den billigen Prüfungen, auf IO.
-        val plan = withContext(Dispatchers.IO) {
-            LocalDownloadSwitch.plan(
-                activeItemId = player.activeBook.value?.id,
-                activeEpisodeId = player.activePlaybackEpisodeId.value,
-                isPlaybackFromOfflineDownload = isOffline,
-                manifestItemId = manifest.libraryItemId,
-                manifestEpisodeId = manifest.episodeId,
-                globalPosition = player.globalPosition.value,
-                isPlaying = player.isPlaying.value,
-            ) { PlaybackController.allLocalTracksPresentForOfflinePlayback(folder, stub) }
-        } ?: return
-        val sleep = player.sleepTimerSnapshot()
-        if (plan.episodeId != null) {
+        suspend fun currentPlan(): LocalDownloadSwitch.Plan? {
+            val isOffline = player.isPlaybackFromOfflineDownload
+            return withContext(Dispatchers.IO) {
+                LocalDownloadSwitch.plan(
+                    activeItemId = player.activeBook.value?.id,
+                    activeEpisodeId = player.activePlaybackEpisodeId.value,
+                    isPlaybackFromOfflineDownload = isOffline,
+                    manifestItemId = manifest.libraryItemId,
+                    manifestEpisodeId = manifest.episodeId,
+                    globalPosition = player.globalPosition.value,
+                    isPlaying = player.isPlaying.value,
+                ) { PlaybackController.allLocalTracksPresentForOfflinePlayback(folder, stub) }
+            }
+        }
+        val first = currentPlan() ?: return
+        if (first.episodeId != null) {
             PlaybackTranscription.setTranscriptionLanguageOverride(manifest.libraryItemId, podcastShowTranscriptionLanguage(manifest.libraryItemId))
         }
+        if (player.handOverToLocalFiles(folder)) return
+        // In der Zwischenzeit kann sich alles geändert haben.
+        val plan = currentPlan() ?: return
+        if (player.isPlaying.value) return
+        val sleep = player.sleepTimerSnapshot()
         try {
             player.playBook(
                 client = c,
@@ -662,6 +786,54 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
     override suspend fun podcastEpisodeRows(): List<AbsStartShelfMergedRow>? =
         model.podcasts.podcastEpisodes.value.takeIf { it.isNotEmpty() }?.take(AUTO_ROW_LIMIT)?.map { AbsStartShelfMergedRow.PodcastEpisode(it) }
 
+    private val autoLibrary = AutoLibrarySource(model, ::coverUrl)
+
+    override val canLoadLibrary get() = autoLibrary.isOnline
+
+    override suspend fun libraryRoot(): AutoFolderPage = autoLibrary.root()
+
+    override suspend fun libraryFolder(folder: AutoFolder): AutoFolderPage = autoLibrary.page(folder)
+
+    override suspend fun row(ref: AutoBrowseTree.MediaRef): AbsStartShelfMergedRow? = when (ref) {
+        is AutoBrowseTree.MediaRef.Book -> resolveBook(ref.libraryItemId)?.let { AbsStartShelfMergedRow.Book(it) }
+        is AutoBrowseTree.MediaRef.Episode -> AbsStartShelfMergedRow.PodcastEpisode(resolveEpisode(ref.libraryItemId, ref.episodeId))
+        // Lesezeichen sind keine Zeilen: der Dienst springt selbst hin ([jumpToBookmark]).
+        is AutoBrowseTree.MediaRef.Bookmark -> null
+    }
+
+    override suspend fun playInPlaylist(playlist: AutoPlaylistRef, row: AbsStartShelfMergedRow): Boolean {
+        val list = autoLibrary.playlist(playlist) ?: return false
+        return model.playlists.play(list, AutoBrowseTree.progressKey(row))
+    }
+
+    override suspend fun searchRows(query: String): List<AbsStartShelfMergedRow> {
+        val c = session.client
+        val q = query.swiftTrim()
+        if (c == null || !canUseServer || q.length < SearchLogic.minQueryLength) return emptyList()
+        val bookIds = session.activeBookLibraries.map { it.id }.ifEmpty { listOfNotNull(session.booksCatalogLibrary?.id) }
+        val podcastId = if (session.showPodcastsTab.value) session.podcastCatalogLibrary?.id else null
+        // Im Auto lieber lokale Treffer zeigen als lange warten.
+        return withTimeoutOrNull(AUTO_SEARCH_TIMEOUT_MS) {
+            coroutineScope {
+                fun query(id: String) = async {
+                    try {
+                        c.search(id, q)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                val books = bookIds.map { query(it) }
+                val podcasts = listOfNotNull(podcastId).map { query(it) }
+                SearchLogic.mergeBookResponses(books.awaitAll().filterNotNull()).books
+                    .filter { it.isPlayableAudiobook }.map { AbsStartShelfMergedRow.Book(it) } +
+                    SearchLogic.mergePodcastResponses(podcasts.awaitAll().filterNotNull()).second
+                        .map { AbsStartShelfMergedRow.PodcastEpisode(it) }
+            }
+        }.orEmpty()
+    }
+
     override fun coverUrl(libraryItemId: String): String? =
         AbsApiClient.normalizeServerURL(session.serverURL.value)?.let { AbsApiClient.itemCoverURL(it, libraryItemId, CoverImageTier.thumbnail) }
 
@@ -698,10 +870,18 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
 
     override fun onSessionActivated() {
         downloads.loadForActiveAccount()
+        DownloadManager.resumeQueue(resetAttempts = false)
     }
+
+    override fun onAccountRemoved(accountKey: String) = DownloadManager.discardQueuedDownloads(accountKey)
 
     override fun onTokensRefreshed(accessToken: String, refreshToken: String, previousRefreshToken: String) {
         player.adoptRefreshedTokens(accessToken, refreshToken, previousRefreshToken)
+    }
+
+    override fun onSessionReauthenticated(accessToken: String, refreshToken: String, previousAccessToken: String) {
+        player.adoptReauthenticatedTokens(accessToken, refreshToken, previousAccessToken)
+        DownloadManager.resumeQueue()
     }
 
     override fun parkBeforeSessionClear() {
@@ -712,13 +892,16 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
         if (clearCredentials) {
             player.tearDownPlayer()
             player.setMiniPlayerPlaceholder(false)
+            WidgetFeed.clear(model)
         }
         _nowPlayingPresented.value = false
+        if (clearCredentials) DownloadManager.pauseForAccountSwitch()
         downloads.clearInMemory()
     }
 
     override suspend fun willSwitchAccount() {
         if (::bridge.isInitialized) bridge.recordActivePlaybackProgressLocally(markPendingServerSync = true)
+        DownloadManager.pauseForAccountSwitch()
         downloads.persistDownloads(skipRefresh = true)
         dismissPlayer(idlePlaceholder = false)
     }
@@ -730,11 +913,27 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
     override suspend fun prepareForOfflineHomeMode() {
         if (player.activeBook.value == null) return
         bridge.recordActivePlaybackProgressLocally(markPendingServerSync = true)
-        player.suspendServerNetworkingForOfflineMode()
+        player.suspendServerNetworkingForOfflineMode(keepsStream = !session.offlineHomeMode.value)
     }
 
-    override suspend fun onOfflineHomeModeExited() {
-        syncPendingProgressToServer()
+    override suspend fun onOfflineHomeModeExited() = catchUpWithServer()
+
+    override fun hasDownloads(): Boolean = downloads.downloadedIds.value.isNotEmpty()
+
+    override fun onServerAnswered() {
+        model.scope.launch { bridge.flushPendingOfflineListeningTime() }
+        player.resumeAfterNetworkLoss()
+    }
+
+    override fun onAuthorizeUser(user: AbsUser, persistToDisk: Boolean) {
+        if (::bridge.isInitialized) model.scope.launch { bridge.flushPendingOfflineListeningTime() }
+    }
+
+    private fun catchUpWithServer() {
+        session.client?.let(player::resumeServerNetworking)
+        player.resumeAfterNetworkLoss()
+        DownloadManager.resumeQueue()
+        model.scope.launch { syncPendingProgressToServer() }
     }
 
     // MARK: - Podcast-Brücke
@@ -786,7 +985,10 @@ class PlayerWiring(private val model: AppModel) : SessionParticipant, PlaybackHo
 
     companion object {
         private const val TAG = "AbstandPlayer"
+        private const val START_POSITION_TIMEOUT_MS = 2_000L
+        private const val RESUME_POSITION_TIMEOUT_MS = 1_500L
         /** Android Auto: Zeilen je zusätzlichem Tab (Bücher, Folgen — nicht in iOS-CarPlay). */
         private const val AUTO_ROW_LIMIT = 50
+        private const val AUTO_SEARCH_TIMEOUT_MS = 6_000L
     }
 }

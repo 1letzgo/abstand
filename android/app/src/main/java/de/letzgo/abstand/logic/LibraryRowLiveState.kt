@@ -1,6 +1,7 @@
 package de.letzgo.abstand.logic
 
 import de.letzgo.abstand.data.AbsUserMediaProgress
+import de.letzgo.abstand.l10n.tr
 import kotlin.math.abs
 
 /**
@@ -20,14 +21,14 @@ object LibraryRowLiveState {
     fun ebookProgressLabel(fraction: Double?): String? {
         val f = fraction ?: return null
         if (!(f < 0.995)) return null
-        return "${swiftRounded(f * 100)}% read"
+        return tr("%1\$s%% read", swiftRounded(f * 100))
     }
 
     fun ebookOpenPillCaption(fraction: Double?): String {
-        val f = fraction ?: return "Read"
-        if (f >= 0.995) return "Finished"
-        if (f > 0.005) return "Continue reading"
-        return "Read"
+        val f = fraction ?: return tr("Read")
+        if (f >= 0.995) return tr("Finished")
+        if (f > 0.005) return tr("Continue reading")
+        return tr("Read")
     }
 
     /** Gleich genug, um eine Zeile nicht neu zu zeichnen. */

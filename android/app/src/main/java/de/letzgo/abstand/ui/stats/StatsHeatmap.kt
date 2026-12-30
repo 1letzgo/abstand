@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.letzgo.abstand.data.AbsListeningMonthHeatmap
 import de.letzgo.abstand.data.AbsListeningStatsResponse
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.StatsLogic
 import de.letzgo.abstand.logic.StatsLogic.HeatmapMetrics
 import de.letzgo.abstand.ui.AppColorPalette
@@ -132,7 +133,7 @@ private fun CalendarCard(
             ) {
                 // Monatsnavigation.
                 Row(Modifier.fillMaxWidth().height(HeatmapMetrics.NAV_ROW_HEIGHT.dp), verticalAlignment = Alignment.CenterVertically) {
-                    NavButton(SF.chevronLeft, "Previous month", canGoBack, onBack)
+                    NavButton(SF.chevronLeft, tr("Previous month"), canGoBack, onBack)
                     val titleModifier = Modifier.weight(1f).let { m ->
                         if (canGoForward) m.clickable(onClick = onToday).semantics { contentDescription = heatmap.monthTitle }
                         else m.semantics { heading() }
@@ -141,7 +142,7 @@ private fun CalendarCard(
                         heatmap.monthTitle, style = AppType.titleLarge, color = palette.textPrimary,
                         maxLines = 1, textAlign = TextAlign.Center, modifier = titleModifier,
                     )
-                    NavButton(SF.chevronRight, "Next month", canGoForward, onForward)
+                    NavButton(SF.chevronRight, tr("Next month"), canGoForward, onForward)
                 }
                 // Wochentage (Montag zuerst).
                 Row(Modifier.width(layout.gridWidth.dp), horizontalArrangement = Arrangement.spacedBy(colGap)) {
@@ -209,7 +210,7 @@ private fun DayCell(
             selected = isSelected
         }
     } else {
-        m = m.semantics { contentDescription = cell?.accessibilityLabel ?: "No data" }
+        m = m.semantics { contentDescription = cell?.accessibilityLabel ?: tr("No data") }
     }
     Box(m, contentAlignment = Alignment.Center) {
         if (day > 0) {
@@ -233,7 +234,7 @@ private fun HeatmapLegend(blockSize: Double, palette: AppColorPalette, accent: C
         horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.tightSpacing, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Less", style = AppType.labelSmall, color = palette.textSecondary)
+        Text(tr("Less"), style = AppType.labelSmall, color = palette.textSecondary)
         (0 until 5).forEach { level ->
             Box(
                 Modifier.size(dot)
@@ -241,7 +242,7 @@ private fun HeatmapLegend(blockSize: Double, palette: AppColorPalette, accent: C
                     .border(AppTheme.Layout.hairlineWidth, HeatmapColors.outline(level, palette, accent), CircleShape),
             )
         }
-        Text("More", style = AppType.labelSmall, color = palette.textSecondary)
+        Text(tr("More"), style = AppType.labelSmall, color = palette.textSecondary)
     }
 }
 

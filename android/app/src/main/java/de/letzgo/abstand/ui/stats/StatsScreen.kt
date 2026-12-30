@@ -30,6 +30,8 @@ import de.letzgo.abstand.data.AbsListeningStatsItemAggregate
 import de.letzgo.abstand.data.AbsListeningStatsRecentSession
 import de.letzgo.abstand.data.AbsListeningStatsResponse
 import de.letzgo.abstand.data.AbsPodcastEpisodeListItem
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import de.letzgo.abstand.logic.ListeningAchievementKind
 import de.letzgo.abstand.logic.StatsLogic
 import de.letzgo.abstand.model.AppModel
@@ -69,9 +71,12 @@ object StatsNavigation {
 }
 
 /** iOS: `SettingsStatsCategory` (Top 10 / Sessions). */
-enum class StatsCategory(val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val subtitle: String) {
-    topListened("Top 10", SF.listStar, "Most listened titles"),
-    sessions("Sessions", SF.playCircleFill, "Recent playback sessions");
+enum class StatsCategory(private val titleKey: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, private val subtitleKey: String) {
+    topListened(trKey("Top 10"), SF.listStar, trKey("Most listened titles")),
+    sessions(trKey("Sessions"), SF.playCircleFill, trKey("Recent playback sessions"));
+
+    val title: String get() = tr(titleKey)
+    val subtitle: String get() = tr(subtitleKey)
 
     val destination: TabDestination get() = if (this == topListened) StatsTopListenedDestination else StatsSessionsDestination
 }
@@ -118,7 +123,7 @@ fun StatsScreen(onBack: () -> Unit, stats: StatsStore = StatsStore.shared) {
         stats.loadListeningStats()
     }
     StatsRefreshBox(stats) {
-        SettingsSubpageScaffold(title = "Stats", onBack = onBack) { statsHubSections() }
+        SettingsSubpageScaffold(title = tr("Stats"), onBack = onBack) { statsHubSections() }
     }
 }
 
@@ -145,6 +150,17 @@ private fun StatsOfflineBannerIfNeeded(model: AppModel = AppModel.shared, stats:
     val reachable by model.session.isNetworkReachable.collectAsState()
     val at = fetchedAt
     if (at != null && response != null && !reachable) StatsOfflineCacheBanner(at)
+    // Nur, wenn wirklich etwas hängt: Während der Wiedergabe geht laufend Zeit an den Server.
+    val unsent by stats.unsentListeningSeconds.collectAsState()
+    val serverReachable by model.session.isServerReachable.collectAsState()
+    val offlineManual by model.session.offlineHomeMode.collectAsState()
+    val offlineAuto by model.session.offlineHomeModeAuto.collectAsState()
+    if (unsent > 0 && (offlineManual || offlineAuto || !serverReachable || !reachable)) {
+        Text(
+            tr("%1\$s min not yet sent to the server", ((unsent + 59) / 60).toString()),
+            style = AppType.bodySmall, color = Theme.palette.textSecondary,
+        )
+    }
 }
 
 /** iOS: `StatsOfflineCacheBanner`. */
@@ -158,7 +174,7 @@ fun StatsOfflineCacheBanner(fetchedAtMillis: Long) {
     AbstandGroupedCard(horizontalPadding = BannerPadding, verticalPadding = BannerPadding) {
         Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing), verticalAlignment = Alignment.Top) {
             Icon(SF.icloudSlash, contentDescription = null, tint = Theme.accent)
-            Text("Offline — cached $formatted.", style = AppType.bodySmall, color = palette.textSecondary)
+            Text(tr("Offline — cached %1\$s.", formatted), style = AppType.bodySmall, color = palette.textSecondary)
         }
     }
 }
@@ -170,7 +186,7 @@ fun StatsLevelSection(stats: StatsStore = StatsStore.shared) {
     val columns = StatsLogic.levelColumnCount(LocalConfiguration.current.screenWidthDp >= RegularWidthDp)
     val list = ListeningAchievementKind.sortedForDisplay(snapshot.achievements)
     Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing)) {
-        TabContentSectionTitle("Level")
+        TabContentSectionTitle(tr("Level"))
         list.chunked(columns).forEach { rowItems ->
             Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing)) {
                 rowItems.forEach { ListeningAchievementCard(it, Modifier.weight(1f), compact = true) }
@@ -186,12 +202,12 @@ fun StatsTimelineSection(stats: StatsStore = StatsStore.shared) {
     val response by stats.listeningStats.collectAsState()
     val loading by stats.listeningStatsLoading.collectAsState()
     Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing)) {
-        TabContentSectionTitle("Timeline")
+        TabContentSectionTitle(tr("Timeline"))
         val r = response
         when {
             loading && r == null -> AbstandLoadingSpinner(verticalPadding = AppTheme.Layout.blockSpacing)
             r != null -> ListeningMonthHeatmapCard(r)
-            else -> AbstandSectionEmptyState("No statistics loaded.")
+            else -> AbstandSectionEmptyState(tr("No statistics loaded."))
         }
     }
 }
@@ -201,7 +217,7 @@ data object StatsTopListenedDestination : TabDestination {
     override val key = "stats/top10"
 
     @Composable
-    override fun Content(navigator: TabNavigator) = StatsDetailScreen("Top 10", navigator) { r -> statsTopListenedItems(r) }
+    override fun Content(navigator: TabNavigator) = StatsDetailScreen(tr("Top 10"), navigator) { r -> statsTopListenedItems(r) }
 }
 
 /** iOS: `StatsSessionsDetailView`. */
@@ -209,7 +225,7 @@ data object StatsSessionsDestination : TabDestination {
     override val key = "stats/sessions"
 
     @Composable
-    override fun Content(navigator: TabNavigator) = StatsDetailScreen("Sessions", navigator) { r -> statsSessionItems(r) }
+    override fun Content(navigator: TabNavigator) = StatsDetailScreen(tr("Sessions"), navigator) { r -> statsSessionItems(r) }
 }
 
 /** iOS: `StatsDetailScrollScreen` — Offline-Hinweis, Lade-/Leerzustand, Pull-to-Refresh. */
@@ -233,11 +249,11 @@ private fun StatsDetailScreen(
                 r != null -> content(r)
                 !reachable -> item(key = "empty") {
                     AbstandSectionEmptyState(
-                        "No saved statistics. Connect to the server to load and cache your listening data.",
+                        tr("No saved statistics. Connect to the server to load and cache your listening data."),
                         isStandalone = true,
                     )
                 }
-                else -> item(key = "empty") { AbstandSectionEmptyState("No statistics loaded.", isStandalone = true) }
+                else -> item(key = "empty") { AbstandSectionEmptyState(tr("No statistics loaded."), isStandalone = true) }
             }
         }
     }
@@ -247,9 +263,9 @@ private fun LazyListScope.statsTopListenedItems(stats: AbsListeningStatsResponse
     val top = stats.itemsSortedByListeningTime.take(TOP_COUNT)
     item(key = "top") {
         Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing)) {
-            TabContentSectionTitle("Top 10")
+            TabContentSectionTitle(tr("Top 10"))
             if (top.isEmpty()) {
-                AbstandSectionEmptyState("No listening history for individual titles yet.", isStandalone = true)
+                AbstandSectionEmptyState(tr("No listening history for individual titles yet."), isStandalone = true)
             } else {
                 top.forEachIndexed { index, (id, item) -> StatsTopListenedBookCard(index + 1, id, item) }
             }
@@ -261,9 +277,9 @@ private fun LazyListScope.statsSessionItems(stats: AbsListeningStatsResponse) {
     val sessions = stats.recentSessions
     item(key = "sessions") {
         Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing)) {
-            TabContentSectionTitle("Sessions")
+            TabContentSectionTitle(tr("Sessions"))
             if (sessions.isEmpty()) {
-                AbstandSectionEmptyState("No listening sessions yet.", isStandalone = true)
+                AbstandSectionEmptyState(tr("No listening sessions yet."), isStandalone = true)
             } else {
                 sessions.forEach { StatsRecentSessionCard(it) }
             }
@@ -350,7 +366,7 @@ private fun StatsLibraryRowCard(
             ) {
                 Text(title, style = AppType.titleMedium, color = palette.textPrimary, maxLines = 1)
                 Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.compactSpacing)) {
-                    Text("Author", style = AppType.labelMedium, color = palette.textSecondary)
+                    Text(tr("Author"), style = AppType.labelMedium, color = palette.textSecondary)
                     val line = authorLine.trim()
                     Text(
                         if (line.isEmpty()) "—" else line, style = AppType.bodySmall,

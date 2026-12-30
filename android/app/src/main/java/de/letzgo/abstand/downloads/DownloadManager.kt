@@ -2,6 +2,8 @@ package de.letzgo.abstand.downloads
 
 import android.content.Context
 import android.util.Log
+import android.text.format.Formatter
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
@@ -22,7 +24,9 @@ import de.letzgo.abstand.data.Keys
 import de.letzgo.abstand.data.Prefs
 import de.letzgo.abstand.data.swiftTrim
 import de.letzgo.abstand.data.trimmedOrEmpty
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.player.PlaybackController
+import de.letzgo.abstand.transcript.SubtitleLibrary
 import de.letzgo.abstand.player.PlaybackNoTracksException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -41,9 +45,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * Was der Download-Teil vom App-Zustand braucht (iOS: `AppModel.client` und der Completion-Block in
@@ -51,15 +58,19 @@ import java.io.File
  * (muss vor einem Worker-Neustart nach Prozess-Tod stehen).
  */
 interface DownloadHost {
-    /** iOS: `AppModel.client` — `null` ohne Login (Download scheitert dann). */
+    /** iOS: `AppModel.client` — `null` ohne Login (Download wartet dann). */
     val apiClient: AbsApiClient?
+
+    /** Schlüssel des aktiven Kontos; `null` ohne Login. */
+    val activeAccountKey: String?
 
     /**
      * Lauf beendet (iOS: Completion): `ok` → Speicher-ID in die Download-Liste des Accounts
      * (`Keys.downloads.<account>`), Transkript-Vorproduktion, ggf. laufende Wiedergabe auf die
-     * lokalen Dateien umstellen; `!ok` → „Download failed.“ anzeigen. Nicht bei Nutzer-Abbruch.
+     * lokalen Dateien umstellen; `!ok` → [message] anzeigen. Nicht bei Nutzer-Abbruch. [accountKey]:
+     * Konto, das den Download gestartet hat (kann inzwischen gewechselt haben).
      */
-    fun onDownloadFinished(storageItemId: String, ok: Boolean)
+    fun onDownloadFinished(storageItemId: String, ok: Boolean, accountKey: String?, message: String?)
 }
 
 /** iOS: Ergebnis eines Laufs (Completion `Bool`), als Ereignis für die UI. */
@@ -76,9 +87,12 @@ object DownloadManager {
     const val DOWNLOADS_DIR = "Downloads"
     private const val QUEUE_FILE = "DownloadsQueue.json"
     const val WORK_NAME = "abstand-downloads"
+    private const val RETRY_BACKOFF_SECONDS = 30L
     private const val TRACK_DOWNLOAD_MAX_ATTEMPTS = 3
     /** iOS: Throttling der Byte-Callbacks (0,08 s). */
     private const val INTRA_TRACK_EMIT_INTERVAL_MS = 80L
+    /** Automatische Wiederholungen nach Netz-/Serverfehlern; danach meldet der Download einen Fehler. */
+    internal const val MAX_AUTOMATIC_ATTEMPTS = 8
 
     @Volatile var host: DownloadHost? = null
 
@@ -105,6 +119,11 @@ object DownloadManager {
     private var activeClient: AbsApiClient? = null
     /** Vom Nutzer abgebrochene aktive Läufe — kein Completion-Callback (iOS-Kommentar in `removeLocalDownload`). */
     private val userCancelled = HashSet<String>()
+    /** Ein [runQueue]-Lauf arbeitet gerade; nur unter [lock]. */
+    private var running = false
+    /** Kontowechsel läuft: nichts Neues starten, bis [resumeQueue] kommt; nur unter [lock]. */
+    private var suspendedForAccountSwitch = false
+    private val runMutex = Mutex()
     private lateinit var appContext: Context
 
     /** Einmal in `Application.onCreate`: persistierte Queue wiederherstellen und ggf. fortsetzen. */
@@ -172,9 +191,14 @@ object DownloadManager {
             reusePlaySessionTracks = reuseTracks,
             title = book.displayTitle,
             subtitle = book.displayAuthors,
+            accountKey = host?.activeAccountKey,
         )
         ctx()
-        val added = synchronized(lock) { queue.enqueue(record) }
+        val added = synchronized(lock) {
+            // Derselbe Titel wartet noch für ein anderes Konto: das aktive hat Vorrang (gleicher Ordner).
+            queue.removeQueuedWhere { it.storageItemId == id && !it.belongsTo(record.accountKey) }
+            queue.enqueue(record)
+        }
         if (!added) return
         persistQueue()
         publishState()
@@ -231,6 +255,64 @@ object DownloadManager {
     }
 
     fun isActiveOrQueued(storageItemId: String): Boolean = synchronized(lock) { queue.contains(storageItemId) }
+
+    // MARK: - Fortsetzen / Kontowechsel
+
+    /**
+     * Wartende Downloads des aktiven Kontos fortsetzen: neues Netz, erneute Anmeldung, Kontowechsel, App-Start.
+     * [resetAttempts] gibt gescheiterten Einträgen wieder alle Versuche.
+     */
+    fun resumeQueue(resetAttempts: Boolean = true) {
+        if (!::appContext.isInitialized) return
+        val hasWork = synchronized(lock) {
+            suspendedForAccountSwitch = false
+            if (resetAttempts) queue.updateQueued { if (it.attempts == 0) it else it.copy(attempts = 0) }
+            !queue.isIdle
+        }
+        publishState()
+        if (hasWork) enqueueWorker()
+    }
+
+    /** Vor einem Kontowechsel: laufenden Download anhalten. Er bleibt mit seinem Teilstand für sein Konto stehen. */
+    fun pauseForAccountSwitch() {
+        synchronized(lock) { suspendedForAccountSwitch = true }
+        activeClient?.cancelInFlightDownloads()
+        activeJob?.cancel()
+    }
+
+    /** Konto entfernt: seine wartenden Downloads samt Teilständen verwerfen. */
+    fun discardQueuedDownloads(accountKey: String) {
+        val removed = synchronized(lock) {
+            val waiting = queue.removeQueuedWhere { it.accountKey == accountKey }.map { it.storageItemId }
+            queue.active?.takeIf { it.accountKey == accountKey }?.let { userCancelled.add(it.storageItemId); discardAfterCancel.add(it.storageItemId) }
+            waiting
+        }
+        if (synchronized(lock) { queue.activeId in discardAfterCancel }) {
+            activeClient?.cancelInFlightDownloads()
+            activeJob?.cancel()
+        }
+        removed.forEach { deletePartialDownload(it) }
+        persistQueue()
+        publishState()
+    }
+
+    /** Aktive Läufe, deren Teilstand nach dem Abbruch weg soll (Konto entfernt); nur unter [lock]. */
+    private val discardAfterCancel = HashSet<String>()
+
+    /** Nur einen unfertigen Ordner löschen — ein fertiger Download (Manifest vorhanden) bleibt. */
+    private fun deletePartialDownload(itemId: String) {
+        val dir = existingDownloadFolder(itemId) ?: return
+        if (AbsDownloadManifest.load(dir) == null) dir.deleteRecursively()
+    }
+
+    /** Nur Android: Downloads nur über WLAN (nicht getaktetes Netz) laden. Gilt auch für von Hand gestartete. */
+    var downloadOnlyOnWiFi: Boolean
+        get() = Prefs.bool(Keys.downloadOnlyOnWiFi)
+        set(value) {
+            Prefs.setBool(Keys.downloadOnlyOnWiFi, value)
+            // Bedingung gilt je WorkManager-Auftrag — einen laufenden mit der neuen ersetzen (Teilstand bleibt).
+            if (::appContext.isInitialized && synchronized(lock) { !queue.isIdle }) enqueueWorker(replaceRunning = true)
+        }
 
     // MARK: - Smart-Download-Einstellungen (iOS: AppModel `smartDownloadOnWiFi` / `…RemoveWhenFinished`)
 
@@ -293,7 +375,7 @@ object DownloadManager {
                 libraryItemId = manifest.libraryItemId,
                 libraryId = manifest.libraryId,
                 episodeId = ep,
-                episodeTitle = title.ifEmpty { "Episode" },
+                episodeTitle = title.ifEmpty { tr("Episode") },
                 showTitle = show,
                 authorLine = show,
                 duration = manifest.totalDuration ?: 0.0,
@@ -328,85 +410,148 @@ object DownloadManager {
 
     // MARK: - Worker-Lauf
 
-    private fun enqueueWorker() {
+    private fun enqueueWorker(replaceRunning: Boolean = false) {
+        // Ein laufender Worker holt sich neue Einträge selbst; `running` fällt unter demselben Lock wie sein
+        // letztes `takeNext`, ein neuer Eintrag kann also nicht dazwischen verloren gehen.
+        if (!replaceRunning && synchronized(lock) { running }) return
+        val network = if (downloadOnlyOnWiFi) NetworkType.UNMETERED else NetworkType.CONNECTED
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, RETRY_BACKOFF_SECONDS, TimeUnit.SECONDS)
             .build()
-        // APPEND: ein gerade auslaufender Worker kann den neuen Eintrag nicht mehr verschlucken.
-        WorkManager.getInstance(ctx()).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        // REPLACE: ein Auftrag, der nur noch seine Wartezeit absitzt, soll sofort neu starten.
+        WorkManager.getInstance(ctx()).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request)
     }
 
     /** Titel des aktiven Downloads für die Benachrichtigung. */
     internal fun activeTitle(): String? = synchronized(lock) { queue.active?.title }
 
     /**
-     * Arbeitet die Queue ab, bis sie leer ist (iOS: `startNextQueuedDownload`-Kette).
-     * Wird der Worker vom System gestoppt, bleibt der aktive Eintrag für die Wiederaufnahme vorn.
+     * Arbeitet die Queue des aktiven Kontos ab (iOS: `startNextQueuedDownload`-Kette). Wird der Worker vom System
+     * gestoppt, bleibt der aktive Eintrag für die Wiederaufnahme vorn. Vorübergehend gescheiterte Einträge bleiben
+     * ebenfalls stehen; `true` = der Worker soll es später noch einmal versuchen.
      */
-    internal suspend fun runQueue() = coroutineScope {
+    internal suspend fun runQueue(): Boolean = runMutex.withLock {
+        try {
+            runQueueLocked()
+        } finally {
+            synchronized(lock) { running = false }
+        }
+    }
+
+    private suspend fun runQueueLocked(): Boolean = coroutineScope {
+        val deferredIds = HashSet<String>()
         while (true) {
-            val entry = synchronized(lock) { queue.takeNext() } ?: break
+            val account = host?.activeAccountKey
+            val entry = synchronized(lock) {
+                val next = if (suspendedForAccountSwitch || account == null) {
+                    null
+                } else {
+                    queue.takeNext { it.storageItemId !in deferredIds && it.belongsTo(account) }
+                }
+                running = next != null
+                next
+            } ?: break
             _activeItemId.value = entry.storageItemId
             _progress.value = 0.0
             publishState()
-            val job = async { runDownload(entry) }
+            var failure: Throwable? = null
+            val job = async { runDownload(entry) { failure = it } }
             activeJob = job
             val outcome = try {
                 job.await()
             } catch (e: CancellationException) {
                 if (!currentCoroutineContext().isActive) {
                     // Worker gestoppt (Constraints, System): Eintrag bleibt, WIP sichert den Stand.
-                    synchronized(lock) { queue.requeueActiveAtFront() }
-                    activeJob = null
-                    activeClient = null
-                    _activeItemId.value = null
+                    synchronized(lock) { queue.requeueActiveAtFront(::withoutPlaySession) }
+                    clearActive()
+                    persistQueue()
                     publishState()
                     throw e
                 }
                 Outcome.Interrupted
             }
-            activeJob = null
-            activeClient = null
-            val cancelledByUser = synchronized(lock) {
-                queue.finishActive()
-                userCancelled.remove(entry.storageItemId)
-            }
-            persistQueue()
+            val cancelledByUser = synchronized(lock) { userCancelled.remove(entry.storageItemId) }
+            val discard = synchronized(lock) { discardAfterCancel.remove(entry.storageItemId) }
+            val accountKey = entry.accountKey ?: account
             when {
                 outcome == Outcome.Success -> {
-                    _activeItemId.value = null
+                    finishActive()
                     _progress.value = 1.0
                     _completedDownloadCount.value += 1
-                    notifyFinished(entry.storageItemId, true)
+                    notifyFinished(entry.storageItemId, true, accountKey)
                 }
-                cancelledByUser || outcome == Outcome.Interrupted -> {
-                    _activeItemId.value = null
-                    _progress.value = 0.0
+                cancelledByUser -> {
+                    finishActive()
+                    if (discard) deletePartialDownload(entry.storageItemId)
                 }
-                outcome == Outcome.FailedKeepPartial -> {
-                    // Vorübergehender Netzfehler: fertige Tracks + `download-wip.json` bleiben für den nächsten Versuch.
-                    _activeItemId.value = null
-                    _progress.value = 0.0
-                    notifyFinished(entry.storageItemId, false)
+                outcome == Outcome.Interrupted -> {
+                    // Kontowechsel oder fremder Abbruch: Eintrag wartet mit seinem Teilstand weiter.
+                    synchronized(lock) { queue.requeueActiveAtFront(::withoutPlaySession) }
+                    deferredIds.add(entry.storageItemId)
+                }
+                outcome == Outcome.NeedsSignIn -> {
+                    // Der Anmelde-Dialog steht schon; nach der Anmeldung geht es über [resumeQueue] weiter.
+                    synchronized(lock) {
+                        queue.requeueActiveAtFront(::withoutPlaySession)
+                        running = false
+                    }
+                    clearActive()
+                    persistQueue()
+                    publishState()
+                    return@coroutineScope false
+                }
+                outcome == Outcome.RetryLater && entry.attempts + 1 < MAX_AUTOMATIC_ATTEMPTS -> {
+                    synchronized(lock) { queue.requeueActiveAtFront { withoutPlaySession(it).copy(attempts = it.attempts + 1) } }
+                    deferredIds.add(entry.storageItemId)
                 }
                 else -> {
-                    deleteDownload(entry.storageItemId)
-                    _activeItemId.value = null
-                    _progress.value = 0.0
-                    notifyFinished(entry.storageItemId, false)
+                    // Teilstand nur bei endgültigen Fehlern löschen, sonst setzt der nächste Versuch dort fort.
+                    if (outcome == Outcome.Discard) deleteDownload(entry.storageItemId)
+                    finishActive()
+                    notifyFinished(entry.storageItemId, false, accountKey, failureMessage(failure))
                 }
             }
+            clearActive(resetProgress = outcome != Outcome.Success)
+            persistQueue()
             publishState()
+        }
+        synchronized(lock) {
+            !suspendedForAccountSwitch && queue.snapshot().any { it.storageItemId in deferredIds && it.belongsTo(host?.activeAccountKey) }
         }
     }
 
-    private fun notifyFinished(storageItemId: String, ok: Boolean) {
-        runCatching { host?.onDownloadFinished(storageItemId, ok) }
+    private fun finishActive() = synchronized(lock) { queue.finishActive() }
+
+    private fun clearActive(resetProgress: Boolean = true) {
+        activeJob = null
+        activeClient = null
+        _activeItemId.value = null
+        if (resetProgress) _progress.value = 0.0
+    }
+
+    /** Eine Wiederholung darf die (dann geschlossene) Play-Session des ersten Versuchs nicht mehr benutzen. */
+    private fun withoutPlaySession(record: QueuedDownloadRecord): QueuedDownloadRecord =
+        record.copy(reusePlaySessionId = null, reusePlaySessionTracks = null)
+
+    private fun failureMessage(error: Throwable?): String = when (error) {
+        is DownloadStorageException -> DownloadStorage.message(
+            Formatter.formatFileSize(ctx(), error.neededBytes),
+            Formatter.formatFileSize(ctx(), error.freeBytes),
+        )
+        else -> tr("Download failed.")
+    }
+
+    private fun notifyFinished(storageItemId: String, ok: Boolean, accountKey: String?, message: String? = null) {
+        runCatching { host?.onDownloadFinished(storageItemId, ok, accountKey, message) }
         _completions.tryEmit(DownloadCompletion(storageItemId, ok))
     }
 
-    /** [FailedKeepPartial]: Fehlschlag, der Teilstand (fertige Tracks + WIP) bleibt liegen. */
-    private enum class Outcome { Success, Interrupted, Failed, FailedKeepPartial }
+    /**
+     * [Interrupted]: abgebrochen (Nutzer, Kontowechsel). [RetryLater]/[NeedsSignIn]: Eintrag und Teilstand bleiben.
+     * [KeepPartial]: Fehler melden, fertige Tracks + WIP bleiben. [Discard]: endgültig, Teilstand löschen.
+     */
+    internal enum class Outcome { Success, Interrupted, RetryLater, NeedsSignIn, KeepPartial, Discard }
 
     /** Aufgelöste Tracks + Session für einen Lauf (iOS: `DownloadTrackResolution`). */
     private data class TrackResolution(
@@ -482,16 +627,31 @@ object DownloadManager {
         }
     }
 
-    /** iOS: `runDownload` — ein Lauf; Fehler → [Outcome.Failed], Abbruch → [CancellationException]. */
-    private suspend fun runDownload(record: QueuedDownloadRecord): Outcome {
-        val id = record.storageItemId
-        val client = host?.apiClient ?: return Outcome.Failed
+    /**
+     * Player lädt gerade dieselbe Folge: dessen Session mitbenutzen (ein zweites `POST …/play` beendet die
+     * Wiedergabe). Beim ersten Lauf steht sie im Eintrag, bei einer Wiederholung neu ermitteln.
+     */
+    private suspend fun withCurrentPlaySession(record: QueuedDownloadRecord): QueuedDownloadRecord {
+        if (record.reusePlaySessionId != null) return record
+        return withContext(Dispatchers.Main) {
+            val player = PlaybackController.sharedOrNull() ?: return@withContext record
+            val reuse = player.playSessionIdForReuseWhenDownloadingSameItem(record.book.id, record.episodeId) ?: return@withContext record
+            record.copy(reusePlaySessionId = reuse, reusePlaySessionTracks = player.audioTracksForActiveSessionReuse()?.ifEmpty { null })
+        }
+    }
+
+    /** iOS: `runDownload` — ein Lauf; Fehler → [DownloadFailurePolicy], Abbruch → [CancellationException]. */
+    private suspend fun runDownload(queued: QueuedDownloadRecord, onFailure: (Throwable) -> Unit): Outcome {
+        val id = queued.storageItemId
+        // Ohne Login kein Fehler: der Eintrag wartet auf die Anmeldung.
+        val client = host?.apiClient ?: return Outcome.NeedsSignIn
         activeClient = client
         var ownsPlaySession = false
         var streamSessionId = ""
         try {
-            val (folder, resumeCompletedInitial) = withContext(Dispatchers.IO) { prepareFolder(id, record.episodeId) }
+            val (folder, resumeCompletedInitial) = withContext(Dispatchers.IO) { prepareFolder(id, queued.episodeId) }
             val resumeCompleted = resumeCompletedInitial.toMutableSet()
+            val record = withCurrentPlaySession(queued)
             val resolved = resolveDownloadTracks(client, record)
             val downloadBook = resolved.book
             val sorted = resolved.tracks
@@ -503,6 +663,10 @@ object DownloadManager {
             var doneW = sorted.indices.filter { sorted[it].index in resumeCompleted }.sumOf { weights[it] }
             var savedAudioExtension: String? = null
             var wip = DownloadWip(id, downloadBook.id, record.episodeId, resumeCompleted.sorted())
+            DownloadStorage.neededBytes(sorted, resumeCompleted, downloadBook.media.size)?.let { needed ->
+                val free = withContext(Dispatchers.IO) { folder.usableSpace }
+                if (!DownloadStorage.fits(needed, free)) throw DownloadStorageException(needed, free)
+            }
 
             for ((i, tr) in sorted.withIndex()) {
                 currentCoroutineContext().ensureActive()
@@ -549,6 +713,8 @@ object DownloadManager {
             val chapterSource: List<AbsChapter>? = downloadBook.media.chapters?.takeIf { it.isNotEmpty() }
                 ?: serverSession?.chapters?.takeIf { it.isNotEmpty() }
                 ?: serverSession?.libraryItem?.media?.chapters?.takeIf { it.isNotEmpty() }
+            // Untertitel neben den Audiodateien gleich mitnehmen, damit das Mitlesen auch offline geht.
+            SubtitleLibrary.fetch(client, downloadBook.id, record.episodeId, folder, downloadBook.media.metadata.language)
             val manifest = AbsDownloadManifest(
                 format = 1,
                 libraryItemId = downloadBook.id,
@@ -581,8 +747,17 @@ object DownloadManager {
             if (ownsPlaySession && streamSessionId.isNotEmpty()) closeQuietly(client, streamSessionId)
             // OkHttp-Abbruch (`cancelInFlightDownloads`) ≙ `URLError.cancelled` → unterbrochen, nicht fehlgeschlagen.
             if (e is java.io.IOException && e.message == "Canceled") return Outcome.Interrupted
-            return if (DownloadFailurePolicy.keepsPartialDownload(e)) Outcome.FailedKeepPartial else Outcome.Failed
+            val error = if (DownloadStorage.isStorageFull(e)) storageFull(queued, e) else e
+            onFailure(error)
+            return DownloadFailurePolicy.outcome(error)
         }
+    }
+
+    /** Speicher lief während des Ladens voll: mit derselben Meldung enden wie die Prüfung vorab. */
+    private fun storageFull(record: QueuedDownloadRecord, error: Throwable): Throwable {
+        if (error is DownloadStorageException) return error
+        val needed = DownloadStorage.neededBytes(record.book.media.tracks.orEmpty(), emptySet(), record.book.media.size) ?: return error
+        return DownloadStorageException(needed, downloadsRoot().usableSpace)
     }
 
     /** Session-Close nach Abbruch/Fehler darf den beendeten Lauf überleben (iOS: `try? await …close`). */
@@ -595,7 +770,11 @@ object DownloadManager {
     // MARK: - Persistenz / Zustand
 
     private fun publishState() {
-        _queuedItemIds.value = synchronized(lock) { queue.queuedIds }
+        // Einträge anderer Konten warten unsichtbar, bis ihr Konto wieder aktiv ist.
+        val account = host?.activeAccountKey
+        _queuedItemIds.value = synchronized(lock) {
+            queue.snapshot().filter { it.storageItemId != queue.activeId && it.belongsTo(account) }.map { it.storageItemId }
+        }
     }
 
     private val recordsSerializer = ListSerializer(QueuedDownloadRecord.serializer())
@@ -624,21 +803,61 @@ object DownloadManager {
         runCatching { AbsJson.decoder.decodeFromString(recordsSerializer, queueFile().readText()) }.getOrDefault(emptyList())
 }
 
-/** `download.json` ließ sich nicht schreiben — echter Fehler, der Teilstand wird verworfen. */
+/** `download.json` ließ sich nicht schreiben. */
 internal class DownloadManifestWriteException(cause: Throwable) : java.io.IOException("Download manifest write failed: ${cause.message}", cause)
 
+/** Zu wenig freier Speicher (Prüfung vorab oder während des Ladens). */
+internal class DownloadStorageException(val neededBytes: Long, val freeBytes: Long) :
+    java.io.IOException("Not enough storage: needs $neededBytes, free $freeBytes")
+
+/** Speicherprüfung vor dem Laden (iOS: gleiche Regel und Meldung in `DownloadManager`). */
+object DownloadStorage {
+    /** Luft für Manifest, Datenbank und System — ganz voll soll ein Download das Gerät nie machen. */
+    private const val RESERVE_BYTES = 50L * 1024 * 1024
+
+    /**
+     * Noch zu ladende Bytes: Summe der offenen Tracks; ohne Größe je Track die Gesamtgröße, anteilig nach
+     * Spieldauer der offenen Tracks. `null`, wenn der Server keine Größe nennt.
+     */
+    fun neededBytes(tracks: List<AbsAudioTrack>, completedIndexes: Set<Int>, totalSize: Long?): Long? {
+        val open = tracks.filter { it.index !in completedIndexes }
+        if (tracks.isNotEmpty() && open.isEmpty()) return 0
+        if (open.isNotEmpty() && open.all { (it.sizeBytes ?: 0) > 0 }) return open.sumOf { it.sizeBytes ?: 0 }
+        val total = totalSize?.takeIf { it > 0 } ?: return null
+        val all = tracks.sumOf { it.duration.coerceAtLeast(0.0) }
+        if (completedIndexes.isEmpty() || all <= 0) return total
+        return (total * (open.sumOf { it.duration.coerceAtLeast(0.0) } / all)).toLong()
+    }
+
+    fun fits(neededBytes: Long, freeBytes: Long): Boolean = neededBytes == 0L || neededBytes + RESERVE_BYTES <= freeBytes
+
+    fun message(needed: String, free: String): String = tr("Not enough storage. This download needs %1\$s, %2\$s is free.", needed, free)
+
+    /** „No space left on device“ — Linux meldet das als `ENOSPC` in einer beliebig verpackten IOException. */
+    fun isStorageFull(error: Throwable): Boolean = error is DownloadStorageException ||
+        generateSequence(error) { it.cause }.take(5).any { it.message?.contains("ENOSPC") == true || it.message?.contains("No space left") == true }
+}
+
 /**
- * Was ein fehlgeschlagener Download hinterlässt (iOS: gleiche Regel in `DownloadManager.runDownload`):
- * vorübergehende Netz-/Serverfehler (IO, 5xx, 408, 429) behalten fertige Tracks und `download-wip.json`, echte
- * Fehler (übrige 4xx inkl. 401, kein Track, Manifest nicht schreibbar, unlesbare Antwort) löschen alles.
+ * Was ein fehlgeschlagener Download hinterlässt (iOS: gleiche Regel in `DownloadManager`): Netz- und
+ * Serverfehler (IO, 5xx, 408, 429) laufen später von selbst weiter, 401 nach der Anmeldung. Nur endgültige
+ * Fehler (403, 404, 410, kein Track) löschen den Teilstand; alles andere meldet einen Fehler und behält ihn.
  */
 object DownloadFailurePolicy {
-    fun keepsPartialDownload(error: Throwable): Boolean = when (error) {
-        is DownloadManifestWriteException -> false
-        // Wie iOS `isResumableDownloadError`: 5xx, Timeout (408) und Rate-Limit (429) gehen vorüber.
-        is AbsApiError.HttpStatus -> error.code >= 500 || error.code == 408 || error.code == 429
-        is AbsApiError -> false
-        is java.io.IOException -> true
-        else -> false
+    internal fun outcome(error: Throwable): DownloadManager.Outcome = when (error) {
+        is PlaybackNoTracksException -> DownloadManager.Outcome.Discard
+        is AbsApiError.Unauthorized -> DownloadManager.Outcome.NeedsSignIn
+        is AbsApiError.HttpStatus -> when {
+            error.code == 401 -> DownloadManager.Outcome.NeedsSignIn
+            error.code == 403 || error.code == 404 || error.code == 410 -> DownloadManager.Outcome.Discard
+            error.code >= 500 || error.code == 408 || error.code == 429 -> DownloadManager.Outcome.RetryLater
+            else -> DownloadManager.Outcome.KeepPartial
+        }
+        is DownloadStorageException, is DownloadManifestWriteException -> DownloadManager.Outcome.KeepPartial
+        is java.io.IOException -> if (DownloadStorage.isStorageFull(error)) DownloadManager.Outcome.KeepPartial else DownloadManager.Outcome.RetryLater
+        else -> DownloadManager.Outcome.KeepPartial
     }
+
+    /** Bleiben fertige Tracks und `download-wip.json` liegen? */
+    fun keepsPartialDownload(error: Throwable): Boolean = outcome(error) != DownloadManager.Outcome.Discard
 }

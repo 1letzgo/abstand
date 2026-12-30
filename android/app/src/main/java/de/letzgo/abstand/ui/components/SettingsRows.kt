@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.SF
@@ -250,19 +251,19 @@ private fun AbstandColorDialog(title: String, initial: Color, onDismiss: () -> U
     AbstandDialog(
         title = title,
         onDismiss = onDismiss,
-        confirmLabel = "Done",
+        confirmLabel = tr("Done"),
         onConfirm = { onConfirm(Color(r, g, b)) },
         dismissOnConfirm = false,
-        neutralLabel = if (onReset != null) "Default" else null,
+        neutralLabel = if (onReset != null) tr("Default") else null,
         onNeutral = onReset,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.stackSpacing)) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(ColorPreviewSize).background(Color(r, g, b), CircleShape))
             }
-            ChannelSlider("Red", r) { r = it }
-            ChannelSlider("Green", g) { g = it }
-            ChannelSlider("Blue", b) { b = it }
+            ChannelSlider(tr("Red"), r) { r = it }
+            ChannelSlider(tr("Green"), g) { g = it }
+            ChannelSlider(tr("Blue"), b) { b = it }
         }
     }
 }
@@ -326,11 +327,11 @@ fun SettingsCardStepperRow(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.tightSpacing)) {
             AbstandIconButton(
-                SF.minus, "Decrease", onClick = { onValueChange((value - step).coerceIn(range)) }, enabled = value > range.first,
+                SF.minus, tr("Decrease"), onClick = { onValueChange((value - step).coerceIn(range)) }, enabled = value > range.first,
                 style = AbstandIconButtonStyle.Tonal, size = AppTheme.Layout.compactIconButtonSize, containerColor = palette.background,
             )
             AbstandIconButton(
-                SF.plus, "Increase", onClick = { onValueChange((value + step).coerceIn(range)) }, enabled = value < range.last,
+                SF.plus, tr("Increase"), onClick = { onValueChange((value + step).coerceIn(range)) }, enabled = value < range.last,
                 style = AbstandIconButtonStyle.Tonal, size = AppTheme.Layout.compactIconButtonSize, containerColor = palette.background,
             )
         }

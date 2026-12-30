@@ -82,8 +82,8 @@ class SettingsLogicTest {
     @Test
     fun downloadsHelpers() {
         assertNull(DownloadsLogic.manageDownloadsSubtitle(0, 0, 0))
-        assertEquals("3 saved", DownloadsLogic.manageDownloadsSubtitle(3, 0, 0))
-        assertEquals("3 saved · 2 pending", DownloadsLogic.manageDownloadsSubtitle(3, 1, 1))
+        assertEquals("3 downloaded", DownloadsLogic.manageDownloadsSubtitle(3, 0, 0))
+        assertEquals("3 downloaded · 2 pending", DownloadsLogic.manageDownloadsSubtitle(3, 1, 1))
         assertEquals("1 pending", DownloadsLogic.manageDownloadsSubtitle(0, 0, 1))
         assertEquals("10h 23m", DownloadsLogic.formatDuration(10 * 3600 + 23 * 60 + 10.0))
         assertEquals("45m", DownloadsLogic.formatDuration(45 * 60.0))

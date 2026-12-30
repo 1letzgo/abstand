@@ -1,16 +1,21 @@
 package de.letzgo.abstand.downloads
 
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
+
 /**
  * iOS: `PodcastAutoDownloadInterval` (PodcastAutoDownloadSchedule.swift) — Cron-Vorgaben (5 Felder)
  * für das serverseitige `autoDownloadSchedule` einer Podcast-Sendung. Der Server lädt neue Folgen in
  * die Bibliothek; ein Geräte-Download neuer Folgen existiert auf iOS nicht.
  */
-enum class PodcastAutoDownloadInterval(val rawValue: String, val label: String, val cronExpression: String) {
-    everyHour("everyHour", "Every hour", "0 * * * *"),
-    every6Hours("every6Hours", "Every 6 hours", "0 */6 * * *"),
-    every12Hours("every12Hours", "Every 12 hours", "0 */12 * * *"),
-    daily("daily", "Daily", "0 0 * * *"),
-    weekly("weekly", "Weekly", "0 0 * * 1");
+enum class PodcastAutoDownloadInterval(val rawValue: String, private val labelKey: String, val cronExpression: String) {
+    everyHour("everyHour", trKey("Every hour"), "0 * * * *"),
+    every6Hours("every6Hours", trKey("Every 6 hours"), "0 */6 * * *"),
+    every12Hours("every12Hours", trKey("Every 12 hours"), "0 */12 * * *"),
+    daily("daily", trKey("Daily"), "0 0 * * *"),
+    weekly("weekly", trKey("Weekly"), "0 0 * * 1");
+
+    val label: String get() = tr(labelKey)
 
     val id: String get() = rawValue
 

@@ -1,6 +1,7 @@
 package de.letzgo.abstand.logic
 
 import de.letzgo.abstand.data.AbsListeningStatsResponse
+import de.letzgo.abstand.l10n.tr
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
 
@@ -12,12 +13,12 @@ enum class ListeningAchievementTier(val rawValue: Int) {
 
     val accessibilityLabel: String
         get() = when (this) {
-            LOCKED -> "Not unlocked"
-            LEVEL1 -> "Level 1"
-            LEVEL2 -> "Level 2"
-            LEVEL3 -> "Level 3"
-            LEVEL4 -> "Level 4"
-            LEVEL5 -> "Maximum level"
+            LOCKED -> tr("Not unlocked")
+            LEVEL1 -> tr("Level 1")
+            LEVEL2 -> tr("Level 2")
+            LEVEL3 -> tr("Level 3")
+            LEVEL4 -> tr("Level 4")
+            LEVEL5 -> tr("Maximum level")
         }
 
     /** Deckkraft, mit der die Akzentfarbe getönt wird (`adaptiveTint`); `null` = Akzent pur, LOCKED nutzt `textSecondary` 0.45. */
@@ -64,14 +65,14 @@ enum class ListeningAchievementKind(val rawValue: String) {
 
     val title: String
         get() = when (this) {
-            longestStreak -> "Longest streak"
-            currentStreak -> "Current streak"
-            listeningTimeHours -> "Listening time"
-            activeDays -> "Active days"
-            marathonDay -> "Marathon day"
-            finishedBooks -> "Finished books"
-            finishedEpisodes -> "Finished episodes"
-            libraryDepthAuthors -> "Authors listened"
+            longestStreak -> tr("Longest streak")
+            currentStreak -> tr("Current streak")
+            listeningTimeHours -> tr("Listening time")
+            activeDays -> tr("Active days")
+            marathonDay -> tr("Marathon day")
+            finishedBooks -> tr("Finished books")
+            finishedEpisodes -> tr("Finished episodes")
+            libraryDepthAuthors -> tr("Authors listened")
         }
 
     /** SF-Symbol-Name (Mapping in `ui/Icons.kt`). */
@@ -139,22 +140,22 @@ enum class ListeningAchievementKind(val rawValue: String) {
 
     val explanation: String
         get() = when (this) {
-            listeningTimeHours -> "Total listening time on this account (hours)."
-            longestStreak -> "Longest run of consecutive calendar days with any listening."
-            currentStreak -> "Your current streak of consecutive days with listening."
-            activeDays -> "Total number of calendar days on which you listened."
-            marathonDay -> "Most listening time on a single calendar day."
-            finishedBooks -> "Audiobooks marked as finished."
-            finishedEpisodes -> "Podcast episodes marked as finished."
-            libraryDepthAuthors -> "Distinct authors you have listened to."
+            listeningTimeHours -> tr("Total listening time on this account (hours).")
+            longestStreak -> tr("Longest run of consecutive calendar days with any listening.")
+            currentStreak -> tr("Your current streak of consecutive days with listening.")
+            activeDays -> tr("Total number of calendar days on which you listened.")
+            marathonDay -> tr("Most listening time on a single calendar day.")
+            finishedBooks -> tr("Audiobooks marked as finished.")
+            finishedEpisodes -> tr("Podcast episodes marked as finished.")
+            libraryDepthAuthors -> tr("Distinct authors you have listened to.")
         }
 
     private val thresholdsDescription: String
-        get() = thresholds.mapIndexed { index, threshold -> "Level ${index + 1}: ${formattedThreshold(threshold)}" }.joinToString("\n")
+        get() = thresholds.mapIndexed { index, threshold -> tr("Level %1\$s: %2\$s", index + 1, formattedThreshold(threshold)) }.joinToString("\n")
 
     fun alertMessage(state: ListeningAchievementState): String {
         val progress = when (state.tier) {
-            ListeningAchievementTier.LOCKED -> "Not unlocked yet. ${formattedValue(state.currentValue)}"
+            ListeningAchievementTier.LOCKED -> tr("Not unlocked yet. %1\$s", formattedValue(state.currentValue))
             ListeningAchievementTier.LEVEL5 -> formattedValue(state.currentValue)
             else -> "${state.tier.accessibilityLabel}. ${state.valueLine}"
         }

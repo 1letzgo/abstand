@@ -69,6 +69,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import de.letzgo.abstand.data.AbsEbookFormat
 import de.letzgo.abstand.data.Prefs
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.player.PlaybackController
 import de.letzgo.abstand.reader.BookPageProgress
@@ -376,7 +377,7 @@ fun ReaderScreen(session: EbookReaderSession, onClose: () -> Unit) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            loadError = e.message ?: "The eBook file could not be opened."
+            loadError = e.message ?: tr("The eBook file could not be opened.")
         }
     }
 
@@ -415,7 +416,7 @@ fun ReaderScreen(session: EbookReaderSession, onClose: () -> Unit) {
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility.only(WindowInsetsSides.Vertical))) {
             when {
                 loadError != null -> AbstandEmptyScreen(
-                    title = "Could not open",
+                    title = tr("Could not open"),
                     icon = SF.exclamationmarkTriangle,
                     description = loadError,
                 )
@@ -517,10 +518,10 @@ fun ReaderScreen(session: EbookReaderSession, onClose: () -> Unit) {
 
     if (confirmReset) {
         AbstandDialog(
-            title = "Reset reading position?",
+            title = tr("Reset reading position?"),
             onDismiss = { confirmReset = false },
-            message = "This removes your saved position for this book. You cannot undo this.",
-            confirmLabel = "Reset",
+            message = tr("This removes your saved position for this book. You cannot undo this."),
+            confirmLabel = tr("Reset"),
             destructive = true,
             dismissOnConfirm = false,
             onConfirm = {
@@ -546,10 +547,10 @@ fun ReaderScreen(session: EbookReaderSession, onClose: () -> Unit) {
     }
     if (confirmFinish) {
         AbstandDialog(
-            title = "Mark as finished?",
+            title = tr("Mark as finished?"),
             onDismiss = { confirmFinish = false },
-            message = "Your reading progress will be saved as complete.",
-            confirmLabel = "Mark as finished",
+            message = tr("Your reading progress will be saved as complete."),
+            confirmLabel = tr("Mark as finished"),
             dismissOnConfirm = false,
             onConfirm = {
                 confirmFinish = false
@@ -689,7 +690,7 @@ private fun ReaderTopChrome(session: EbookReaderSession, foreground: Color, seco
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.rowSpacing),
     ) {
-        ChromeIconButton(SF.xmarkCircleFill, "Close", foreground, onClick = onClose)
+        ChromeIconButton(SF.xmarkCircleFill, tr("Close"), foreground, onClick = onClose)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.hairlineSpacing)) {
             Text(session.title, style = AppType.titleSmall, color = foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (session.author.isNotEmpty()) {
@@ -737,7 +738,7 @@ private fun ReaderBottomChrome(
                 onValueChangeFinished = onScrubFinished,
                 enabled = sliderEnabled,
                 colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = secondary.copy(alpha = 0.3f)),
-                modifier = Modifier.semantics { contentDescription = "Reading progress" },
+                modifier = Modifier.semantics { contentDescription = tr("Reading progress") },
             )
             Text(caption, style = AppType.bodySmall, color = secondary, maxLines = 1)
         }
@@ -745,11 +746,11 @@ private fun ReaderBottomChrome(
             if (format == AbsEbookFormat.epub) {
                 Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.stackSpacing)) {
                     ChromeIconButton(
-                        SF.textformatSizeSmaller, "Decrease font size", foreground, AppTheme.Layout.compactIconButtonSize,
+                        SF.textformatSizeSmaller, tr("Decrease font size"), foreground, AppTheme.Layout.compactIconButtonSize,
                         enabled = fontSize > EpubReaderSettings.minFontSize,
                     ) { onFontSize(-EpubReaderSettings.fontSizeStep) }
                     ChromeIconButton(
-                        SF.textformatSizeLarger, "Increase font size", foreground, AppTheme.Layout.compactIconButtonSize,
+                        SF.textformatSizeLarger, tr("Increase font size"), foreground, AppTheme.Layout.compactIconButtonSize,
                         enabled = fontSize < EpubReaderSettings.maxFontSize,
                     ) { onFontSize(EpubReaderSettings.fontSizeStep) }
                 }
@@ -758,19 +759,19 @@ private fun ReaderBottomChrome(
             if (narrationJump != null) NarrationJumpButton(narrationJump, foreground)
             ChromeIconButton(
                 if (continuousScroll) SF.scroll else SF.bookPages,
-                if (continuousScroll) "Continuous scroll, on" else "Continuous scroll, off",
+                if (continuousScroll) tr("Continuous scroll, on") else tr("Continuous scroll, off"),
                 foreground,
             ) { onToggleScroll() }
-            AbstandMenuBox(anchor = { open -> ChromeIconButton(readerTheme.icon, "Reader theme, ${readerTheme.displayName}", foreground, onClick = open) }) {
+            AbstandMenuBox(anchor = { open -> ChromeIconButton(readerTheme.icon, tr("Reader theme, %1\$s", readerTheme.displayName), foreground, onClick = open) }) {
                 picker(EpubReaderTheme.entries, readerTheme, { it.displayName }, onTheme, icon = { it.icon })
             }
-            AbstandMenuBox(anchor = { open -> ChromeIconButton(SF.ellipsisCircle, "Reader options", foreground, onClick = open) }) {
+            AbstandMenuBox(anchor = { open -> ChromeIconButton(SF.ellipsisCircle, tr("Reader options"), foreground, onClick = open) }) {
                 item(
-                    if (isFinished) "Finished reading" else "Mark as finished", onMarkFinished,
+                    if (isFinished) tr("Finished reading") else tr("Mark as finished"), onMarkFinished,
                     icon = if (isFinished) SF.checkmarkCircleFill else SF.checkmarkCircle,
                     enabled = !actionInProgress && !isFinished,
                 )
-                item("Reset position", onReset, icon = SF.arrowCounterclockwise, destructive = true, enabled = !actionInProgress)
+                item(tr("Reset position"), onReset, icon = SF.arrowCounterclockwise, destructive = true, enabled = !actionInProgress)
             }
         }
     }
@@ -805,10 +806,10 @@ private fun NarrationJumpButton(controller: EbookNarrationJumpController, foregr
             AbstandInlineSpinner(color = foreground, size = AppTheme.Layout.blockSpacing, strokeWidth = AppTheme.Layout.boldStrokeWidth)
         }
     } else {
-        ChromeIconButton(SF.headphones, "Go to audiobook position", foreground) { controller.jumpToNarration() }
+        ChromeIconButton(SF.headphones, tr("Go to audiobook position"), foreground) { controller.jumpToNarration() }
     }
     notice?.let { text ->
-        AbstandAlert("Can't jump to the audiobook position", onDismiss = controller::dismissNotice, message = text)
+        AbstandAlert(tr("Can't jump to the audiobook position"), onDismiss = controller::dismissNotice, message = text)
     }
 }
 
@@ -827,12 +828,12 @@ private fun ReaderChromeHint(foreground: Color, secondary: Color, surface: Color
             verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing),
         ) {
             Icon(SF.handTap, contentDescription = null, tint = Theme.accent)
-            Text("Reading controls", style = AppType.titleMedium, color = foreground)
+            Text(tr("Reading controls"), style = AppType.titleMedium, color = foreground)
             Text(
-                "Tap the middle of the page to show reading controls and progress.",
+                tr("Tap the middle of the page to show reading controls and progress."),
                 style = AppType.bodyMedium, color = secondary, textAlign = TextAlign.Center,
             )
-            AbstandProminentButton(text = "Got it", onClick = onDismiss)
+            AbstandProminentButton(text = tr("Got it"), onClick = onDismiss)
         }
     }
 }
@@ -866,17 +867,17 @@ private fun EbookServerPositionBanner(
                 modifier = Modifier.padding(top = AppTheme.Layout.hairlineSpacing).size(AppTheme.Layout.compactIconColumnWidth),
             )
             Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.tightSpacing)) {
-                Text("You've read further elsewhere", style = AppType.titleSmall, color = foreground)
+                Text(tr("You've read further elsewhere"), style = AppType.titleSmall, color = foreground)
                 Text(
-                    "Your synced position is at ${percent(offer.serverFraction)}, this device is at ${percent(offer.localFraction)}.",
+                    tr("Your synced position is at %1\$s, this device is at %2\$s.", percent(offer.serverFraction), percent(offer.localFraction)),
                     style = AppType.bodySmall, color = secondary,
                 )
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AbstandTextButton("Stay here", onStay, Modifier.heightIn(min = AppTheme.Layout.minTapTarget), emphasized = true, compact = true, color = foreground)
+            AbstandTextButton(tr("Stay here"), onStay, Modifier.heightIn(min = AppTheme.Layout.minTapTarget), emphasized = true, compact = true, color = foreground)
             Spacer(Modifier.weight(1f))
-            AbstandProminentButton(text = "Go to ${percent(offer.serverFraction)}", onClick = onContinue)
+            AbstandProminentButton(text = tr("Go to %1\$s", percent(offer.serverFraction)), onClick = onContinue)
         }
     }
 }

@@ -3,6 +3,7 @@ package de.letzgo.abstand.reader
 import de.letzgo.abstand.data.AbsBook
 import de.letzgo.abstand.data.AbsEbookFormat
 import de.letzgo.abstand.data.swiftTrim
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.store.EbookDownloadMeta
 import de.letzgo.abstand.store.EbookLocalStore
@@ -101,11 +102,11 @@ object EbookReaderLauncher {
         val account = model.session.cacheAccountDir()
         val cached = withContext(Dispatchers.IO) { EbookLocalStore.cachedEbookIfPresent(account, id) }
         if (account == null || cached == null) {
-            model.session.setErrorMessage("No eBook or PDF file is available for this audiobook.")
+            model.session.setErrorMessage(tr("No eBook or PDF file is available for this audiobook."))
             return
         }
         val meta = withContext(Dispatchers.IO) { EbookLocalStore.loadDownloadMeta(account, id, cached.second) }
-        present(meta?.title?.swiftTrim()?.ifEmpty { null } ?: "eBook", "", id, cached.first, cached.second)
+        present(meta?.title?.swiftTrim()?.ifEmpty { null } ?: tr("eBook"), "", id, cached.first, cached.second)
     }
 
     /** iOS: `openAttachedEbook(for:)`. */
@@ -127,7 +128,7 @@ object EbookReaderLauncher {
 
         val c = session.client
         if (!session.mayUseServerNetwork || !session.isNetworkReachable.value || c == null || account == null) {
-            session.setErrorMessage("No server connection. Open the eBook once while online to cache it on this device.")
+            session.setErrorMessage(tr("No server connection. Open the eBook once while online to cache it on this device."))
             return
         }
         var resolved = book
@@ -135,7 +136,7 @@ object EbookReaderLauncher {
             runCatching { c.item(book.id, expanded = true) }.getOrNull()?.let { resolved = it }
         }
         val (ino, format) = resolved.readableAttachedEbook ?: run {
-            session.setErrorMessage("No eBook or PDF file is available for this audiobook.")
+            session.setErrorMessage(tr("No eBook or PDF file is available for this audiobook."))
             return
         }
         EbookLocalStore.rememberKnownFormat(format, resolved.id)

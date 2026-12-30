@@ -44,6 +44,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.SF
@@ -115,7 +116,7 @@ fun AbstandOutlinedTextField(
                 {
                     AbstandIconButton(
                         if (revealed) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                        if (revealed) "Hide password" else "Show password",
+                        if (revealed) tr("Hide password") else tr("Show password"),
                         onClick = { revealed = !revealed },
                         tint = scheme.onSurfaceVariant,
                     )
@@ -215,7 +216,7 @@ fun AbstandSearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
-    placeholder: String = "Search",
+    placeholder: String = tr("Search"),
     onSubmit: (() -> Unit)? = null,
 ) {
     val palette = Theme.palette
@@ -241,7 +242,7 @@ fun AbstandSearchField(
         if (query.isNotEmpty()) {
             AbstandIconButton(
                 SF.xmarkCircleFill,
-                "Clear",
+                tr("Clear"),
                 onClick = { onQueryChange("") },
                 size = AppTheme.Layout.compactIconButtonSize,
                 iconSize = SearchIconSize,

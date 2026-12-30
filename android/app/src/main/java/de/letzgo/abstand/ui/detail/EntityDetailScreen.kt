@@ -36,8 +36,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import de.letzgo.abstand.data.AbsApiClient
 import de.letzgo.abstand.data.AbsBook
+import de.letzgo.abstand.data.AbsPlaylist
 import de.letzgo.abstand.data.CoverImageTier
 import de.letzgo.abstand.data.absPlainText
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.BooksEntityDetailNav
 import de.letzgo.abstand.logic.CatalogLogic
 import de.letzgo.abstand.model.AppModel
@@ -49,6 +51,9 @@ import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.LocalTabNavigator
 import de.letzgo.abstand.ui.SF
 import de.letzgo.abstand.ui.Theme
+import de.letzgo.abstand.ui.playlists.CollectionMenu
+import de.letzgo.abstand.ui.playlists.SeriesMenu
+import de.letzgo.abstand.ui.playlists.rememberTitleListMenuState
 import de.letzgo.abstand.ui.components.AbstandInlineSpinner
 import de.letzgo.abstand.ui.components.AbstandLoadingSpinner
 import de.letzgo.abstand.ui.components.AbstandSectionEmptyState
@@ -109,7 +114,34 @@ fun BooksEntityDetailScreen(nav: BooksEntityDetailNav, onBack: (() -> Unit)? = n
     val tint = rememberDetailCoverTint(tintUrl, tintKey)
     val background = if (nav.kind.usesPlainBackground) Theme.palette.background else tint.background
 
-    DetailScaffold(onBack = back, coverTint = background) { padding ->
+    val listMenu = rememberTitleListMenuState(
+        remember(state.books) { state.books.map { AbsPlaylist.Item.Book(it) } },
+        isPartial = state.books.size < state.total,
+        model = model,
+    ) { loader.allBooks().map { AbsPlaylist.Item.Book(it) } }
+
+    // Nach dem Umbenennen einer Sammlung sofort der neue Name.
+    var title by remember(nav.id) { mutableStateOf(nav.title) }
+
+    DetailScaffold(
+        onBack = back,
+        coverTint = background,
+        actions = {
+            if (nav.kind == BooksEntityDetailNav.Kind.SERIES) SeriesMenu(listMenu, model)
+            if (nav.kind == BooksEntityDetailNav.Kind.COLLECTION) {
+                CollectionMenu(
+                    nav,
+                    listMenu,
+                    onRenamed = { name ->
+                        title = name
+                        scope.launch { loader.reload() }
+                    },
+                    onDeleted = back,
+                    model = model,
+                )
+            }
+        },
+    ) { padding ->
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = {
@@ -133,7 +165,7 @@ fun BooksEntityDetailScreen(nav: BooksEntityDetailNav, onBack: (() -> Unit)? = n
                 ),
                 verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing),
             ) {
-                item(key = "header") { EntityHeader(nav, state, model) }
+                item(key = "header") { EntityHeader(nav, title, state, model) }
                 if (nav.kind == BooksEntityDetailNav.Kind.AUTHOR || nav.kind == BooksEntityDetailNav.Kind.COLLECTION) {
                     item(key = "description") { EntityDescription(state) }
                 }
@@ -148,7 +180,7 @@ fun BooksEntityDetailScreen(nav: BooksEntityDetailNav, onBack: (() -> Unit)? = n
 }
 
 @Composable
-private fun EntityHeader(nav: BooksEntityDetailNav, state: EntityDetailState, model: AppModel) {
+private fun EntityHeader(nav: BooksEntityDetailNav, title: String, state: EntityDetailState, model: AppModel) {
     val palette = Theme.palette
     val count = when {
         state.total > 0 -> state.total
@@ -161,7 +193,7 @@ private fun EntityHeader(nav: BooksEntityDetailNav, state: EntityDetailState, mo
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { EntityCover(nav, state, model) }
         }
         Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.compactSpacing)) {
-            Text(nav.title, style = AppType.headlineSmall, color = palette.textPrimary, modifier = Modifier.fillMaxWidth())
+            Text(title, style = AppType.headlineSmall, color = palette.textPrimary, modifier = Modifier.fillMaxWidth())
             Text(nav.filterSummaryPrefix, style = AppType.titleSmall, color = Theme.accent)
             CatalogLogic.bookCountLabel(count)?.let { Text(it, style = AppType.bodyMedium, color = palette.textSecondary) }
         }
@@ -210,7 +242,7 @@ private fun EntityDescription(state: EntityDetailState) {
     }
     val text = absPlainText(state.description).ifEmpty { "—" }
     Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing)) {
-        Text("DESCRIPTION", style = AppType.labelMedium, color = palette.textSecondary, modifier = Modifier.width(AppTheme.Layout.metaLabelColumnWidth))
+        Text(tr("DESCRIPTION"), style = AppType.labelMedium, color = palette.textSecondary, modifier = Modifier.width(AppTheme.Layout.metaLabelColumnWidth))
         Text(text, style = AppType.bodyMedium, color = palette.textPrimary, modifier = Modifier.weight(1f))
     }
 }
@@ -233,7 +265,7 @@ private fun LazyListScope.authorGroupedBooks(state: EntityDetailState) {
     val isEmpty = sections.isEmpty() && standalone.isEmpty()
     when {
         state.loading && isEmpty -> item(key = "loading") { AbstandLoadingSpinner() }
-        isEmpty -> item(key = "empty") { AbstandSectionEmptyState("No books found.") }
+        isEmpty -> item(key = "empty") { AbstandSectionEmptyState(tr("No books found.")) }
         else -> {
             sections.forEach { s ->
                 item(key = "series-head-${s.id}") { Box(Modifier.padding(top = AppTheme.Layout.sectionSpacing - AppTheme.Layout.withinSectionSpacing)) { EntitySectionHeading(s.name) } }
@@ -242,7 +274,7 @@ private fun LazyListScope.authorGroupedBooks(state: EntityDetailState) {
             if (standalone.isNotEmpty()) {
                 item(key = "standalone-head") {
                     Box(Modifier.padding(top = AppTheme.Layout.sectionSpacing - AppTheme.Layout.withinSectionSpacing)) {
-                        EntitySectionHeading(if (sections.isEmpty()) "Books" else "Other books")
+                        EntitySectionHeading(if (sections.isEmpty()) tr("Books") else tr("Other books"))
                     }
                 }
                 items(standalone, key = { "standalone-${it.id}" }) { EntityBookCard(it) }
@@ -253,10 +285,10 @@ private fun LazyListScope.authorGroupedBooks(state: EntityDetailState) {
 
 /** iOS: `flatEntityDetailBooksSection` — „Books" + Zeilen, Paging am Ende (Filter-basierte Listen). */
 private fun LazyListScope.flatBooks(state: EntityDetailState, onAppear: suspend (String) -> Unit) {
-    item(key = "books-head") { EntitySectionHeading("Books") }
+    item(key = "books-head") { EntitySectionHeading(tr("Books")) }
     when {
         state.loading && state.books.isEmpty() -> item(key = "loading") { AbstandLoadingSpinner() }
-        state.books.isEmpty() -> item(key = "empty") { AbstandSectionEmptyState("No books found.") }
+        state.books.isEmpty() -> item(key = "empty") { AbstandSectionEmptyState(tr("No books found.")) }
         else -> items(state.books, key = { "book-${it.id}" }) { book ->
             EntityBookCard(book)
             LaunchedEffect(book.id) { onAppear(book.id) }
@@ -267,18 +299,18 @@ private fun LazyListScope.flatBooks(state: EntityDetailState, onAppear: suspend 
 /** iOS: Autor-Detail. */
 @Composable
 fun AuthorDetailScreen(authorId: String, title: String? = null, numBooks: Int? = null, libraryId: String? = null) =
-    BooksEntityDetailScreen(BooksEntityDetailNav(BooksEntityDetailNav.Kind.AUTHOR, authorId, title?.trim()?.ifEmpty { null } ?: "Author", numBooks, libraryId))
+    BooksEntityDetailScreen(BooksEntityDetailNav(BooksEntityDetailNav.Kind.AUTHOR, authorId, title?.trim()?.ifEmpty { null } ?: tr("Author"), numBooks, libraryId))
 
 /** iOS: Serien-Detail. */
 @Composable
 fun SeriesDetailScreen(seriesId: String, title: String? = null, numBooks: Int? = null, libraryId: String? = null) =
-    BooksEntityDetailScreen(BooksEntityDetailNav(BooksEntityDetailNav.Kind.SERIES, seriesId, title?.trim()?.ifEmpty { null } ?: "Series", numBooks, libraryId))
+    BooksEntityDetailScreen(BooksEntityDetailNav(BooksEntityDetailNav.Kind.SERIES, seriesId, title?.trim()?.ifEmpty { null } ?: tr("Series"), numBooks, libraryId))
 
 /** iOS: Sammlungs-Detail. */
 @Composable
 fun CollectionDetailScreen(collectionId: String, title: String? = null, numBooks: Int? = null, libraryId: String? = null) =
     BooksEntityDetailScreen(
-        BooksEntityDetailNav(BooksEntityDetailNav.Kind.COLLECTION, collectionId, title?.trim()?.ifEmpty { null } ?: "Collection", numBooks, libraryId),
+        BooksEntityDetailNav(BooksEntityDetailNav.Kind.COLLECTION, collectionId, title?.trim()?.ifEmpty { null } ?: tr("Collection"), numBooks, libraryId),
     )
 
 /** iOS: Sprecher-Detail (Name = ID). */

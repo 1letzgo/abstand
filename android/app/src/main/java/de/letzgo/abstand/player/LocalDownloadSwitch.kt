@@ -7,11 +7,9 @@ import kotlin.math.max
  * iOS: Entscheidung aus `AppModel.applyLocalPlaybackIfDownloadMatchesCurrent(storageId:)` — nach
  * abgeschlossenem Download auf lokale Dateien umschalten, wenn noch derselbe Titel aus dem Stream läuft.
  *
- * Umgeschaltet wird per `playBook` mit dem Manifest-Ordner an derselben globalen Position (Stream- und
- * Download-Timeline sind dieselbe Buchzeit) und mit dem bisherigen Play/Pause-Zustand. Die alte
- * Stream-Session wird dabei synchronisiert und geschlossen, die lokale Wiedergabe öffnet (online) eine
- * neue — wie iOS. Tempo ist global gespeichert; den Sleep-Timer rettet der Aufrufer über
- * [SleepTimer.snapshot]/[SleepTimer.restore].
+ * Den laufenden Stream übernimmt [DownloadHandover] ohne Neuladen. Nur wenn das nicht passt und gerade
+ * pausiert ist, lädt der Aufrufer per `playBook` mit dem Manifest-Ordner an derselben globalen Position neu;
+ * den Sleep-Timer rettet er dann über [SleepTimer.snapshot]/[SleepTimer.restore].
  */
 object LocalDownloadSwitch {
     data class Plan(

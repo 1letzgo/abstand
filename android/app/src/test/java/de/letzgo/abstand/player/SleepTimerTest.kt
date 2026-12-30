@@ -198,4 +198,30 @@ class SleepTimerTest {
     fun inactiveTimerHasNoSnapshot() {
         assertNull(timer.snapshot())
     }
+
+    @Test
+    fun extendAddsToRunningMinutes() {
+        startMinutes(15, isPlaying = true)
+        now += 5 * 60_000
+        assertTrue(timer.extend(5, isPlaying = true))
+        assertEquals(now + 15 * 60_000L, timer.sleepEndDate.value)
+        assertEquals(SleepTimerMode.Minutes(15), timer.sleepTimerMode.value)
+    }
+
+    @Test
+    fun extendWhilePausedStaysPaused() {
+        startMinutes(10, isPlaying = false)
+        assertTrue(timer.extend(5, isPlaying = false))
+        assertNull(timer.sleepEndDate.value)
+        assertEquals(15 * 60.0, timer.displaySeconds()!!, 1e-6)
+    }
+
+    @Test
+    fun extendIgnoresOffAndChapterTimers() {
+        assertEquals(false, timer.extend(5, isPlaying = true))
+        timer.setMode(SleepTimerMode.Chapters(1))
+        timer.applyChapterTarget(3)
+        assertEquals(false, timer.extend(5, isPlaying = true))
+        assertEquals(3, timer.chapterTarget)
+    }
 }

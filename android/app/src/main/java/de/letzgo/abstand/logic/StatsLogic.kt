@@ -2,6 +2,9 @@ package de.letzgo.abstand.logic
 
 import de.letzgo.abstand.data.AbsListeningMonthHeatmap
 import de.letzgo.abstand.data.formatPlaybackDurationShortHuman
+import de.letzgo.abstand.l10n.L10n
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.floor
@@ -12,14 +15,16 @@ import kotlin.math.floor
  * folgen Layout-Mathe, Wochentag-Reihenfolge (`firstWeekday`), Monatsnavigation und Zusammenfassung.
  */
 object StatsLogic {
-    /** iOS: `StatsLayout.statsLocale` — Stats sind bewusst immer en_US mit Montag als Wochenbeginn. */
-    val statsLocale: Locale = Locale.US
+    /** iOS: `StatsLayout.statsLocale` — Stats sind bewusst in der App-Sprache (Deutsch oder en_US) mit Montag als Wochenbeginn. */
+    val statsLocale: Locale get() = L10n.locale
     const val STATS_FIRST_WEEKDAY = 2
 
     /** iOS: `SettingsStatsCategory` (Raw-Values = Titel). */
-    enum class SettingsStatsCategory(val rawValue: String, val icon: String, val subtitle: String) {
-        TOP_LISTENED("Top 10", "list.star", "Most listened titles"),
-        SESSIONS("Sessions", "play.circle.fill", "Recent playback sessions");
+    enum class SettingsStatsCategory(val rawValue: String, val icon: String, private val subtitleKey: String) {
+        TOP_LISTENED(trKey("Top 10"), "list.star", trKey("Most listened titles")),
+        SESSIONS(trKey("Sessions"), "play.circle.fill", trKey("Recent playback sessions"));
+
+        val subtitle: String get() = tr(subtitleKey)
 
         val id: String get() = rawValue
     }
@@ -135,7 +140,7 @@ object StatsLogic {
     fun canGoForward(monthsBack: Int): Boolean = monthsBack > 0
 
     fun listeningTimeLabel(seconds: Int): String =
-        if (seconds > 0) formatPlaybackDurationShortHuman(seconds.toDouble()) else "No listening"
+        if (seconds > 0) formatPlaybackDurationShortHuman(seconds.toDouble()) else tr("No listening")
 
     data class ListeningSummary(val title: String, val value: String, val accessibility: String)
 
@@ -145,7 +150,7 @@ object StatsLogic {
             val cell = heatmap.cells.firstOrNull { it.id == selectedDayKey && it.isInDisplayedMonth }
             if (cell != null) {
                 val date = de.letzgo.abstand.data.AbsListeningStatsResponse.parseDayKey(selectedDayKey)
-                val title = date?.let { java.time.format.DateTimeFormatter.ofPattern("EEE, MMM d", locale).format(it) } ?: selectedDayKey
+                val title = date?.let { java.time.format.DateTimeFormatter.ofPattern(if (locale.language == "de") "EEE, d. MMM" else "EEE, MMM d", locale).format(it) } ?: selectedDayKey
                 val dateLabel = date?.let {
                     java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).withLocale(locale).format(it)
                 } ?: selectedDayKey
@@ -153,9 +158,9 @@ object StatsLogic {
             }
         }
         return ListeningSummary(
-            "Listening time",
+            tr("Listening time"),
             listeningTimeLabel(heatmap.totalSecondsInMonth),
-            "${heatmap.monthTitle}, ${heatmap.daysListenedInMonth} days, ${listeningTimeLabel(heatmap.totalSecondsInMonth)}",
+            tr("%1\$s, %2\$s days, %3\$s", heatmap.monthTitle, heatmap.daysListenedInMonth, listeningTimeLabel(heatmap.totalSecondsInMonth)),
         )
     }
 

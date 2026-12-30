@@ -1,7 +1,7 @@
 package de.letzgo.abstand.data
 
 import de.letzgo.abstand.model.SessionLogic
-import de.letzgo.abstand.player.PendingOfflineListening
+import de.letzgo.abstand.player.OfflineListeningStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -52,16 +52,11 @@ class ParityFixesTest {
     }
 
     @Test
-    fun pendingOfflineListeningScopeAndSubtraction() {
-        val base = Keys.pendingOfflineListeningSeconds
-        assertEquals(base, PendingOfflineListening.storageKey(null, "u"))
-        assertEquals("$base.https://abs.example.org", PendingOfflineListening.storageKey("https://abs.example.org", " "))
-        assertEquals("$base.https://abs.example.org.u1", PendingOfflineListening.storageKey("https://abs.example.org", "u1"))
-        // Während des Flushs kamen 5 s für „a" dazu — nur das Gesendete abziehen.
-        assertEquals(
-            mapOf("a" to 5, "c" to 3),
-            PendingOfflineListening.subtractingSent(mapOf("a" to 35, "b" to 10, "c" to 3), mapOf("a" to 30, "b" to 10)),
-        )
+    fun offlineListeningIsScopedPerAccount() {
+        val base = Keys.offlineListeningLog
+        assertEquals(base, OfflineListeningStore.storageKey(null, "u"))
+        assertEquals("$base.https://abs.example.org", OfflineListeningStore.storageKey("https://abs.example.org", " "))
+        assertEquals("$base.https://abs.example.org.u1", OfflineListeningStore.storageKey("https://abs.example.org", "u1"))
     }
 
     @Test

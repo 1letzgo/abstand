@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.BooksBrowseAuthorsSortField
 import de.letzgo.abstand.logic.BooksBrowseCollectionsSortField
 import de.letzgo.abstand.logic.BooksBrowseFacetSortField
@@ -56,9 +57,9 @@ fun BooksLibraryTabRoot(model: AppModel = AppModel.shared) {
                 AbstandLabeledLoadingState(Modifier.padding(padding))
             } else {
                 AbstandEmptyScreen(
-                    title = "No library selected",
+                    title = tr("No library selected"),
                     icon = SF.booksVertical,
-                    description = "Choose an audiobook library in Settings.",
+                    description = tr("Choose an audiobook library in Settings."),
                     modifier = Modifier.padding(padding),
                 )
             }
@@ -124,7 +125,7 @@ private fun BooksLibraryToolbar(snapshot: BooksLibraryToolbarSnapshot, catalog: 
             BooksBrowseFacetSortField.entries, snapshot.browseTagsSortField, snapshot.browseTagsSortDescending,
             catalog::applyBrowseTagsSortField, catalog::applyBrowseTagsSortDescending,
         )
-        BooksBrowseSection.SEARCH -> Unit
+        BooksBrowseSection.SEARCH, BooksBrowseSection.PLAYLISTS -> Unit
     }
 }
 

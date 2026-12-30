@@ -30,6 +30,7 @@ import de.letzgo.abstand.data.AbsItemMediaMetadataPatch
 import de.letzgo.abstand.data.AbsMatchField
 import de.letzgo.abstand.data.AbsMetadataMatch
 import de.letzgo.abstand.data.AbsMetadataProvider
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.SF
@@ -94,7 +95,7 @@ fun MatchMetadataSheet(itemId: String, onDismiss: () -> Unit) {
         providers = runCatching { MetadataActions.loadMetadataProviders() }.getOrDefault(emptyList())
         if (providers.isNotEmpty() && providers.none { it.value == provider }) provider = providers.first().value
     }
-    val availableProviders = providers.ifEmpty { listOf(AbsMetadataProvider(text = "Audible", value = "audible")) }
+    val availableProviders = providers.ifEmpty { listOf(AbsMetadataProvider(text = tr("Audible"), value = "audible")) }
 
     fun runSearch() {
         val title = titleQuery.trim()
@@ -110,20 +111,20 @@ fun MatchMetadataSheet(itemId: String, onDismiss: () -> Unit) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                searchError = e.message ?: "Search failed"
+                searchError = e.message ?: tr("Search failed")
             } finally {
                 isSearching = false
             }
         }
     }
 
-    MetadataSheetScaffold(title = "Match Metadata", onCancel = onDismiss) {
-        MetadataSheetSection("Search") {
+    MetadataSheetScaffold(title = tr("Match metadata"), onCancel = onDismiss) {
+        MetadataSheetSection(tr("Search")) {
             MetadataSheetCard {
-                MetadataSheetTextField("Title", titleQuery, { titleQuery = it }, imeAction = ImeAction.Search, onSubmit = { runSearch() })
-                MetadataSheetTextField("Author", authorQuery, { authorQuery = it }, imeAction = ImeAction.Search, onSubmit = { runSearch() })
+                MetadataSheetTextField(tr("Title"), titleQuery, { titleQuery = it }, imeAction = ImeAction.Search, onSubmit = { runSearch() })
+                MetadataSheetTextField(tr("Author"), authorQuery, { authorQuery = it }, imeAction = ImeAction.Search, onSubmit = { runSearch() })
                 MetadataSheetMenuPicker(
-                    title = "Provider",
+                    title = tr("Provider"),
                     selection = availableProviders.firstOrNull { it.value == provider } ?: availableProviders.first(),
                     options = availableProviders,
                     label = { it.text },
@@ -134,15 +135,15 @@ fun MatchMetadataSheet(itemId: String, onDismiss: () -> Unit) {
         }
         when {
             isSearching -> AbstandLoadingSpinner()
-            searchError != null -> MetadataSheetSection("Results") { MetadataSheetCard { AbstandInlineNotice(searchError!!, isError = true) } }
+            searchError != null -> MetadataSheetSection(tr("Results")) { MetadataSheetCard { AbstandInlineNotice(searchError!!, isError = true) } }
             results.isEmpty() -> AbstandEmptyScreen(
-                title = if (hasSearched) "No matches found" else "Match metadata",
+                title = if (hasSearched) tr("No matches found") else tr("Match metadata"),
                 icon = if (hasSearched) SF.magnifyingglass else SF.textMagnifyingglass,
-                description = if (hasSearched) "Try another title, author or provider."
-                else "Search a metadata provider, then pick which fields to apply to this book.",
+                description = if (hasSearched) tr("Try another title, author or provider.")
+                else tr("Search a metadata provider, then pick which fields to apply to this book."),
                 modifier = Modifier.height(MatchEmptyHeight),
             )
-            else -> MetadataSheetSection("Results") {
+            else -> MetadataSheetSection(tr("Results")) {
                 results.forEach { match ->
                     MatchCard(match) {
                         selectedFields = MatchLogic.availableFields(match).toSet()
@@ -156,7 +157,7 @@ fun MatchMetadataSheet(itemId: String, onDismiss: () -> Unit) {
     selectedMatch?.let { match ->
         val fields = MatchLogic.availableFields(match)
         AbstandSheet(
-            title = "Apply Match",
+            title = tr("Apply match"),
             onDismiss = { selectedMatch = null },
             onConfirm = {
                 scope.launch {
@@ -167,14 +168,14 @@ fun MatchMetadataSheet(itemId: String, onDismiss: () -> Unit) {
                         isApplying = false
                     }
                     if (failure != null) {
-                        applyError = failure.ifEmpty { "Could not apply the selected fields. Check your connection and permissions." }
+                        applyError = failure.ifEmpty { tr("Could not apply the selected fields. Check your connection and permissions.") }
                     } else {
                         selectedMatch = null
                         onDismiss()
                     }
                 }
             },
-            confirmLabel = "Apply",
+            confirmLabel = tr("Apply"),
             confirmEnabled = selectedFields.isNotEmpty() && !isApplying,
             isBusy = isApplying,
         ) {
@@ -182,13 +183,13 @@ fun MatchMetadataSheet(itemId: String, onDismiss: () -> Unit) {
                 Modifier.fillMaxWidth().height(FieldSheetMaxHeight).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.sectionSpacing),
             ) {
-                MetadataSheetSection("Match") {
+                MetadataSheetSection(tr("Match")) {
                     MetadataSheetCard(spacing = AppTheme.Layout.tightSpacing) {
                         Text(match.title ?: "—", style = AppType.titleSmall, color = Theme.palette.textPrimary)
                         match.displayAuthors?.let { Text(it, style = AppType.bodySmall, color = Theme.palette.textSecondary) }
                     }
                 }
-                MetadataSheetSection("Fields") {
+                MetadataSheetSection(tr("Fields")) {
                     MetadataSheetCard(spacing = 0.dp) {
                         fields.forEachIndexed { idx, field ->
                             Box(Modifier.padding(vertical = AppTheme.Layout.rowVerticalPadding)) {
@@ -209,7 +210,7 @@ fun MatchMetadataSheet(itemId: String, onDismiss: () -> Unit) {
     }
 
     applyError?.let { msg ->
-        AbstandAlert("Apply failed", onDismiss = { applyError = null }, message = msg)
+        AbstandAlert(tr("Apply failed"), onDismiss = { applyError = null }, message = msg)
     }
 }
 
@@ -233,7 +234,7 @@ private fun MatchCard(match: AbsMetadataMatch, onClick: () -> Unit) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.tightSpacing)) {
                     Text(match.title ?: "—", style = AppType.titleSmall, color = palette.textPrimary, maxLines = 2)
                     match.displayAuthors?.let { Text(it, style = AppType.bodySmall, color = palette.textSecondary, maxLines = 1) }
-                    match.displayNarrator?.let { Text("Narrated by $it", style = AppType.bodySmall, color = palette.textSecondary, maxLines = 1) }
+                    match.displayNarrator?.let { Text(tr("Narrated by %1\$s", it), style = AppType.bodySmall, color = palette.textSecondary, maxLines = 1) }
                     Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.compactSpacing)) {
                         match.displayYear?.let { AbstandBadge(it, containerColor = Theme.palette.background) }
                         match.publisher?.trim()?.takeIf { it.isNotEmpty() }?.let { AbstandBadge(it, containerColor = Theme.palette.background) }

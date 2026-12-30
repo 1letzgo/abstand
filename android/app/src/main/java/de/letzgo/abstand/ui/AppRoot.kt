@@ -22,21 +22,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.TextUnit
 import de.letzgo.abstand.data.AbsApiClient
+import de.letzgo.abstand.data.ServerCertificates
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.model.MainTab
 import de.letzgo.abstand.model.PlayerWiring
 import de.letzgo.abstand.model.SessionStore
 import de.letzgo.abstand.ui.components.AbstandAlert
-import de.letzgo.abstand.ui.components.AbstandEmptyScreen
+import de.letzgo.abstand.ui.components.AbstandConfirmDialog
 import de.letzgo.abstand.ui.components.CoverEnvironment
 import de.letzgo.abstand.ui.components.LocalCoverEnvironment
-import de.letzgo.abstand.ui.components.TabRootScaffold
 import de.letzgo.abstand.ui.detail.BookDetailDestination
 import de.letzgo.abstand.ui.home.HomeTabRoot
 import de.letzgo.abstand.ui.library.BooksLibraryTabRoot
 import de.letzgo.abstand.ui.login.LoginScreen
+import de.letzgo.abstand.ui.login.SessionExpiredDialog
 import de.letzgo.abstand.ui.permissions.NotificationPermissionHost
 import de.letzgo.abstand.ui.player.MiniPlayerDock
 import de.letzgo.abstand.ui.player.NowPlayingOverlay
@@ -89,6 +93,7 @@ fun AppRoot(model: AppModel = AppModel.shared) {
         } else {
             LoginScreen(session)
         }
+        ServerCertificateDialog(session)
     }
 }
 
@@ -143,7 +148,8 @@ private fun MainTabShell(session: SessionStore, player: PlayerWiring) {
                             if (tab == current) navigators.getValue(tab).popToRoot() else session.selectMainTab(tab)
                         },
                         icon = { Icon(tab.icon, contentDescription = null) },
-                        label = { Text(tab.label) },
+                        // „Einstellungen“ passt bei fünf Tabs auf 360 dp nur in `labelSmall` ohne Sperrung in eine Zeile.
+                        label = { Text(tab.label, style = AppType.labelSmall.copy(letterSpacing = TextUnit.Unspecified), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible) },
                     )
                 }
             }
@@ -167,9 +173,10 @@ private fun MainTabShell(session: SessionStore, player: PlayerWiring) {
     NotificationPermissionHost()
     AppIntegration.MetadataSheetsHost()
     ErrorAlert(session)
+    SessionExpiredDialog(session)
 }
 
-/** Wurzel je Tab — Home und Suche portiert, Books/Podcasts noch Platzhalter (Settings: Account-Sektionen). */
+/** Wurzel je Tab. */
 @Composable
 private fun TabRootContent(tab: MainTab) {
     when (tab) {
@@ -181,11 +188,21 @@ private fun TabRootContent(tab: MainTab) {
     }
 }
 
+/** Selbstsigniertes Zertifikat des Servers hat gewechselt — ohne Zustimmung bleibt die Verbindung gesperrt. */
 @Composable
-private fun PlaceholderTabRoot(tab: MainTab, description: String) {
-    TabRootScaffold(title = tab.label) { padding ->
-        AbstandEmptyScreen(title = tab.label, icon = tab.icon, description = description, modifier = Modifier.padding(padding))
-    }
+private fun ServerCertificateDialog(session: SessionStore) {
+    val change = ServerCertificates.pendingChange.collectAsState().value ?: return
+    AbstandConfirmDialog(
+        title = tr("Server certificate changed"),
+        message = tr("The certificate of %1\$s is not the one abstand saved. Only trust it if you renewed the certificate yourself.", change.host),
+        confirmLabel = tr("Trust new certificate"),
+        onConfirm = {
+            ServerCertificates.trust(change)
+            session.setErrorMessage(null)
+            session.probeServerConnectionIfNeededAsync()
+        },
+        onDismiss = { ServerCertificates.decline(change) },
+    )
 }
 
 /** iOS: Root-Alert für `errorMessage`. */
@@ -193,5 +210,5 @@ private fun PlaceholderTabRoot(tab: MainTab, description: String) {
 private fun ErrorAlert(session: SessionStore) {
     val message by session.errorMessage.collectAsState()
     val text = message ?: return
-    AbstandAlert("Error", onDismiss = { session.setErrorMessage(null) }, message = text)
+    AbstandAlert(tr("Error"), onDismiss = { session.setErrorMessage(null) }, message = text)
 }

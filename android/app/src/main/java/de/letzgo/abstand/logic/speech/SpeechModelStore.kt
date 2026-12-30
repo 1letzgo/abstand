@@ -3,6 +3,7 @@ package de.letzgo.abstand.logic.speech
 import android.content.Context
 import de.letzgo.abstand.data.Net
 import de.letzgo.abstand.data.awaitResponse
+import de.letzgo.abstand.l10n.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -76,7 +77,7 @@ object SpeechModelStore {
 
     private fun loadLocked(context: Context, entry: SpeechModelCatalog.Entry): Model {
         loaded[entry.modelName]?.let { return it }
-        if (!isInstalled(context, entry)) throw IllegalStateException("Speech model is not downloaded")
+        if (!isInstalled(context, entry)) throw IllegalStateException(tr("Speech model is not downloaded"))
         closeUnused(keep = entry.modelName)
         val model = Model(modelDirectory(context, entry).absolutePath)
         loaded[entry.modelName] = model
@@ -105,7 +106,7 @@ object SpeechModelStore {
             staging.deleteRecursively(); staging.mkdirs()
             try {
                 Net.client.awaitResponse(Request.Builder().url(entry.url).build()).use { response ->
-                    if (!response.isSuccessful) throw IllegalStateException("Speech model download failed (HTTP ${response.code})")
+                    if (!response.isSuccessful) throw IllegalStateException(tr("Speech model download failed (HTTP %1\$s)", response.code))
                     val body = response.body
                     val total = body.contentLength().takeIf { it > 0 } ?: (entry.megabytes * 1_000_000L)
                     val counting = CountingStream(body.byteStream()) { read -> progress((read.toDouble() / total).coerceIn(0.0, 0.99)) }
@@ -125,7 +126,7 @@ object SpeechModelStore {
                 }
                 File(staging, ".complete").writeText(entry.modelName)
                 target.deleteRecursively()
-                if (!staging.renameTo(target)) throw IllegalStateException("Could not install speech model")
+                if (!staging.renameTo(target)) throw IllegalStateException(tr("Could not install speech model"))
                 progress(1.0)
             } finally {
                 staging.deleteRecursively()

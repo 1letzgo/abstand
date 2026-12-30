@@ -1,5 +1,7 @@
 package de.letzgo.abstand.data
 
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
@@ -14,32 +16,33 @@ object AbsPodcastCharts {
     const val defaultLimit = 50
 
     /** `genreId == null` → Top-Charts gesamt („All“). */
-    data class ChartCategory(val genreId: Int?, val title: String) {
+    data class ChartCategory(val genreId: Int?, private val titleKey: String) {
+        val title: String get() = tr(titleKey)
         val id: String get() = genreId?.toString() ?: "all"
     }
 
     /** Apple-Podcast-Kategorien (iTunes-Genre-IDs für `…/rss/toppodcasts/…/genre=…/json`). */
     val chartCategories: List<ChartCategory> = listOf(
-        ChartCategory(null, "All"),
-        ChartCategory(1301, "Arts"),
-        ChartCategory(1321, "Business"),
-        ChartCategory(1303, "Comedy"),
-        ChartCategory(1304, "Education"),
-        ChartCategory(1483, "Fiction"),
-        ChartCategory(1323, "Government"),
-        ChartCategory(1325, "Health"),
-        ChartCategory(1307, "History"),
-        ChartCategory(1305, "Kids"),
-        ChartCategory(1502, "Leisure"),
-        ChartCategory(1310, "Music"),
-        ChartCategory(1311, "News"),
-        ChartCategory(1314, "Religion"),
-        ChartCategory(1315, "Science"),
-        ChartCategory(1324, "Society"),
-        ChartCategory(1316, "Sports"),
-        ChartCategory(1318, "Technology"),
-        ChartCategory(1488, "True Crime"),
-        ChartCategory(1309, "TV & Film"),
+        ChartCategory(null, trKey("All")),
+        ChartCategory(1301, trKey("Arts")),
+        ChartCategory(1321, trKey("Business")),
+        ChartCategory(1303, trKey("Comedy")),
+        ChartCategory(1304, trKey("Education")),
+        ChartCategory(1483, trKey("Fiction")),
+        ChartCategory(1323, trKey("Government")),
+        ChartCategory(1325, trKey("Health")),
+        ChartCategory(1307, trKey("History")),
+        ChartCategory(1305, trKey("Kids")),
+        ChartCategory(1502, trKey("Leisure")),
+        ChartCategory(1310, trKey("Music")),
+        ChartCategory(1311, trKey("News")),
+        ChartCategory(1314, trKey("Religion")),
+        ChartCategory(1315, trKey("Science")),
+        ChartCategory(1324, trKey("Society")),
+        ChartCategory(1316, trKey("Sports")),
+        ChartCategory(1318, trKey("Technology")),
+        ChartCategory(1488, trKey("True Crime")),
+        ChartCategory(1309, trKey("TV & Film")),
     )
 
     /** Storefront für `itunes.apple.com/{country}/rss/...` — bevorzugt ABS-Server-Sprache. */
@@ -201,7 +204,7 @@ object AbsPodcastCharts {
         val genre = labelAttribute(entry, "category", "label")
         return AbsPodcastDirectorySearchHit(
             id = id,
-            title = title.ifEmpty { "Podcast" },
+            title = title.ifEmpty { tr("Podcast") },
             artistName = labelString(entry, "im:artist"),
             descriptionPlain = labelString(entry, "summary"),
             releaseDate = labelAttribute(entry, "im:releaseDate", "label"),

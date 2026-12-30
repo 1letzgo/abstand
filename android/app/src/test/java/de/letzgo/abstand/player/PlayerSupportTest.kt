@@ -1,6 +1,7 @@
 package de.letzgo.abstand.player
 
 import de.letzgo.abstand.data.AbsAudioBookmark
+import de.letzgo.abstand.logic.OfflineListeningLog
 import de.letzgo.abstand.data.AbsBook
 import de.letzgo.abstand.data.AbsBookMedia
 import de.letzgo.abstand.data.AbsBookMediaMetadata
@@ -45,12 +46,91 @@ class PlayerSupportTest {
 
     @Test
     fun autoRootTabsFollowCarPlay() {
-        assertEquals(listOf(AutoBrowseTree.CONTINUE_ID, AutoBrowseTree.DOWNLOADS_ID), AutoBrowseTree.rootChildIds(false, false))
-        assertEquals(
-            listOf(AutoBrowseTree.CONTINUE_ID, AutoBrowseTree.BOOKS_ID, AutoBrowseTree.PODCASTS_ID, AutoBrowseTree.DOWNLOADS_ID),
-            AutoBrowseTree.rootChildIds(true, true),
-        )
+        assertEquals(listOf(AutoBrowseTree.CONTINUE_ID, AutoBrowseTree.LIBRARY_ID, AutoBrowseTree.DOWNLOADS_ID), AutoBrowseTree.rootChildIds())
+        assertTrue(AutoBrowseTree.rootChildIds(hasActiveAudiobook = true).all { AutoBrowseTree.tabTitle(it).isNotEmpty() })
         assertEquals(48, AutoBrowseTree.clamped((1..100).toList()).size)
+    }
+
+    @Test
+    fun autoFolderIdsRoundTrip() {
+        val series = AutoFolder(AutoFolder.Kind.SERIES, "lib-1", "ser-1", "A | B", page = 2)
+        assertEquals(series, AutoFolder.parse(series.id))
+        assertEquals("A | B", series.title)
+        val list = AutoFolder(AutoFolder.Kind.BOOKS, "lib-1")
+        assertEquals(list, AutoFolder.parse(list.id))
+        assertEquals("All audiobooks", list.title)
+        assertNull(AutoFolder.parse("book|x"))
+        assertNull(AutoFolder.parse("abstand_library"))
+        assertNull(AutoFolder.parse("abstand_library|NOPE|0|l||"))
+        assertNull(AutoFolder.parse("abstand_library|BOOKS|x|l||"))
+        assertNull(AutoBrowseTree.parse(series.id))
+    }
+
+    @Test
+    fun autoFolderPagesLeaveRoomForShowMore() {
+        val all = (1..100).toList()
+        fun page(n: Int) = AutoFolderPage.of(all, n) { AutoEntry.Folder(AutoFolder(AutoFolder.Kind.SERIES, "l", "$it")) }
+        assertEquals(47, page(0).entries.size)
+        assertTrue(page(0).hasMore && page(1).hasMore)
+        assertEquals(6, page(2).entries.size)
+        assertFalse(page(2).hasMore)
+        assertEquals(100, (0..2).flatMap { page(it).entries }.distinct().size)
+        assertFalse(AutoFolderPage.hasMore(0, 47))
+        assertTrue(AutoFolderPage.hasMore(0, 48))
+    }
+
+    @Test
+    fun autoPlaylistIdsKeepTheTitle() {
+        val ref = AutoPlaylistRef("lib-1", "pl-1")
+        assertEquals(ref to "episode|show|ep", AutoPlaylistRef.unwrap(ref.mediaId("episode|show|ep")))
+        assertEquals(null to "book|b", AutoPlaylistRef.unwrap("book|b"))
+    }
+
+    private fun titled(id: String, title: String, author: String) = AbsStartShelfMergedRow.Book(
+        book(id).copy(media = book(id).media.copy(metadata = AbsBookMediaMetadata.offline(offlineTitle = title, authorLine = author))),
+    )
+
+    @Test
+    fun autoSearchRanksTitleBeforeAuthor() {
+        val rows = listOf(
+            titled("author", "Something else", "Dune Smith"),
+            titled("contains", "Children of Dune", "Frank Herbert"),
+            titled("starts", "Dune Messiah", "Frank Herbert"),
+            titled("exact", "Dune", "Frank Herbert"),
+            titled("exact", "Dune", "Frank Herbert"),
+            titled("other", "Emma", "Jane Austen"),
+        )
+        assertEquals(
+            listOf("book|exact", "book|starts", "book|contains", "book|author"),
+            AutoBrowseTree.search("dune", rows).map { AutoBrowseTree.mediaId(it) },
+        )
+        // Wörter über Titel und Autor verteilt.
+        assertEquals(
+            setOf("book|exact", "book|starts", "book|contains"),
+            AutoBrowseTree.search("herbert, DUNE", rows).map { AutoBrowseTree.mediaId(it) }.toSet(),
+        )
+        assertTrue(AutoBrowseTree.search("  ", rows).isEmpty())
+        assertTrue(AutoBrowseTree.search("tolkien", rows).isEmpty())
+    }
+
+    @Test
+    fun autoSearchIgnoresAccentsAndPunctuation() {
+        val rows = listOf(titled("a", "Die Känguru-Chroniken", "Marc-Uwe Kling"))
+        assertEquals(1, AutoBrowseTree.search("kanguru chroniken", rows).size)
+        assertEquals(1, AutoBrowseTree.search("Känguru Kling", rows).size)
+    }
+
+    @Test
+    fun autoFindRowAndPaging() {
+        val rows = listOf(titled("a", "A", "X"), AbsStartShelfMergedRow.PodcastEpisode(episode))
+        assertEquals(rows[1], AutoBrowseTree.findRow("episode|show-1|ep-1", rows))
+        assertNull(AutoBrowseTree.findRow("book|missing", rows))
+        val list = (1..5).toList()
+        assertEquals(listOf(3, 4), AutoBrowseTree.page(list, 1, 2))
+        assertEquals(listOf(5), AutoBrowseTree.page(list, 2, 2))
+        assertTrue(AutoBrowseTree.page(list, 3, 2).isEmpty())
+        assertEquals(list, AutoBrowseTree.page(list, 0, Int.MAX_VALUE))
+        assertTrue(AutoBrowseTree.page(list, 1, Int.MAX_VALUE).isEmpty())
     }
 
     @Test
@@ -64,14 +144,37 @@ class PlayerSupportTest {
     }
 
     @Test
-    fun pendingOfflineListeningMap() {
-        var map = PendingOfflineListening.adding(emptyMap(), "a", 30)
-        map = PendingOfflineListening.adding(map, "a", 12)
-        map = PendingOfflineListening.adding(map, "b-ep", 0)
-        assertEquals(mapOf("a" to 42), map)
-        assertEquals(map, PendingOfflineListening.decode(PendingOfflineListening.encode(map)))
-        assertTrue(PendingOfflineListening.decode("not json").isEmpty())
-        assertTrue(PendingOfflineListening.decode(null).isEmpty())
+    fun offlineListeningLogSurvivesStorageAndGarbage() {
+        val log = OfflineListeningLog().adding(seconds = 42, libraryItemId = "a", episodeId = null, position = 5.0, duration = 9.0, at = 1_766_000_000_000)
+        assertEquals(log, OfflineListeningStore.decode(OfflineListeningStore.encode(log)))
+        assertTrue(OfflineListeningStore.decode("not json").isEmpty)
+        assertTrue(OfflineListeningStore.decode(null).isEmpty)
+    }
+
+    /** Bis 2.1 gemerkte Sekunden: Tag und Stelle kommen aus der Fortschrittszeile, Unbekanntes entfällt. */
+    @Test
+    fun legacyListeningSecondsMoveIntoLog() {
+        val row = AbsUserMediaProgress(libraryItemId = "p", episodeId = "e", duration = 100.0, progress = 0.25, currentTime = 25.0, isFinished = false, lastUpdate = 1_766_000_000_000)
+        val log = OfflineListeningStore.addingLegacy(OfflineListeningLog(), """{"p-e":30,"gone":9}""", 1_766_100_000_000) { if (it == "p-e") row else null }
+        val e = log.entries.single()
+        assertEquals("p-e", e.progressKey)
+        assertEquals(30, e.seconds)
+        assertEquals(25.0, e.position, 0.0)
+        assertEquals(row.lastUpdate, e.updatedAt)
+        assertTrue(OfflineListeningStore.addingLegacy(OfflineListeningLog(), "kaputt", 1) { row }.isEmpty)
+    }
+
+    @Test
+    fun localSessionCarriesDayAndStableId() {
+        val at = java.time.LocalDate.of(2026, 12, 21).atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val e = OfflineListeningLog().adding(seconds = 60, libraryItemId = "a", episodeId = null, position = 5.0, duration = 9.0, at = at).entries.single()
+        val s = OfflineListeningStore.session(e)
+        assertEquals(e.id, s.id)
+        assertEquals("2026-12-21", s.date)
+        assertEquals("Monday", s.dayOfWeek)
+        assertEquals("book", s.mediaType)
+        assertEquals(60, s.timeListening)
+        assertEquals(at, s.updatedAt)
     }
 
     @Test
@@ -181,14 +284,10 @@ class PlayerSupportTest {
         assertNull(AutoBrowseTree.bookmarkSubtitle(a, "1:30"))
         assertEquals("Kapitelanfang", AutoBrowseTree.bookmarkTitle(b, "0:30"))
         assertEquals("0:30", AutoBrowseTree.bookmarkSubtitle(b, "0:30"))
-        // Ordner nur bei laufendem Hörbuch, direkt nach „Continue“.
+        // Ordner nur bei laufendem Hörbuch (höchstens vier Tabs), direkt nach „Continue“.
         assertEquals(
-            listOf(AutoBrowseTree.CONTINUE_ID, AutoBrowseTree.DOWNLOADS_ID),
-            AutoBrowseTree.rootChildIds(hasBooks = false, hasPodcasts = false),
-        )
-        assertEquals(
-            listOf(AutoBrowseTree.CONTINUE_ID, AutoBrowseTree.BOOKMARKS_ID, AutoBrowseTree.BOOKS_ID, AutoBrowseTree.DOWNLOADS_ID),
-            AutoBrowseTree.rootChildIds(hasBooks = true, hasPodcasts = false, hasActiveAudiobook = true),
+            listOf(AutoBrowseTree.CONTINUE_ID, AutoBrowseTree.BOOKMARKS_ID, AutoBrowseTree.LIBRARY_ID, AutoBrowseTree.DOWNLOADS_ID),
+            AutoBrowseTree.rootChildIds(hasActiveAudiobook = true),
         )
         assertEquals("Bookmarks", AutoBrowseTree.tabTitle(AutoBrowseTree.BOOKMARKS_ID))
     }

@@ -33,6 +33,7 @@ import de.letzgo.abstand.data.AbsBook
 import de.letzgo.abstand.data.AbsChapter
 import de.letzgo.abstand.data.AbsListeningSession
 import de.letzgo.abstand.data.AbsUserMediaProgress
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.BookChapterPlayState
 import de.letzgo.abstand.logic.BookDetailLogic
 import de.letzgo.abstand.model.AppModel
@@ -70,8 +71,8 @@ fun BookChapterRow(chapter: AbsChapter, playState: BookChapterPlayState, onPlay:
         verticalPadding = AppTheme.Layout.withinSectionSpacing,
     ) {
         when (playState) {
-            BookChapterPlayState.Completed -> Icon(SF.checkmarkCircleFill, "Completed", tint = Theme.accent)
-            BookChapterPlayState.InProgress -> Icon(SF.playCircleFill, "In progress", tint = Theme.accent)
+            BookChapterPlayState.Completed -> Icon(SF.checkmarkCircleFill, tr("Completed"), tint = Theme.accent)
+            BookChapterPlayState.InProgress -> Icon(SF.playCircleFill, tr("In progress"), tint = Theme.accent)
             BookChapterPlayState.NotStarted -> Icon(SF.circle, null, tint = palette.textSecondary.copy(alpha = 0.35f))
         }
     }
@@ -82,7 +83,7 @@ fun BookChapterRow(chapter: AbsChapter, playState: BookChapterPlayState, onPlay:
 fun BookChapterList(book: AbsBook, progress: AbsUserMediaProgress?, onPlayChapter: (AbsChapter) -> Unit) {
     val chapters = book.media.chapters.orEmpty().sortedBy { it.start }
     if (chapters.isEmpty()) {
-        AbstandSectionEmptyState("No chapters available.")
+        AbstandSectionEmptyState(tr("No chapters available."))
         return
     }
     Column(Modifier.fillMaxWidth()) {
@@ -109,7 +110,7 @@ fun AudiobookBookmarkList(libraryItemId: String, onJump: (AbsAudioBookmark) -> U
 
     if (marks.isEmpty()) {
         Text(
-            "No bookmarks for this audiobook yet. Set one while playing.",
+            tr("No bookmarks for this audiobook yet. Set one while playing."),
             style = AppType.bodyLarge, color = palette.textSecondary, modifier = Modifier.fillMaxWidth(),
         )
     } else {
@@ -122,7 +123,7 @@ fun AudiobookBookmarkList(libraryItemId: String, onJump: (AbsAudioBookmark) -> U
                     titleStyle = AppType.titleSmall,
                     verticalPadding = AppTheme.Layout.rowVerticalPadding,
                 ) {
-                    AbstandIconButton(SF.trash, "Delete bookmark", onClick = { confirmDelete = mark }, tint = AppTheme.danger)
+                    AbstandIconButton(SF.trash, tr("Delete bookmark"), onClick = { confirmDelete = mark }, tint = AppTheme.danger)
                 }
                 if (idx < marks.lastIndex) AbstandDivider()
             }
@@ -131,10 +132,10 @@ fun AudiobookBookmarkList(libraryItemId: String, onJump: (AbsAudioBookmark) -> U
 
     confirmDelete?.let { b ->
         AbstandDialog(
-            title = "Delete bookmark?",
+            title = tr("Delete bookmark?"),
             onDismiss = { confirmDelete = null },
-            message = "“${b.title}” at ${formatPlaybackTime(b.time.toDouble())}",
-            confirmLabel = "Delete",
+            message = tr("“%1\$s” at %2\$s", b.title, formatPlaybackTime(b.time.toDouble())),
+            confirmLabel = tr("Delete"),
             destructive = true,
             dismissOnConfirm = false,
             onConfirm = {
@@ -169,7 +170,7 @@ fun AddBookmarkTitleSheet(libraryItemId: String, onDismiss: () -> Unit, model: A
         }
     }
     MetadataSheetScaffold(
-        title = "Bookmark",
+        title = tr("Bookmark"),
         onCancel = { if (!saving) onDismiss() },
         onConfirm = {
             if (!saving) {
@@ -183,8 +184,8 @@ fun AddBookmarkTitleSheet(libraryItemId: String, onDismiss: () -> Unit, model: A
         },
         isBusy = saving,
     ) {
-        AbstandLabeledTextField(title = "Title", value = title, onValueChange = { title = it })
-        Text("Position: ${formatPlaybackTime(timeSeconds.toDouble())}", style = AppType.bodySmall, color = Theme.palette.textSecondary)
+        AbstandLabeledTextField(title = tr("Title"), value = title, onValueChange = { title = it })
+        Text(tr("Position: %1\$s", formatPlaybackTime(timeSeconds.toDouble())), style = AppType.bodySmall, color = Theme.palette.textSecondary)
     }
 }
 
@@ -203,13 +204,13 @@ fun ListeningHistoryRow(session: AbsListeningSession, onJump: (AbsListeningSessi
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.hairlineSpacing)) {
                 Text(started, style = AppType.titleSmall, color = palette.textPrimary)
                 Text(
-                    "Listened ${formatPlaybackTime(session.timeListening.toDouble())} · ${formatPlaybackTime(session.startTime)} → ${formatPlaybackTime(session.currentTime)}",
+                    tr("Listened %1\$s · %2\$s → %3\$s", formatPlaybackTime(session.timeListening.toDouble()), formatPlaybackTime(session.startTime), formatPlaybackTime(session.currentTime)),
                     style = AppType.bodySmall, color = palette.textSecondary,
                 )
             }
             AbstandIconButton(
                 SF.arrowCounterclockwiseCircleFill,
-                "Jump to this session",
+                tr("Jump to this session"),
                 onClick = { onJump(session) },
                 iconSize = HistoryJumpIconSize,
                 tint = Theme.accent,

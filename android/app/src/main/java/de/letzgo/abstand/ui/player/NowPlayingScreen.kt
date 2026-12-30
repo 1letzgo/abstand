@@ -1,5 +1,6 @@
 package de.letzgo.abstand.ui.player
 
+import de.letzgo.abstand.l10n.tr
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -100,6 +101,8 @@ fun NowPlayingScreen(
     val palette = Theme.palette
     val book by player.activeBook.collectAsState()
     val episodeId by player.activePlaybackEpisodeId.collectAsState()
+    // Download des laufenden Titels fertig: Mitlesen freigeben, ohne dass der Titel neu lädt.
+    val localFolder by player.localFolder.collectAsState()
     val preparing by wiring.isPreparingPlayback.collectAsState()
     val restoringLaunch by wiring.isRestoringLaunchPlayback.collectAsState()
     // iOS: Startzustand aus dem Player — laufender Teleprompter öffnet direkt die Read-along-Karte.
@@ -137,9 +140,9 @@ fun NowPlayingScreen(
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     // iOS: `showsConnectionLoading` (`isRestoringLaunchPlayback || isPreparingPlayback`).
                     if (preparing || restoringLaunch) {
-                        AbstandLabeledLoadingState(text = if (restoringLaunch) "Loading last position…" else "Loading…")
+                        AbstandLabeledLoadingState(text = if (restoringLaunch) tr("Loading last position…") else tr("Loading…"))
                     } else {
-                        AbstandEmptyScreen(title = "Nothing playing", icon = SF.waveform, description = "Choose an audiobook in the library.")
+                        AbstandEmptyScreen(title = tr("Nothing playing"), icon = SF.waveform, description = tr("Choose an audiobook in the library."))
                     }
                 }
                 return@Column
@@ -148,6 +151,7 @@ fun NowPlayingScreen(
             val panelKinds = buildList {
                 if (isAudiobook) add(FullPlayerCoverPanel.chapters)
                 if (isAudiobook) add(FullPlayerCoverPanel.bookmarks)
+                add(FullPlayerCoverPanel.upNext)
                 add(FullPlayerCoverPanel.sessions)
                 add(FullPlayerCoverPanel.description)
                 if (readAlong != null) add(FullPlayerCoverPanel.readAlong)
@@ -174,9 +178,10 @@ fun NowPlayingScreen(
             val expanded = panel != FullPlayerCoverPanel.artwork
             val header: @Composable (Modifier) -> Unit = { m -> PlayerHeaderArea(wiring, b, panel, readAlong, ebookJump, m) }
             val controls: @Composable ColumnScope.() -> Unit = {
+                val readAlongReady = remember(localFolder, b.id, episodeId) { readAlong?.isDownloadReady() != false }
                 PanelControlRow(
                     panelKinds, panel, onToggle = onPanelButton,
-                    readAlongDimmed = readAlong != null && !readAlong.isDownloadReady(),
+                    readAlongDimmed = !readAlongReady,
                     onOpenEbook = ebookAction?.let { { it(b) } },
                 )
                 FullPlayerTransportRow(wiring, Modifier.padding(top = if (panelKinds.isEmpty()) MiniPlayerMetrics.spacingAbovePlayRow else AppTheme.Layout.tightSpacing))
@@ -214,7 +219,7 @@ fun NowPlayingScreen(
 /** iOS: Alert „Download required“ (Read along ohne vollständigen Download). */
 @Composable
 private fun ReadAlongDownloadWarning(onDismiss: () -> Unit) {
-    AbstandAlert("Download required", onDismiss = onDismiss, message = "Read along only works when the audiobook or podcast is fully downloaded.")
+    AbstandAlert(tr("Download required"), onDismiss = onDismiss, message = tr("Read along only works when the audiobook or podcast is fully downloaded."))
 }
 
 /** Drag-Griff (M3 32 × 4 in 48-dp-Zeile; iOS 36 × 5) — Tippen schließt. */
@@ -225,7 +230,7 @@ private fun DismissGrabber(onDismiss: () -> Unit) {
             .fillMaxWidth()
             .height(AppTheme.Layout.minTapTarget)
             .clickable(onClick = onDismiss)
-            .semantics { contentDescription = "Close player" },
+            .semantics { contentDescription = tr("Close player") },
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -277,6 +282,7 @@ private fun PlayerHeaderArea(
             FullPlayerCoverPanel.chapters -> FullPlayerPanelCard { ChaptersPanel(wiring) }
             FullPlayerCoverPanel.bookmarks -> FullPlayerPanelCard { BookmarksPanel(wiring, book.id) }
             FullPlayerCoverPanel.sessions -> FullPlayerPanelCard { SessionsPanel(wiring, isEpisode = wiring.podcastEpisodeForActivePlayback() != null) }
+            FullPlayerCoverPanel.upNext -> FullPlayerPanelCard { UpNextPanel() }
             FullPlayerCoverPanel.sleepTimer -> FullPlayerPanelCard { SleepTimerPanel(wiring.player) }
             FullPlayerCoverPanel.playbackRate -> FullPlayerPanelCard { PlaybackRatePanel(wiring.player) }
             FullPlayerCoverPanel.equalizer -> FullPlayerPanelCard { EqualizerPanel(wiring.player) }
@@ -292,8 +298,8 @@ private fun PlayerHeaderArea(
                         ) {
                             ebookJump?.let { EbookPositionPanelButton(it) }
                             Spacer(Modifier.weight(1f))
-                            CompactPanelButton(SF.textformatSizeSmaller, "Smaller text", onClick = readAlong.decreaseFont)
-                            CompactPanelButton(SF.textformatSizeLarger, "Larger text", onClick = readAlong.increaseFont)
+                            CompactPanelButton(SF.textformatSizeSmaller, tr("Smaller text"), onClick = readAlong.decreaseFont)
+                            CompactPanelButton(SF.textformatSizeLarger, tr("Larger text"), onClick = readAlong.increaseFont)
                         }
                     }
                 }
@@ -341,22 +347,26 @@ private fun PanelControlRow(
     ) {
         kinds.forEach { k ->
             val on = active == k
+            // Sieben Knöpfe auf schmalen Geräten: gleichmäßig etwas kleiner statt den letzten zu stauchen.
+            Box(Modifier.weight(1f, fill = false)) {
             when (k) {
-                FullPlayerCoverPanel.description -> FullPlayerPanelButton(SF.docText, on, activeIcon = SF.docTextFill, accessibilityLabel = if (on) "Hide description" else "Show description") { onToggle(k) }
-                FullPlayerCoverPanel.bookmarks -> FullPlayerPanelButton(SF.textBookClosed, on, activeIcon = SF.textBookClosedFill, accessibilityLabel = if (on) "Hide bookmarks" else "Show bookmarks") { onToggle(k) }
-                FullPlayerCoverPanel.chapters -> FullPlayerPanelButton(SF.listBullet, on, if (on) "Hide chapters" else "Show chapters") { onToggle(k) }
-                FullPlayerCoverPanel.sessions -> FullPlayerPanelButton(SF.clockArrowCirclepath, on, if (on) "Hide listening history" else "Show listening history") { onToggle(k) }
+                FullPlayerCoverPanel.description -> FullPlayerPanelButton(SF.docText, on, activeIcon = SF.docTextFill, accessibilityLabel = if (on) tr("Hide description") else tr("Show description")) { onToggle(k) }
+                FullPlayerCoverPanel.bookmarks -> FullPlayerPanelButton(SF.textBookClosed, on, activeIcon = SF.textBookClosedFill, accessibilityLabel = if (on) tr("Hide bookmarks") else tr("Show bookmarks")) { onToggle(k) }
+                FullPlayerCoverPanel.chapters -> FullPlayerPanelButton(SF.listBullet, on, if (on) tr("Hide chapters") else tr("Show chapters")) { onToggle(k) }
+                FullPlayerCoverPanel.sessions -> FullPlayerPanelButton(SF.clockArrowCirclepath, on, if (on) tr("Hide listening history") else tr("Show listening history")) { onToggle(k) }
+                FullPlayerCoverPanel.upNext -> FullPlayerPanelButton(SF.textInsert, on, if (on) tr("Hide up next") else tr("Show up next")) { onToggle(k) }
                 FullPlayerCoverPanel.readAlong -> {
-                    FullPlayerPanelButton(SF.textWordSpacing, on, if (on) "Stop read-along transcript" else "Start read-along transcript", dimmed = readAlongDimmed) { onToggle(k) }
+                    FullPlayerPanelButton(SF.textWordSpacing, on, if (on) tr("Stop read-along transcript") else tr("Start read-along transcript"), dimmed = readAlongDimmed) { onToggle(k) }
                 }
                 else -> Unit
             }
+            }
         }
-        onOpenEbook?.let { FullPlayerPanelButton(SF.bookClosedFill, false, "Open ebook", onClick = it) }
+        onOpenEbook?.let { Box(Modifier.weight(1f, fill = false)) { FullPlayerPanelButton(SF.bookClosedFill, false, tr("Open eBook"), onClick = it) } }
     }
 }
 
-/** Zustand des Player-Buttons „Jump to ebook position" (Ziel wird erst berechnet, dann bestätigt). */
+/** Zustand des Player-Buttons „Jump to eBook position" (Ziel wird erst berechnet, dann bestätigt). */
 class EbookPositionJumpState(private val scope: CoroutineScope) {
     var isBusy by mutableStateOf(false)
         private set
@@ -393,21 +403,21 @@ private fun EbookPositionPanelButton(state: EbookPositionJumpState) {
         }
     } else {
         // Gleiche Größe wie ± in derselben Zeile der Read-Along-Karte.
-        CompactPanelButton(SF.book, "Jump to ebook position") { state.resolve() }
+        CompactPanelButton(SF.book, tr("Jump to eBook position")) { state.resolve() }
     }
     state.pendingTarget?.let { target ->
         val time = formatPlaybackTime(target.position)
         val place = target.chapterTitle?.let { "$it · $time" } ?: time
         AbstandConfirmDialog(
-            title = "Jump to ebook position?",
-            confirmLabel = "Jump",
+            title = tr("Jump to eBook position?"),
+            confirmLabel = tr("Jump"),
             onConfirm = { EbookNarrationSync.jumpPlayer(target) },
             onDismiss = { state.pendingTarget = null },
-            message = "Playback continues at $place, where you're reading in the ebook. Your current listening position will be replaced.",
+            message = tr("Playback continues at %1\$s, where you're reading in the eBook. Your current listening position will be replaced.", place),
             destructive = false,
         )
     }
     state.notice?.let { text ->
-        AbstandAlert("Can't jump to the ebook position", onDismiss = { state.notice = null }, message = text)
+        AbstandAlert(tr("Can't jump to the eBook position"), onDismiss = { state.notice = null }, message = text)
     }
 }

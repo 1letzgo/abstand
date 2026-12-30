@@ -16,7 +16,7 @@ What is language-neutral is shared 1:1:
 **The Android app is its own product and the UI test bed:** layout/design ideas are tried here first and may diverge from iOS; proven ones are collected in `UI_IDEAS_FOR_IOS.txt` and ported to iOS later. Logic, data, API and bug fixes stay in parity with iOS.
 
 **Baseline: behave like the iOS app, look like a standard Material 3 app** — same tabs, order, labels
-(English UI), defaults, features, accent and screen structure as iOS; colors are a Material 3
+(English and German, see Conventions), defaults, features, accent and screen structure as iOS; colors are a Material 3
 scheme generated from the iOS accent (accent = seed = `primary`, see `UI_TEMPLATES.txt` → "Material 3 colors"); dimensions, spacing,
 typography and component sizes follow **Material 3** (4-dp grid, 48-dp touch targets, M3 type
 scale). The token *names* stay the iOS ones (`AppTheme.Layout.rowSpacing`, `cardPadding`, …) so call
@@ -71,6 +71,27 @@ The `play` flavor (Google Play) never checks GitHub and is signed with the uploa
 | `sideload` | signed APK (current channel) |
 | `play` | Google Play (prepared, no differences yet) |
 
+## Wear OS app
+
+Three modules: `:app` (phone), `:wear` (watch), `:watchlink` (pure Kotlin: messages and rules both sides share).
+`./gradlew :wear:assembleSideloadDebug :wear:testSideloadDebugUnitTest :watchlink:test`; tasks without a
+module prefix build phone and watch.
+
+- **Same `applicationId` and same signing key as the phone app**, otherwise the Wearable Data Layer keeps the two apart.
+  `versionCode` = phone code + 1,000,000 (Google Play needs distinct codes).
+- **The watch never talks to the server.** It asks (`WatchRequest`), the phone answers (`PhoneUpdate`); account,
+  token and server address stay on the phone, the watch only gets an account fingerprint.
+- **Phone side:** `watch/WatchBridge.kt` (content) and `watch/WatchTransport.kt` (Data Layer, listener service). It only
+  reports while the watch app is visible: 45 s after the last `Hello`, which the watch repeats every 20 s.
+- **Watch side:** `PhoneLink` (state, covers), `WatchDownloads` (queue; files over `ChannelClient`, resumes at the last byte;
+  a title missing on the phone is downloaded there first), `WatchLibrary` (files, position, reports),
+  `WatchPlayback.kt` (Media3 service and its remote), `ui/`.
+- **Progress:** the watch keeps a `WatchReport` until the phone confirms its id; the phone counts each id once. Newer
+  position wins, a running playback is never moved.
+- **Texts:** `WatchTexts.kt`, same rule as on the phone (`WatchTextsTest`).
+- **Installing:** normal users get the watch app only through Google Play (separate Wear OS release in the same listing);
+  the GitHub APK works only with `adb install` on a watch with developer options.
+
 ## Layout (`app/src/main/java/de/letzgo/abstand/`)
 
 | Android | iOS |
@@ -96,14 +117,28 @@ The `play` flavor (Google Play) never checks GitHub and is signed with the uploa
 | `model/AppModel.kt` (facade), `model/SessionParticipant.kt` (`MainTab`, extension points) | `AppModel` (split into stores) |
 | `model/SessionStore.kt`, `model/SessionLogic.kt` | `AppModelSessionAuth.swift` + bootstrap/login/account/library parts of `AppModel.swift` |
 | `ui/login/LoginScreen.kt` | `LoginView.swift` |
+| `data/OpenIDSignIn.kt`, `ui/login/OpenIDBrowser.kt` | `OpenIDSignIn.swift` (PKCE, redirect `abstand://oauth`, which the server admin must allow once under "Allowed Mobile Redirect URIs"; browser = Custom Tab in its own activity) |
 | `ui/login/ServerCustomHeadersEditor.kt` | `ServerCustomHeadersEditor.swift` |
 | `ui/settings/SettingsAccountSections.kt` | Accounts/Account sections of `ServerAdminViews.swift` |
 | `player/PlaybackController.kt`, `player/PlaybackTimeline.kt`, `player/SleepTimer.kt`, `player/LocalAwareMediaSourceFactory.kt` | `PlaybackController` (+ `localTrackAsset(url:)`, `SleepTimerMode`, `ABSPlaybackSkipDefaults`, sleep timer presets) |
 | `player/BookTimelinePlayer.kt`, `player/AbstandPlaybackService.kt`, `player/CoverBitmapLoader.kt` | `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`, `AudioSessionController`, `CarPlaySceneDelegate` |
 | `player/AutoBrowseTree.kt` | `CarPlayCoordinator` (Android Auto browse tree) |
+| `player/AutoLibrary.kt`, `model/AutoLibrarySource.kt` | `CarPlayLibrary` (Android Auto "Library": folders, pages of 47 with "Show more", start from a playlist) |
 | `player/LocalDownloadSwitch.kt` | decision part of `AppModel.applyLocalPlaybackIfDownloadMatchesCurrent` (switch to local files when the streamed item's download finishes) |
+| `player/DownloadHandover.kt` | `handOverToLocalFiles` (no second player here: the running stream keeps reading from the finished download at the same byte) |
+| `player/SleepAutomation.kt` | automatic sleep timer at night, shake to extend |
+| `player/VolumeLeveler.kt` | "Even out volume" (Media3 `AudioProcessor`, sits next to the EQ) |
+| `player/CastOutput.kt`, `player/CastTrackPlayer.kt`, `ui/player/AudioOutputSheet.kt` | no iOS file yet: Chromecast (see "Chromecast" below) |
+| `model/UpNextStore.kt`, `ui/player/UpNextPanel.kt` | queue "Up next" per account, next in series, next episode, preload |
+| `model/TitleListActions.kt`, `ui/playlists/TitleListMenu.kt` | `BulkTitleActions` (download or queue a whole playlist, collection or series) |
+| `ui/player/UpNextDestination.kt`, `UpNextLongPress` | queue page from Home, long press on titles in lists |
+| `data/ServerRoute.kt` | second server address per account and the choice between both |
+| `logic/SubtitleFiles.kt`, `transcript/SubtitleLibrary.kt` | existing subtitle files (vtt, srt, lrc) as read-along source |
+| `widget/WidgetSnapshot.kt`, `widget/ContinueListeningWidget.kt` | home screen widget "Continue listening" (`RemoteViews`) |
+| `watch/WatchBridge.kt`, `watch/WatchTransport.kt`, modules `:wear`, `:watchlink` | watch app (see "Wear OS app" above) |
+| `l10n/L10n.kt`, `l10n/GermanTexts.kt` | `Localizable` texts (English text = key) |
 | `player/AudioEq.kt` | `AudioEQProcessor` (`AudioEQPreset`, biquads → Media3 `AudioProcessor`) |
-| `player/PlaybackHost.kt`, `player/PlaybackHostBridge.kt`, `player/PendingOfflineListening.kt` | `AppModel` player wiring (progress, completion, smart download, offline listening seconds) |
+| `player/PlaybackHost.kt`, `player/PlaybackHostBridge.kt`, `player/OfflineListeningStore.kt` | `AppModel` player wiring (progress, completion, smart download, offline listening seconds) |
 | `downloads/DownloadManager.kt`, `downloads/DownloadQueue.kt`, `downloads/DownloadWorker.kt` | `DownloadManager` (WorkManager `dataSync` worker) |
 | `downloads/PodcastAutoDownloadInterval.kt` | `PodcastAutoDownloadSchedule` |
 | `downloads/DownloadMaintenance.kt` | `LocalStoreMaintenance.removeStaleDownloadTempFiles` |
@@ -111,6 +146,8 @@ The `play` flavor (Google Play) never checks GitHub and is signed with the uploa
 | `logic/FoundationText.kt` | Foundation string semantics (`folding`, `CharacterSet`, `Character`) used by the alignment |
 | `logic/EbookReadAlong.kt` (`ReadAlongText`, `EbookReadAlongIndex`, `EbookNarrationJump`) | `EbookReadAlong.swift` (index + narration-jump logic of `EbookNarrationJumpController`), `TeleprompterEbookText.swift` (index input) |
 | `logic/EbookAudioAlignment.kt` | `EbookAudioAlignment.swift` (builder, gap aligner, `a<track>-<locale>.bin`) |
+| `logic/EbookTextPassages.kt` | read along: ebook sentences that were reliably spoken replace the recognised words; everything else (announcements, gaps) stays transcript. Never for subtitles or episodes, only with a locally stored EPUB |
+| `logic/TranscriptSessionPolicies.kt` (`TranscriptReadinessPolicy`, `TranscriptRetryGate`, `TeleprompterBrowse`) | read along: is there text at the playback position, back-off after failed recognition, position while browsing |
 | `logic/PlayerTranscriptCacheStore.kt` | `PlayerTranscriptCacheStore.swift`, `PlayerTranscriptWord`/`PlayerTranscriptLine` |
 | `logic/PlayerTranscriptLibrary.kt` | `PlayerTranscriptLibrary.swift` (cache access, merge chain), `EbookAlignmentStore.loadOrBuild` |
 | `logic/PlayerTranscriptLineAccumulator.kt` | `PlayerTranscriptLineAccumulator.swift` |
@@ -120,6 +157,8 @@ The `play` flavor (Google Play) never checks GitHub and is signed with the uploa
 | `logic/speech/SpeechTranscriptionLocaleResolver.kt` | `SpeechTranscriptionLocaleResolver.swift`, `SpeechTranscriberAvailability.swift` (Vosk catalog instead of `SpeechTranscriber`) |
 | `logic/speech/SpeechModelCatalog.kt`, `SpeechModelStore.kt`, `PcmResampler.kt` | `SpeechTranscriber` locales / `AssetInventory`, `PlayerTranscriptionAudioConverter` (from stashy) |
 | `logic/ListeningAchievements.kt` | `ListeningAchievements.swift` (model, not the card view) |
+| `logic/OfflineListening.kt` | `OfflineListening.swift` (pure rules: listening log per title and day, which position is newer, when to switch to and from offline mode) |
+| `model/ServerWatcher.kt` | server watch of `AppModelOffline.swift` (automatic offline mode, return, Home notice) |
 | `logic/StatsLogic.kt` | pure parts of `StatsTabView.swift` / `StatsHeatmapViews.swift` (heatmaps themselves: `data/ModelsStats.kt`) |
 | `logic/ContinueHeroTintCache.kt` | `ContinueHeroTintCache.swift`, colour math of `DetailHeroViews.swift` |
 | `logic/CatalogBrowseTypes.kt` | `CatalogBrowseTypes.swift`, `BooksLibraryToolbarSnapshot` (`LibraryToolbarState.swift`) |
@@ -176,6 +215,8 @@ The `play` flavor (Google Play) never checks GitHub and is signed with the uploa
 | `ui/library/LibraryCards.kt` | `LibraryCardViews.swift` (book row only — no cover card on Android, browse entity row, facet tile, badges, play pills) |
 | `ui/library/LibraryToolbarMenus.kt` | `LibrarySortToolbars.swift`, `LibraryFilterViews.swift` |
 | `ui/library/LibraryPlayback.kt` | `AppModel.play(book:)`, `jumpToBookmark`, `continueHeroPlayPillToggle` |
+| `model/PlaylistStore.kt` (`PlaylistStore`, `PlaylistQueue`), `data/ModelsPlaylists.kt` | `PlaylistStore.swift` (playlists, collection editing, play through) |
+| `ui/playlists/` | `PlaylistViews.swift` (browse section, detail, edit sheet, “Add to…”) + `collectionMenu` of `BooksEntityDetailViews.swift` |
 | `ui/detail/BookDetailScreen.kt`, `ui/detail/BookDetailSections.kt` | `BookDetailView.swift`, `BookListeningDetailSections.swift`, `BookmarksUI.swift` |
 | `ui/detail/DetailHeroViews.kt`, `ui/detail/CoverTint.kt` | `DetailHeroViews.swift` (hero, action bar, meta cards, toolbar download item, cover tint) |
 | `ui/detail/EntityDetailScreen.kt`, `ui/detail/DetailDestinations.kt` | `BooksEntityDetailViews.swift`, `booksEntityDetailNavigation` / `navigationDestination`s |
@@ -186,7 +227,6 @@ The `play` flavor (Google Play) never checks GitHub and is signed with the uploa
 | `transcript/PlayerLiveTranscriptionController.kt` (+ `TranscriptFollowPolicy`, `TranscriptWordMerge`) | `PlayerLiveTranscriptionController.swift` |
 | `transcript/TranscriptionModelSelection.kt` | `SpeechTranscriptionLocaleResolver.resolve` + `ensureSpeechModel` (language → Vosk model) |
 | `transcript/PlayerTranscriptPrefetcher.kt` (`PlayerTranscriptPrefetcher`, `PrefetchPlanner`, `TranscriptPrefetchWorker`) | `PlayerTranscriptPrefetcher.swift` (`BGProcessingTask` → WorkManager unique work `de.letzgo.abstand.transcripts`, charging + battery not low), `AppModel.downloadedTranscriptJobs` |
-| `transcript/TeleprompterEbookText.kt` | `TeleprompterEbookText.swift` (`TeleprompterEbookTextProvider`; EPUB opening plugged in by the reader via `indexLoader`) |
 | `transcript/TranscriptSettings.kt` (`TranscriptSettings`, `TranslationTargetLanguage`), `transcript/TranscriptAccount.kt`, `transcript/WordLookupLinks.kt` | Teleprompter section of `ServerAdminViews.swift`, `TranslationTargetLanguage` (AppAppearance.swift), `PlayerTranscriptCacheStore.activeAccount` |
 | `ui/transcript/TranscriptTeleprompter.kt` (`TranscriptTeleprompter`, `TeleprompterFontSize`) | `PlayerTranscriptTeleprompter.swift` (`PlayerLiveTranscriptPanelView`) |
 | `ui/transcript/TranscriptWordLookupSheet.kt` | `PlayerTranscriptWordLookup.swift` (sheet; Translate/Search the web instead of system dictionary/Translation) |
@@ -257,7 +297,17 @@ The `play` flavor (Google Play) never checks GitHub and is signed with the uploa
   (`AppModel.register` before `start()`), never by adding catalog/home logic to `SessionStore`.
 - `AppModel` is not ported as one object: state lives in focused stores (session, catalog,
   podcasts, home, player, stats) exposing `StateFlow`s, method names follow iOS.
-- Inline comments German, user-facing strings English (like iOS).
+- Inline comments German. **User-facing strings are written in English and are their own key:** `tr("Download")`,
+  `tr("%1\$s left", time)`, `trCount(…)`. Every text needs a German entry in `l10n/GermanTexts.kt`;
+  `GermanTextsTest` fails on missing and on unused entries. The language follows the system / the per-app language.
+- **Two server addresses:** the main address stays the account's identity (cache, downloads, keys). Build request
+  URLs through `ServerRoute`, never from the stored main address; links shared with others use the public address.
+  The check of an address (`GET /status`) never carries the token.
+- **Chromecast:** `CastOutput` uses Google's default receiver, there is no own registration. `PlaybackController`
+  swaps `local` (ExoPlayer) and `remote` (`CastTrackPlayer`) behind the same `Player`. Without Google Play services
+  the output button opens the system switcher as before. The Cast device fetches the audio itself: servers that need
+  custom headers, a VPN on the phone or a self-signed certificate cannot be cast. Speed is limited to 2x; EQ and
+  volume levelling apply to local playback only.
 - Playback: one process-wide `PlaybackController.shared(context)` (iOS `AppModel.player`), main thread
   only. ExoPlayer plays a book's tracks as a playlist; the MediaSession sees the whole book as one item
   with the global timeline (`BookTimelinePlayer`). Audio focus / becoming-noisy are ExoPlayer's — no

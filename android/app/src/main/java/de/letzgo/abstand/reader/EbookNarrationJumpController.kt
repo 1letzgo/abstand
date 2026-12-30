@@ -3,6 +3,7 @@ package de.letzgo.abstand.reader
 import android.os.SystemClock
 import de.letzgo.abstand.data.AbsDownloadManifest
 import de.letzgo.abstand.downloads.DownloadManager
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.logic.EbookNarrationJump
 import de.letzgo.abstand.model.AppModel
 import de.letzgo.abstand.player.PlaybackController
@@ -135,7 +136,7 @@ class EbookNarrationJumpController(
             if (isLoaded(player.activeBook.value?.id, player.activePlaybackEpisodeId.value) && player.isUsingLocalTrackFiles) return null
             delay(200)
         }
-        return if (isLoaded(player.activeBook.value?.id, player.activePlaybackEpisodeId.value)) null else "The audiobook couldn't be loaded."
+        return if (isLoaded(player.activeBook.value?.id, player.activePlaybackEpisodeId.value)) null else tr("The audiobook couldn't be loaded.")
     }
 
     private suspend fun ensureIndex(): EbookTextIndexProvider.Built? {
@@ -144,7 +145,7 @@ class EbookNarrationJumpController(
     }
 
     private companion object {
-        const val NOTICE_OTHER_TITLE_PLAYING = "Another title is playing. Pause it first to jump to this audiobook's position."
+        val NOTICE_OTHER_TITLE_PLAYING: String get() = tr("Another title is playing. Pause it first to jump to this audiobook's position.")
         /** iOS: `playerLoadTimeout`. */
         const val PLAYER_LOAD_TIMEOUT_MS = 8_000L
     }

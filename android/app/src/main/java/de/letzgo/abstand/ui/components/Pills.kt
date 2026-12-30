@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.SF
@@ -114,7 +115,7 @@ fun AbstandCoverCornerBadge(icon: ImageVector, contentDescription: String?, modi
 @Composable
 fun AbstandCoverDownloadBadge(isDownloaded: Boolean, isDownloading: Boolean, downloadProgress: Double, modifier: Modifier = Modifier) {
     when {
-        isDownloaded -> AbstandCoverPillIcon(SF.arrowDownCircleFill, "Downloaded", modifier)
+        isDownloaded -> AbstandCoverPillIcon(SF.arrowDownCircleFill, tr("Downloaded"), modifier)
         isDownloading -> AbstandCoverPill(modifier) {
             AbstandProgressRing(
                 downloadProgress,
@@ -122,7 +123,7 @@ fun AbstandCoverDownloadBadge(isDownloaded: Boolean, isDownloading: Boolean, dow
                 size = AbstandCoverPillMetrics.spinnerSize,
                 strokeWidth = AbstandProgressMetrics.miniRingStrokeWidth,
                 trackColor = AppTheme.coverOverlayForeground.copy(alpha = AppTheme.disabledContentAlpha),
-                contentDescription = "Downloading",
+                contentDescription = tr("Downloading"),
             )
         }
     }
@@ -141,14 +142,14 @@ fun AbstandStatusBadges(isFinished: Boolean, isDownloaded: Boolean, isDownloadin
     val color = Theme.palette.textSecondary
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.compactSpacing), verticalAlignment = Alignment.CenterVertically) {
         if (isFinished) {
-            Icon(SF.checkmarkCircleFill, "Finished", tint = color.copy(alpha = color.alpha * AppTheme.disabledContentAlpha), modifier = Modifier.size(StatusBadgeIconSize))
+            Icon(SF.checkmarkCircleFill, tr("Finished"), tint = color.copy(alpha = color.alpha * AppTheme.disabledContentAlpha), modifier = Modifier.size(StatusBadgeIconSize))
         }
         if (isDownloaded) {
-            Icon(SF.arrowDownCircleFill, "Saved offline", tint = color, modifier = Modifier.size(StatusBadgeIconSize))
+            Icon(SF.arrowDownCircleFill, tr("Downloaded"), tint = color, modifier = Modifier.size(StatusBadgeIconSize))
         } else if (isDownloading) {
             AbstandProgressBar(
                 downloadProgress, Modifier.width(AppTheme.Layout.compactIconButtonSize),
-                trackColor = color.copy(alpha = 0.2f), fillColor = color, contentDescription = "Downloading",
+                trackColor = color.copy(alpha = 0.2f), fillColor = color, contentDescription = tr("Downloading"),
             )
         }
     }
@@ -271,7 +272,7 @@ fun AbstandDockChip(
                 this.selected = selected
                 role = Role.Tab
                 contentDescription = label
-                stateDescription = if (selected) "Selected" else ""
+                stateDescription = if (selected) tr("Selected") else ""
             },
     ) {
         Row(
@@ -302,7 +303,7 @@ fun AbstandDropdownPill(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
     fallbackIcon: ImageVector = SF.booksVerticalFill,
-    accessibilityLabel: String = "Menu",
+    accessibilityLabel: String = tr("Menu"),
     /** Kompakt: nur Symbol + Chevron, Breite nach Inhalt (Bibliotheks-Pill); Namen stehen im Menü. */
     iconOnly: Boolean = false,
 ) {

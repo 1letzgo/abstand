@@ -34,6 +34,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import de.letzgo.abstand.data.AbsBook
 import de.letzgo.abstand.data.AbsItemMediaMetadataPatch
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
 import de.letzgo.abstand.ui.SF
@@ -86,8 +87,8 @@ fun EditMetadataSheet(itemId: String, onDismiss: () -> Unit) {
     }
     val b = book
     if (b == null) {
-        MetadataSheetScaffold(title = "Edit Metadata", onCancel = onDismiss) {
-            if (loadFailed) AbstandInlineNotice("Could not load this item.", isError = true) else AbstandLoadingSpinner()
+        MetadataSheetScaffold(title = tr("Edit metadata"), onCancel = onDismiss) {
+            if (loadFailed) AbstandInlineNotice(tr("Could not load this item."), isError = true) else AbstandLoadingSpinner()
         }
     } else {
         EditMetadataForm(itemId, b, onDismiss)
@@ -176,7 +177,7 @@ private fun EditMetadataForm(itemId: String, book: AbsBook, onDismiss: () -> Uni
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                coverSearchError = e.message ?: "Search failed"
+                coverSearchError = e.message ?: tr("Search failed")
             } finally {
                 isSearchingCovers = false
             }
@@ -202,37 +203,37 @@ private fun EditMetadataForm(itemId: String, book: AbsBook, onDismiss: () -> Uni
                 .map { AbsItemMediaMetadataPatch.SeriesPayload(it.name, it.sequence.ifEmpty { null }) },
         )
         val failure = try { MetadataActions.applyMetadataMatch(itemId, patch, null) } finally { isSaving = false }
-        if (failure != null) saveError = failure.ifEmpty { "Could not save metadata. Check your connection and permissions." } else onDismiss()
+        if (failure != null) saveError = failure.ifEmpty { tr("Could not save metadata. Check your connection and permissions.") } else onDismiss()
     }
 
     MetadataSheetScaffold(
-        title = "Edit Metadata",
+        title = tr("Edit metadata"),
         onCancel = onDismiss,
         onConfirm = { save() },
-        confirmLabel = "Save",
+        confirmLabel = tr("Save"),
         confirmEnabled = !isSaving,
         isBusy = isSaving,
     ) {
-        MetadataSheetSection("Details") {
+        MetadataSheetSection(tr("Details")) {
             MetadataSheetCard {
-                MetadataSheetTextField("Title", title, { title = it })
-                MetadataSheetTextField("Subtitle", subtitle, { subtitle = it })
-                MetadataSheetTextField("Author", author, { author = it }, hint = "Comma separated")
-                MetadataSheetTextField("Narrator", narrator, { narrator = it }, hint = "Comma separated")
+                MetadataSheetTextField(tr("Title"), title, { title = it })
+                MetadataSheetTextField(tr("Subtitle"), subtitle, { subtitle = it })
+                MetadataSheetTextField(tr("Author"), author, { author = it }, hint = tr("Comma separated"))
+                MetadataSheetTextField(tr("Narrator"), narrator, { narrator = it }, hint = tr("Comma separated"))
                 // Series — wiederholbare Zeilen (Name + Nummer); ab 3 Zeichen Server-Suche.
                 Column(verticalArrangement = Arrangement.spacedBy(MetadataSheetMetrics.labelToContentSpacing)) {
-                    MetadataSheetFieldLabel("Series", hint = "Search from 3 letters")
+                    MetadataSheetFieldLabel(tr("Series"), hint = tr("Search from 3 letters"))
                     seriesRows.forEachIndexed { idx, row ->
                         Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.compactSpacing)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.inlineSpacing), verticalAlignment = Alignment.CenterVertically) {
                                 AbstandInsetTextField(
-                                    value = row.name, placeholder = "Series name", label = "Series name",
+                                    value = row.name, placeholder = tr("Series name"), label = tr("Series name"),
                                     onValueChange = { seriesRows[idx] = row.copy(name = it); scheduleSeriesSearch(row.id) },
                                     capitalization = KeyboardCapitalization.Words,
                                     modifier = Modifier.weight(1f),
                                 )
                                 AbstandInsetTextField(
-                                    value = row.sequence, placeholder = "#", label = "Series number",
+                                    value = row.sequence, placeholder = "#", label = tr("Series number"),
                                     onValueChange = { seriesRows[idx] = row.copy(sequence = it) },
                                     keyboardType = KeyboardType.Decimal,
                                     centered = true,
@@ -240,7 +241,7 @@ private fun EditMetadataForm(itemId: String, book: AbsBook, onDismiss: () -> Uni
                                 )
                                 AbstandIconButton(
                                     SF.minusCircle,
-                                    "Remove series",
+                                    tr("Remove series"),
                                     onClick = {
                                         searchJobs.remove(row.id)?.cancel()
                                         suggestions.remove(row.id)
@@ -272,30 +273,30 @@ private fun EditMetadataForm(itemId: String, book: AbsBook, onDismiss: () -> Uni
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(SF.plusCircle, contentDescription = null, tint = Theme.accent, modifier = Modifier.width(AppTheme.Layout.coverBadgeSize))
-                        Text("Add series", style = AppType.labelMedium, color = Theme.accent)
+                        Text(tr("Add series"), style = AppType.labelMedium, color = Theme.accent)
                     }
                 }
-                MetadataSheetTextField("Description", descriptionText, { descriptionText = it }, minLines = 3, maxLines = 8)
-                MetadataSheetTextField("Publisher", publisher, { publisher = it })
+                MetadataSheetTextField(tr("Description"), descriptionText, { descriptionText = it }, minLines = 3, maxLines = 8)
+                MetadataSheetTextField(tr("Publisher"), publisher, { publisher = it })
                 Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.rowSpacing), verticalAlignment = Alignment.Top) {
-                    MetadataSheetTextField("Year", publishedYear, { publishedYear = it }, Modifier.weight(1f), keyboardType = KeyboardType.Number)
-                    MetadataSheetTextField("Language", language, { language = it }, Modifier.weight(1f))
+                    MetadataSheetTextField(tr("Year"), publishedYear, { publishedYear = it }, Modifier.weight(1f), keyboardType = KeyboardType.Number)
+                    MetadataSheetTextField(tr("Language"), language, { language = it }, Modifier.weight(1f))
                 }
-                MetadataSheetTextField("Genres", genres, { genres = it }, hint = "Comma separated")
-                MetadataSheetTextField("Tags", tagsText, { tagsText = it }, hint = "Comma separated")
+                MetadataSheetTextField(tr("Genres"), genres, { genres = it }, hint = tr("Comma separated"))
+                MetadataSheetTextField(tr("Tags"), tagsText, { tagsText = it }, hint = tr("Comma separated"))
                 MetadataSheetTextField(
-                    "ASIN", asin, { asin = it },
+                    tr("ASIN"), asin, { asin = it },
                     capitalization = KeyboardCapitalization.Characters, autoCorrect = false,
                 )
             }
         }
 
-        MetadataSheetSection("Cover") {
+        MetadataSheetSection(tr("Cover")) {
             MetadataSheetCard {
-                MetadataSheetTextField("Title", coverTitle, { coverTitle = it }, imeAction = ImeAction.Search, onSubmit = { runCoverSearch() })
-                MetadataSheetTextField("Author", coverAuthor, { coverAuthor = it }, imeAction = ImeAction.Search, onSubmit = { runCoverSearch() })
+                MetadataSheetTextField(tr("Title"), coverTitle, { coverTitle = it }, imeAction = ImeAction.Search, onSubmit = { runCoverSearch() })
+                MetadataSheetTextField(tr("Author"), coverAuthor, { coverAuthor = it }, imeAction = ImeAction.Search, onSubmit = { runCoverSearch() })
                 MetadataSheetMenuPicker(
-                    title = "Provider",
+                    title = tr("Provider"),
                     selection = MetadataLogic.coverProviders.firstOrNull { it.first == coverProvider } ?: MetadataLogic.coverProviders.first(),
                     options = MetadataLogic.coverProviders,
                     label = { it.second },
@@ -306,7 +307,7 @@ private fun EditMetadataForm(itemId: String, book: AbsBook, onDismiss: () -> Uni
             when {
                 isSearchingCovers -> MetadataSheetCard { AbstandLoadingSpinner(size = AbstandSpinnerSize.Regular, verticalPadding = AppTheme.Layout.blockSpacing) }
                 coverSearchError != null -> MetadataSheetCard { AbstandInlineNotice(coverSearchError!!, isError = true) }
-                coverResults.isEmpty() -> if (hasSearchedCovers) MetadataSheetCard { AbstandInlineNotice("No covers found.") }
+                coverResults.isEmpty() -> if (hasSearchedCovers) MetadataSheetCard { AbstandInlineNotice(tr("No covers found.")) }
                 else -> MetadataSheetCard {
                     coverResults.chunked(COVER_COLUMNS).forEach { rowUrls ->
                         Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.inlineSpacing)) {
@@ -316,7 +317,7 @@ private fun EditMetadataForm(itemId: String, book: AbsBook, onDismiss: () -> Uni
                                         .clip(RoundedCornerShape(AppTheme.Layout.chipCornerRadius))
                                         .background(palette.background)
                                         .clickable(enabled = !isApplyingCover) { pendingCoverURL = url }
-                                        .semantics { contentDescription = "Cover option" },
+                                        .semantics { contentDescription = tr("Cover option") },
                                 ) {
                                     CoverImage(url = url, cacheScopeId = "coverSearch", requiresAuthorization = false, modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f))
                                 }
@@ -330,24 +331,24 @@ private fun EditMetadataForm(itemId: String, book: AbsBook, onDismiss: () -> Uni
     }
 
     saveError?.let { msg ->
-        AbstandAlert("Save failed", onDismiss = { saveError = null }, message = msg)
+        AbstandAlert(tr("Save failed"), onDismiss = { saveError = null }, message = msg)
     }
     coverApplyError?.let { msg ->
-        AbstandAlert("Apply cover failed", onDismiss = { coverApplyError = null }, message = msg)
+        AbstandAlert(tr("Apply cover failed"), onDismiss = { coverApplyError = null }, message = msg)
     }
     pendingCoverURL?.let { url ->
         AbstandDialog(
-            title = "Apply this cover?",
+            title = tr("Apply this cover?"),
             onDismiss = { pendingCoverURL = null },
             message = url,
-            confirmLabel = "Apply",
+            confirmLabel = tr("Apply"),
             dismissOnConfirm = false,
             onConfirm = {
                 scope.launch {
                     isApplyingCover = true
                     val failure = try { MetadataActions.applyCoverURL(itemId, url) } finally { isApplyingCover = false }
                     if (failure != null) {
-                        coverApplyError = failure.ifEmpty { "Could not apply the cover. Check your connection and permissions." }
+                        coverApplyError = failure.ifEmpty { tr("Could not apply the cover. Check your connection and permissions.") }
                     } else {
                         pendingCoverURL = null
                         onDismiss()

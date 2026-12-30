@@ -1,5 +1,10 @@
 package de.letzgo.abstand.ui.settings
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings as AndroidSettings
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,9 +29,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import de.letzgo.abstand.data.AbsStartShelfLocalization
+import de.letzgo.abstand.l10n.L10n
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.ui.Appearance
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppearanceMode
@@ -53,17 +61,18 @@ import de.letzgo.abstand.ui.components.abstandSwitchColors
 fun LazyListScope.settingsAppearanceSections() {
     item(key = "theme") { SettingsThemeSection() }
     item(key = "views") { SettingsViewsSection() }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) item(key = "language") { SettingsLanguageSection() }
 }
 
 @Composable
 private fun SettingsThemeSection() {
     val systemDark = Theme.systemDark
     val accent = Theme.accent
-    ServerAdminSection("Theme") {
+    ServerAdminSection(tr("Theme")) {
         AbstandGroupedCard {
             SettingsCardSegmentedRow(
                 icon = SF.circleLefthalfFilled,
-                title = "Appearance",
+                title = tr("Appearance"),
                 selection = Appearance.mode,
                 options = AppearanceMode.entries,
                 label = { it.label },
@@ -76,8 +85,8 @@ private fun SettingsThemeSection() {
             AbstandGroupedCard {
                 SettingsCardToggleRow(
                     icon = SF.photo,
-                    title = "Dynamic color",
-                    subtitle = "Use wallpaper colors",
+                    title = tr("Dynamic color"),
+                    subtitle = tr("Use wallpaper colors"),
                     checked = Appearance.dynamicColor,
                     onCheckedChange = { Appearance.updateDynamicColor(it) },
                 )
@@ -87,7 +96,7 @@ private fun SettingsThemeSection() {
             AbstandGroupedCard {
                 SettingsCardColorPickerRow(
                     icon = SF.paintpaletteFill,
-                    title = "Accent color",
+                    title = tr("Accent color"),
                     color = accent,
                     onColorChange = { Appearance.updateAccent(it, systemDark) },
                 )
@@ -96,7 +105,7 @@ private fun SettingsThemeSection() {
             AbstandGroupedCard {
                 SettingsCardActionRow(
                     icon = SF.arrowCounterclockwise,
-                    title = "Reset to default",
+                    title = tr("Reset to default"),
                     onClick = { Appearance.resetAccentToDefault(systemDark) },
                     enabled = !matchesDefault,
                 )
@@ -113,15 +122,34 @@ private fun SettingsThemeSection() {
 private fun SettingsViewsSection() {
     if (SettingsIntegration.homeShelfSettings == null) return
     val navigator = LocalTabNavigator.current
-    ServerAdminSection("Views") {
+    ServerAdminSection(tr("Views")) {
         AbstandGroupedCard {
             SettingsCardNavRow(
                 icon = SF.houseFill,
-                title = "Home",
-                subtitle = "Show or hide shelves under Dashboard",
+                title = tr("Home"),
+                subtitle = tr("Show or hide shelves under Dashboard"),
                 onClick = { navigator?.push(HomeShelvesDestination) },
             )
         }
+    }
+}
+
+/** Ab Android 13: Sprache nur für diese App; Android führt die Auswahl und startet die Oberfläche neu. */
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+@Composable
+private fun SettingsLanguageSection() {
+    val context = LocalContext.current
+    AbstandGroupedCard {
+        SettingsCardNavRow(
+            icon = SF.globe,
+            title = tr("Language"),
+            subtitle = if (L10n.isGerman) tr("German") else tr("English"),
+            onClick = {
+                runCatching {
+                    context.startActivity(Intent(AndroidSettings.ACTION_APP_LOCALE_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                }
+            },
+        )
     }
 }
 
@@ -136,11 +164,11 @@ data object HomeShelvesDestination : TabDestination {
 @Composable
 fun SettingsAppearanceHomeScreen(onBack: () -> Unit) {
     val source = SettingsIntegration.homeShelfSettings
-    SettingsSubpageScaffold(title = "Home", onBack = onBack) {
+    SettingsSubpageScaffold(title = tr("Home"), onBack = onBack) {
         item(key = "home") {
-            ServerAdminSection("Home") {
+            ServerAdminSection(tr("Home")) {
                 if (source == null) {
-                    AbstandSectionEmptyState("Home shelves are not available.")
+                    AbstandSectionEmptyState(tr("Home shelves are not available."))
                 } else {
                     HomeShelfList(source)
                 }
@@ -156,7 +184,7 @@ private fun HomeShelfList(source: HomeShelfSettings) {
     var dragging by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { source.refreshLabels() }
     if (rows.isEmpty()) {
-        AbstandSectionEmptyState("No shelves yet.")
+        AbstandSectionEmptyState(tr("No shelves yet."))
         return
     }
     rows.forEach { (category, title) ->
@@ -210,7 +238,7 @@ private fun HomeShelfCard(
                 Box(
                     Modifier
                         .sizeIn(minWidth = AppTheme.Layout.minTapTarget, minHeight = AppTheme.Layout.minTapTarget)
-                        .semantics { contentDescription = "Reorder" }
+                        .semantics { contentDescription = tr("Reorder") }
                         .pointerInput(category) {
                             detectDragGestures(
                                 onDragStart = { accumulated = 0f; onDragStart() },

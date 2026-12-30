@@ -26,6 +26,7 @@ import de.letzgo.abstand.data.AbsAdminMediaProgressRow
 import de.letzgo.abstand.data.AbsAdminUserDetail
 import de.letzgo.abstand.data.AbsAdminUserSummary
 import de.letzgo.abstand.data.AbsListeningSession
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.model.AdminStore
 import de.letzgo.abstand.ui.AppTheme
 import de.letzgo.abstand.ui.AppType
@@ -81,7 +82,7 @@ fun ServerUsersListScreen(navigator: TabNavigator, admin: AdminStore = AdminStor
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            loadError = e.message ?: "Could not load users"
+            loadError = e.message ?: tr("Could not load users")
         } finally {
             loading = false
         }
@@ -89,16 +90,16 @@ fun ServerUsersListScreen(navigator: TabNavigator, admin: AdminStore = AdminStor
     LaunchedEffect(Unit) { reload() }
 
     AdminRefreshBox(onRefresh = { reload() }) {
-        SettingsSubpageScaffold(title = "Users", onBack = { navigator.pop() }) {
+        SettingsSubpageScaffold(title = tr("Users"), onBack = { navigator.pop() }) {
             when {
                 loading && users.isEmpty() -> item(key = "loading") { AbstandLoadingSpinner() }
                 loadError != null && users.isEmpty() -> item(key = "error") {
-                    AbstandEmptyScreen(title = "Could not load users", icon = SF.person2Slash, description = loadError, modifier = Modifier.height(EmptyScreenHeight))
+                    AbstandEmptyScreen(title = tr("Could not load users"), icon = SF.person2Slash, description = loadError, modifier = Modifier.height(EmptyScreenHeight))
                 }
                 else -> item(key = "users") {
-                    ServerAdminSection("Users") {
+                    ServerAdminSection(tr("Users")) {
                         Column(verticalArrangement = Arrangement.spacedBy(AppTheme.Layout.stackSpacing)) {
-                            if (users.isEmpty()) AbstandSectionEmptyState("No users.")
+                            if (users.isEmpty()) AbstandSectionEmptyState(tr("No users."))
                             users.forEach { user ->
                                 AbstandGroupedCard(onClick = { navigator.push(ServerUserDetailDestination(user.id, user.username)) }) {
                                     ServerUserListRow(user, isOnline = user.id in onlineIds)
@@ -157,7 +158,7 @@ fun ServerUserDetailScreen(userId: String, username: String, navigator: TabNavig
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            loadError = e.message ?: "Could not load user"
+            loadError = e.message ?: tr("Could not load user")
         } finally {
             loading = false
         }
@@ -177,23 +178,23 @@ fun ServerUserDetailScreen(userId: String, username: String, navigator: TabNavig
                     item(key = "header") { UserHeaderBlock(d) }
                     item(key = "summary") {
                         Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.withinSectionSpacing)) {
-                            ServerAdminMetricTile("${rows.count { it.isInProgress }}", "In Progress", Modifier.weight(1f), valueColor = Theme.accent)
-                            ServerAdminMetricTile("${rows.count { it.isFinished }}", "Finished", Modifier.weight(1f), valueColor = AppTheme.success)
-                            ServerAdminMetricTile("${rows.size}", "Total", Modifier.weight(1f))
+                            ServerAdminMetricTile("${rows.count { it.isInProgress }}", tr("In Progress"), Modifier.weight(1f), valueColor = Theme.accent)
+                            ServerAdminMetricTile("${rows.count { it.isFinished }}", tr("Finished"), Modifier.weight(1f), valueColor = AppTheme.success)
+                            ServerAdminMetricTile("${rows.size}", tr("Total"), Modifier.weight(1f))
                         }
                     }
                     item(key = "sessions") {
                         AbstandGroupedCard {
                             SettingsCardNavRow(
                                 icon = SF.clockArrowCirclepath,
-                                title = "Recent Sessions",
+                                title = tr("Recent sessions"),
                                 onClick = { navigator.push(ServerUserSessionsDestination(userId, username)) },
                             )
                         }
                     }
                     if (rows.isNotEmpty()) {
                         item(key = "progress") {
-                            ServerAdminSection("Library Progress") {
+                            ServerAdminSection(tr("Library Progress")) {
                                 rows.forEach { row -> androidx.compose.runtime.key(row.id) { AdminProgressRowCard(row) } }
                             }
                         }
@@ -274,11 +275,11 @@ fun ServerUserListeningSessionsScreen(userId: String, navigator: TabNavigator, a
         }
     }
     val palette = Theme.palette
-    SettingsSubpageScaffold(title = "Recent Sessions", onBack = { navigator.pop() }, spacing = AppTheme.Layout.stackSpacing) {
+    SettingsSubpageScaffold(title = tr("Recent sessions"), onBack = { navigator.pop() }, spacing = AppTheme.Layout.stackSpacing) {
         when {
             loading && sessions.isEmpty() -> item(key = "loading") { AbstandLoadingSpinner() }
             sessions.isEmpty() -> item(key = "empty") {
-                AbstandEmptyScreen(title = "No sessions", icon = SF.clock, description = loadError, modifier = Modifier.height(EmptyScreenHeight))
+                AbstandEmptyScreen(title = tr("No sessions"), icon = SF.clock, description = loadError, modifier = Modifier.height(EmptyScreenHeight))
             }
             else -> sessions.forEach { s ->
                 item(key = s.id) {

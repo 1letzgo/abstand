@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import de.letzgo.abstand.BuildConfig
+import de.letzgo.abstand.l10n.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -123,7 +124,7 @@ object AppUpdate {
         val hash = digest.digest().joinToString("") { "%02x".format(it) }
         if (release.sha256 != null && !release.sha256.equals(hash, ignoreCase = true)) {
             file.delete()
-            error("The downloaded file is damaged.")
+            error(tr("The downloaded file is damaged."))
         }
         file
     }

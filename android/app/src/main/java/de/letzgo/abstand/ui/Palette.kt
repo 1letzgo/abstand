@@ -2,6 +2,8 @@ package de.letzgo.abstand.ui
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
+import de.letzgo.abstand.l10n.tr
+import de.letzgo.abstand.l10n.trKey
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.pow
@@ -9,10 +11,12 @@ import kotlin.math.pow
 // Reine Farb-Logik ohne Compose-Runtime/Prefs — per JUnit testbar (AppearanceColorTest).
 
 /** iOS: `AppearanceMode` — gleiche Raw-Values unter `abstand_appearance_mode`, Standard `.light` (Paper). */
-enum class AppearanceMode(val raw: String, val label: String) {
-    Dark("dark", "Dark"),
-    Light("light", "Light"),
-    System("system", "System");
+enum class AppearanceMode(val raw: String, private val labelKey: String) {
+    Dark("dark", trKey("Dark")),
+    Light("light", trKey("Light")),
+    System("system", trKey("System"));
+
+    val label: String get() = tr(labelKey)
 
     /** iOS: `AppColorPalette.palette(for:system:accent:)` — Auflösung von `.system`. */
     fun isDarkLike(systemDark: Boolean): Boolean = when (this) {

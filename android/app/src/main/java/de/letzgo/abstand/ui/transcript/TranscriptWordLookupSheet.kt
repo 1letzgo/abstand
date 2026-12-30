@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import de.letzgo.abstand.l10n.tr
 import de.letzgo.abstand.transcript.PlayerTranscriptWordLookupSelection
 import de.letzgo.abstand.transcript.TranslationTargetLanguage
 import de.letzgo.abstand.transcript.WordLookupLinks
@@ -58,12 +59,12 @@ fun TranscriptWordLookupSheet(selection: PlayerTranscriptWordLookupSelection, on
     val options = remember { TranslationTargetLanguage.pickerOptions() }
     val samePair = TranslationTargetLanguage.sameLanguage(selection.sourceLocale, target)
 
-    AbstandSheet(title = "Look up & translate", onDismiss = onDismiss) {
+    AbstandSheet(title = tr("Look up & translate"), onDismiss = onDismiss) {
         Text(selection.term, style = AppType.headlineSmall, color = palette.textPrimary, modifier = Modifier.fillMaxWidth())
 
         selection.sourceLocale?.let { source ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.stackSpacing)) {
-                Text("FROM", style = AppType.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = palette.textSecondary)
+                Text(tr("FROM"), style = AppType.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = palette.textSecondary)
                 Text(TranslationTargetLanguage.displayName(source.language), style = AppType.bodyMedium, color = palette.textPrimary)
             }
         }
@@ -74,7 +75,7 @@ fun TranscriptWordLookupSheet(selection: PlayerTranscriptWordLookupSelection, on
                 .padding(horizontal = AppTheme.Layout.cardPadding, vertical = AppTheme.Layout.rowSpacing),
         ) {
             MetadataSheetMenuPicker(
-                title = "Target language",
+                title = tr("Target language"),
                 selection = target,
                 options = options.map { it.first },
                 label = { code -> options.firstOrNull { it.first == code }?.second ?: code },
@@ -87,7 +88,7 @@ fun TranscriptWordLookupSheet(selection: PlayerTranscriptWordLookupSelection, on
         }
         if (samePair) {
             Text(
-                "Source and target language are the same — translation is not needed.",
+                tr("Source and target language are the same — translation is not needed."),
                 style = AppType.bodySmall,
                 color = palette.textSecondary,
             )
@@ -97,19 +98,19 @@ fun TranscriptWordLookupSheet(selection: PlayerTranscriptWordLookupSelection, on
             }) {
                 Icon(Icons.Outlined.Translate, contentDescription = null, modifier = Modifier.size(LookupIconSize))
                 Spacer(Modifier.size(AppTheme.Layout.inlineSpacing))
-                Text("Translate")
+                Text(tr("Translate"))
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.Layout.rowSpacing)) {
-            AbstandProminentButton(text = "Search the web", icon = SF.magnifyingglass, onClick = { openWebSearch(context, selection.term) })
+            AbstandProminentButton(text = tr("Search the web"), icon = SF.magnifyingglass, onClick = { openWebSearch(context, selection.term) })
             AbstandProminentButton(onClick = { copyToClipboard(context, selection.term) }) {
                 Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(LookupIconSize))
                 Spacer(Modifier.size(AppTheme.Layout.inlineSpacing))
-                Text("Copy")
+                Text(tr("Copy"))
             }
         }
         Text(
-            "There is no on-device dictionary on Android — translation and search open in another app.",
+            tr("There is no on-device dictionary on Android — translation and search open in another app."),
             style = AppType.bodySmall,
             color = palette.textSecondary,
         )

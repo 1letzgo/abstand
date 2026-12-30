@@ -154,4 +154,26 @@ class PodcastLogicTest {
         assertEquals("1 episode", PodcastLogic.episodeCountLabel(1))
         assertEquals("12 episodes", PodcastLogic.episodeCountLabel(12))
     }
+
+    @Test
+    fun episodeFilterKeepsOrder() {
+        val rows = listOf(ep("a", "A", 1), ep("b", "B", 2), ep("c", "C", 3))
+        fun ids(filter: PodcastEpisodeFilter) =
+            PodcastLogic.filterEpisodes(rows, filter, { it.episodeId != "b" }, { it.episodeId == "b" }).map { it.episodeId }
+        assertEquals(listOf("a", "b", "c"), ids(PodcastEpisodeFilter.all))
+        assertEquals(listOf("a", "c"), ids(PodcastEpisodeFilter.inProgress))
+        assertEquals(listOf("b"), ids(PodcastEpisodeFilter.downloaded))
+    }
+
+    @Test
+    fun transcriptionLanguageMapsServerValues() {
+        assertEquals("", PodcastTranscriptionLanguage.normalized(null))
+        assertEquals("", PodcastTranscriptionLanguage.normalized("  "))
+        assertEquals("de", PodcastTranscriptionLanguage.normalized("de-DE"))
+        assertEquals("en", PodcastTranscriptionLanguage.normalized("en_US"))
+        assertEquals("fr", PodcastTranscriptionLanguage.normalized("French"))
+        assertEquals("pl", PodcastTranscriptionLanguage.normalized("pl"))
+        assertEquals("pl", PodcastTranscriptionLanguage.optionsIncluding("pl").last().first)
+        assertEquals(PodcastTranscriptionLanguage.options, PodcastTranscriptionLanguage.optionsIncluding("de"))
+    }
 }
