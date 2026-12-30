@@ -264,7 +264,7 @@ struct MetadataSheetMenuPicker: View {
 
 /// Suchaktion in Metadaten-Karten — volle Kartenbreite unter den Feldern.
 struct MetadataSheetSearchButton: View {
-  var title: String = "Search"
+  var title: String = String(localized: "Search")
   var isEnabled: Bool = true
   let action: () -> Void
 

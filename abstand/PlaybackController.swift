@@ -11,7 +11,7 @@ enum ABSPlaybackError: LocalizedError {
   case noTracks
   var errorDescription: String? {
     switch self {
-    case .noTracks: return "No audio tracks found for this audiobook."
+    case .noTracks: return String(localized: "No audio tracks found for this audiobook.")
     }
   }
 }
@@ -87,6 +87,9 @@ final class PlaybackController: NSObject, ObservableObject {
       guard oldValue != isPlaying else { return }
       // Feld-Diagnose (z. B. „pausiert im Hintergrund“): jeder Wechsel mit Auslöser im Debug-Export.
       DebugLogCollector.shared.log("isPlaying -> \(isPlaying)\(DebugLogCollector.callerHint())")
+      // Für „Rewind after pause“: Beginn der Pause; Weiterhören oder ein eigener Sprung löscht ihn.
+      pausedAt = isPlaying ? nil : Date()
+      resumeCheckSince = pausedAt
     }
   }
   /// Laufende Position — absichtlich **nicht** `@Published`, damit SwiftUI nicht ~3×/s invalidiert
@@ -98,6 +101,7 @@ final class PlaybackController: NSObject, ObservableObject {
   /// Floating-Bar Play/Pause: AVPlayerItem wirklich bereit (nicht nur `playBook` returned).
   var isPlaybackControlsReady: Bool {
     guard activeBook != nil else { return true }
+    if isCasting { return !isBuffering }
     guard let player, let item = player.currentItem else { return false }
     guard item.status == .readyToPlay else { return false }
     if isBuffering { return false }
@@ -185,6 +189,71 @@ final class PlaybackController: NSObject, ObservableObject {
     }
   }
 
+  /// Nach einer Pause ein Stück zurückspringen (Settings → Playback).
+  @Published var rewindAfterPause: Bool = PlaybackController.loadRewindAfterPause() {
+    didSet {
+      guard rewindAfterPause != oldValue else { return }
+      UserDefaults.standard.set(rewindAfterPause, forKey: Self.rewindAfterPauseDefaultsKey)
+    }
+  }
+  private static let rewindAfterPauseDefaultsKey = "abstand_rewind_after_pause_v1"
+  /// Beginn der laufenden Pause; `nil` nach Kaltstart, beim Weiterhören und nach einem eigenen Sprung.
+  private var pausedAt: Date?
+  /// Seit wann der Titel stillsteht. Anders als `pausedAt` auch nach dem Laden ohne Wiedergabe und nach einem
+  /// Sprung in der Pause: ab hier zählt ein Stand vom Server als neuer.
+  private var resumeCheckSince: Date?
+  /// Zuletzt von hier gemeldete Stelle, um den eigenen Stand auf dem Server wiederzuerkennen.
+  private var lastSentPosition: Double?
+  /// Stelle, an der der geladene Titel tatsächlich begonnen hat.
+  private(set) var startPosition: Double = 0
+  /// Erst wenn die Startstelle feststeht, darf eine Position gesendet werden, sonst ginge beim Laden 0 raus.
+  private var hasStartPosition = false
+  /// Item, das noch an die Startstelle springt: Seine Zeit steht bis dahin auf 0.
+  private weak var itemAwaitingStartSeek: AVPlayerItem?
+
+  private static func loadRewindAfterPause() -> Bool {
+    UserDefaults.standard.object(forKey: rewindAfterPauseDefaultsKey) as? Bool ?? true
+  }
+
+  /// Sekunden, die nach einer Pause dieser Länge zurückgesprungen wird (gleiche Stufen wie Android).
+  nonisolated static func rewindSeconds(afterPause pause: TimeInterval) -> Double {
+    switch pause {
+    case 3600...: return 30
+    case 600...: return 20
+    case 60...: return 10
+    case 10...: return 3
+    default: return 0
+    }
+  }
+
+  /// Zielposition nach der Pause — nie vor den Kapitelanfang. `nil`: nichts zu tun.
+  nonisolated static func rewindTarget(
+    position: Double, pause: TimeInterval, chapterStart: Double?
+  ) -> Double? {
+    let seconds = rewindSeconds(afterPause: pause)
+    guard seconds > 0, position.isFinite, position > 0 else { return nil }
+    let target = max(position - seconds, chapterStart ?? 0, 0)
+    // Direkt am Kapitelanfang lohnt sich kein Sprung.
+    return position - target >= 0.5 ? target : nil
+  }
+
+  /// Leise Stellen anheben, laute begrenzen (Settings → Playback).
+  @Published var evenOutVolume: Bool = UserDefaults.standard.bool(forKey: "abstand_even_out_volume_v1") {
+    didSet {
+      guard evenOutVolume != oldValue else { return }
+      UserDefaults.standard.set(evenOutVolume, forKey: "abstand_even_out_volume_v1")
+      eqTapContext?.setLeveling(evenOutVolume)
+    }
+  }
+
+  private struct SubtitleSet {
+    let storageId: String
+    let byTrackIndex: [Int: SubtitleSource]
+  }
+  /// Untertitel-Dateien des laufenden Titels, je Server-Track-Index.
+  @Published private var subtitles: SubtitleSet?
+  private var subtitlesTask: Task<Void, Never>?
+
   private var player: AVPlayer?
   /// Einziger Zugriffspunkt auf `AVAudioSession` — siehe `AudioSessionController`.
   private let audioSession = AudioSessionController.shared
@@ -263,7 +332,23 @@ final class PlaybackController: NSObject, ObservableObject {
   /// Zählt Track-Ladevorgänge hoch — ein älteres `loadCurrentTrack` ersetzt das Item nicht mehr,
   /// wenn inzwischen ein neueres gestartet wurde (schnelle Sprünge über Track-Grenzen).
   private var trackLoadGeneration = 0
+  /// Chromecast: verbunden übernimmt das Gerät den Ton, der eigene Player bleibt pausiert daneben.
+  let cast = CastOutput()
+  @Published private(set) var isCasting = false
+  /// Spuren, die das Gerät gerade kennt: Adresse → Index in `tracks`.
+  private var castTrackIndexes: [String: Int] = [:]
+  private var castLoadGeneration = 0
+  private var isCastLoading = false
+  /// Bis hierhin ist Hörzeit auf dem Gerät schon gezählt.
+  private var castListenPosition: Double = 0
+  private var castTickTask: Task<Void, Never>?
+  /// Dateitypen aus der Server-Session (`audio/mp4` …) je Track-Index.
+  private var sessionContentTypes: [Int: String] = [:]
+  /// Meldung für den Nutzer (Chromecast kann den Titel nicht laden).
+  var onCastError: ((String) -> Void)?
   private var lastListenTick: Date = .init()
+  /// Seit dem letzten `lastListenTick` wartet der Player auf Daten: läuft laut Anzeige, zu hören ist nichts.
+  private var isListenClockStalled = false
   private var syncTask: Task<Void, Never>?
 
   private var localRoot: URL?
@@ -288,12 +373,12 @@ final class PlaybackController: NSObject, ObservableObject {
     return present
   }
 
+  /// Es ist gerade wirklich etwas zu hören (nicht nur gewollt).
+  var isAudiblyPlaying: Bool { isPlaying && (isCasting || player?.timeControlStatus == .playing) }
+
   /// Read-along nur bei vollständig heruntergeladenem Titel mit lokalen Audio-Dateien.
   var isReadAlongDownloadReady: Bool { isUsingLocalTrackFiles }
 
-  var canBuildTranscriptionStreamContext: Bool {
-    apiClient != nil && playSessionId != nil
-  }
   /// Nach Laden: sofort abspielen oder nur positionieren (App-Start).
   private var shouldAutoPlayAfterLoad = true
   /// Zählt `pause()` hoch — ein Track-Laden, das vor der Pause mit `play: true` begann, startet die
@@ -317,6 +402,10 @@ final class PlaybackController: NSObject, ObservableObject {
   var onActiveMediaPrepared: (() -> Void)?
   /// Wird bei jedem periodischen Player-Tick aufgerufen (z. B. Smart-Download).
   var onPlaybackTick: (() -> Void)?
+  /// Sleep-Timer von selbst abgelaufen, direkt vor der Pause.
+  var onSleepTimerExpired: ((SleepTimerMode) -> Void)?
+  /// Sleep-Timer außerhalb der App-Oberfläche ausgeschaltet (Live Activity).
+  var onSleepTimerTurnedOff: (() -> Void)?
   /// Letzter Track eines Hörbuchs zu Ende (keine Podcast-Folge).
   var onAudiobookPlaybackCompleted: (() -> Void)?
   /// Letzter Track einer Podcast-Folge zu Ende.
@@ -338,6 +427,27 @@ final class PlaybackController: NSObject, ObservableObject {
   /// Lokale Download-Wiedergabe ohne aktive Play-Session: PATCH / Offline-Hörzeit (vgl. Absorb).
   /// `@MainActor`: läuft beim Abriss synchron (`Task.immediate`) bis zum ersten echten `await`.
   var onLocalPlaybackWithoutSessionSync: (@MainActor (LocalPlaybackSyncSnapshot) async -> Void)?
+
+  /// Account, dem die Hörzeit des laufenden Titels gehört; beim Laden festgehalten.
+  var listeningScope: (@MainActor () -> String)?
+  private var activeListeningScope = ""
+  /// Hörzeit, die eine Play-Session nicht an den Server bringen konnte.
+  var onUndeliveredListening: (@MainActor (LocalPlaybackSyncSnapshot, _ scope: String) -> Void)?
+  var onServerRequestFailed: (@MainActor () -> Void)?
+  /// Der Stream ist abgerissen und kam auch nach mehreren Versuchen nicht zurück.
+  var onStreamLost: (@MainActor () -> Void)?
+  private var streamRetryTask: Task<Void, Never>?
+  private var lastStreamRetryAt: Date?
+  private var streamRetryCount = 0
+  var serverAnswers: (@MainActor () async -> Bool)?
+  var resolveStartPosition:
+    (@MainActor (_ itemId: String, _ episodeId: String?, _ local: Double, _ session: Double) async -> Double)?
+  var newerServerPosition:
+    (
+      @MainActor (
+        _ itemId: String, _ episodeId: String?, _ position: Double, _ since: Date, _ lastSent: Double?
+      ) async -> Double?
+    )?
 
   /// Wie Absorb `_playFromLocal`: Session starten wenn online (nicht im Offline-Home-Modus).
   private var attemptServerPlaySessionForLocal = true
@@ -395,6 +505,7 @@ final class PlaybackController: NSObject, ObservableObject {
     let sp = AppLog.launchSignposter.beginInterval("playbackControllerInit")
     defer { AppLog.launchSignposter.endInterval("playbackControllerInit", sp) }
     super.init()
+    bindCast()
     playbackRate = Self.loadSavedPlaybackRate()
     skipBackwardSeconds = Self.loadSkipBackwardSeconds()
     skipForwardSeconds = Self.loadSkipForwardSeconds()
@@ -424,6 +535,7 @@ final class PlaybackController: NSObject, ObservableObject {
         guard let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
         self.lastAudioDisruptionAt = Date()
         if reason == .oldDeviceUnavailable {
+          self.streamRetryTask?.cancel()
           self.syncPlayingStateFromPlayerIfNeeded()
         }
       }
@@ -544,6 +656,7 @@ final class PlaybackController: NSObject, ObservableObject {
     case .cancel:
       clearSleepTimer()
       sleepTimerMode = .off
+      onSleepTimerTurnedOff?()
     case .extend:
       // Nur der Zeit-Timer lässt sich verlängern; der Kapitel-Timer hat keinen Button dafür.
       guard sleepTimerMode != .off, sleepTimerChapterTarget == nil,
@@ -763,6 +876,7 @@ final class PlaybackController: NSObject, ObservableObject {
       lastExpiredSleepSeconds = nil
       lastExpiredSleepDate = nil
     }
+    onSleepTimerExpired?(mode)
   }
 
   /// Intelligenter Restart: bei Wiedergabe-Start innerhalb des Grace-Fensters (60 s) nach
@@ -820,6 +934,9 @@ final class PlaybackController: NSObject, ObservableObject {
     guard let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
     switch type {
     case .began:
+      streamRetryTask?.cancel()
+      // Der Ton kommt vom Chromecast: Ein Anruf am iPhone hält ihn nicht an.
+      guard !isCasting else { return }
       wasPlayingBeforeInterruption = isPlaying || wasPlayingBeforeInterruption
       DebugLogCollector.shared.log(
         "audioSession interruption began wasPlaying=\(wasPlayingBeforeInterruption)"
@@ -858,7 +975,7 @@ final class PlaybackController: NSObject, ObservableObject {
   /// Media-Services-Reset (selten, u. a. nach Telefonat): laut Apple-Doku sind Session-Konfiguration
   /// und alle Audio-Objekte danach ungültig — Session neu aufbauen und Player-Item neu binden.
   private func handleMediaServicesWereReset() {
-    let resume = isPlaying
+    let resume = isPlaying && !isCasting
     DebugLogCollector.shared.log("audioSession mediaServicesWereReset resume=\(resume)")
     audioSession.rebuildAfterMediaServicesReset()
     guard activeBook != nil, player != nil else {
@@ -915,6 +1032,7 @@ final class PlaybackController: NSObject, ObservableObject {
   /// Vordergrund nach langer Pause: UI-Zustand angleichen — ohne Auto-Play und ohne
   /// Session-Eingriff (die Session bleibt aktiv, solange die Wiedergabe läuft).
   func handleReturnToForeground() {
+    cast.handleForeground()
     refreshPlaybackStateFromEngine()
     reconcileSleepTimerAfterBackground()
   }
@@ -949,6 +1067,7 @@ final class PlaybackController: NSObject, ObservableObject {
 
   /// UI/`isPlaying` an echten `AVPlayer`-Zustand — auch wenn `currentItem` fehlt oder Engine pausiert wurde.
   private func reconcilePlayingStateWithEngine() {
+    guard !isCasting else { return }
     guard let p = player else {
       if isPlaying {
         isPlaying = false
@@ -979,6 +1098,7 @@ final class PlaybackController: NSObject, ObservableObject {
   }
 
   private func syncPlayingStateFromPlayerIfNeeded() {
+    guard !isCasting else { return }
     guard let p = player, p.currentItem != nil else { return }
     let enginePlaying = Self.engineIndicatesPlaying(p)
     guard isPlaying != enginePlaying else { return }
@@ -1003,8 +1123,45 @@ final class PlaybackController: NSObject, ObservableObject {
       isPlaying = false
       pauseSleepTimer()
       Task { await flushSync(force: true) }
+      if p.currentItem?.status == .failed, !isUsingLocalTrackFiles { retryLostStream() }
     }
     updateNowPlaying()
+  }
+
+  /// Verbindung zum Server mitten im Hören verloren: an derselben Stelle weiterspielen, sobald er wieder
+  /// antwortet. Pause, Titelwechsel, Anruf oder abgezogene Kopfhörer beenden die Versuche.
+  private func retryLostStream() {
+    if let last = lastStreamRetryAt, Date().timeIntervalSince(last) > 120 { streamRetryCount = 0 }
+    let generation = loadGeneration
+    let playIntent = playIntentGeneration
+    streamRetryTask?.cancel()
+    streamRetryTask = Task { @MainActor [weak self] in
+      var background = UIBackgroundTaskIdentifier.invalid
+      background = UIApplication.shared.beginBackgroundTask(withName: "stream-retry") {
+        UIApplication.shared.endBackgroundTask(background)
+        background = .invalid
+      }
+      defer { if background != .invalid { UIApplication.shared.endBackgroundTask(background) } }
+      for delay in [2.0, 5, 10, 20] {
+        try? await Task.sleep(for: .seconds(delay))
+        guard let self, self.streamRetryCount < 4 else { break }
+        guard self.mayRetryStream(generation, playIntent) else { return }
+        guard await self.serverAnswers?() ?? false else { continue }
+        guard self.mayRetryStream(generation, playIntent) else { return }
+        self.streamRetryCount += 1
+        self.lastStreamRetryAt = Date()
+        DebugLogCollector.shared.log("stream lost: resume attempt \(self.streamRetryCount)")
+        self.play()
+        return
+      }
+      guard let self, self.mayRetryStream(generation, playIntent) else { return }
+      self.onStreamLost?()
+    }
+  }
+
+  private func mayRetryStream(_ generation: Int, _ playIntent: Int) -> Bool {
+    !Task.isCancelled && generation == loadGeneration && playIntent == playIntentGeneration && !isPlaying
+      && !isCasting && activeBook != nil
   }
 
   private func applyBackgroundPlaybackPolicy(_ player: AVPlayer?) {
@@ -1036,7 +1193,7 @@ final class PlaybackController: NSObject, ObservableObject {
   }
 
   static func skipAccessibilityLabel(backward: Bool, seconds: Int) -> String {
-    backward ? "Back \(seconds) seconds" : "Forward \(seconds) seconds"
+    backward ? String(localized: "Back \(seconds) seconds") : String(localized: "Forward \(seconds) seconds")
   }
 
   private static func clampedSkipSeconds(_ value: Int, fallback: Int) -> Int {
@@ -1128,6 +1285,8 @@ final class PlaybackController: NSObject, ObservableObject {
     DebugLogCollector.shared.log("tearDownPlayer START activeBook=\(activeBook?.id ?? "nil") episodeId=\(activePlaybackEpisodeId ?? "nil") isPlaying=\(isPlaying)")
     playResumeTask?.cancel()
     playResumeTask = nil
+    streamRetryTask?.cancel()
+    streamRetryTask = nil
     // Eine Recovery des alten Titels läuft generation-geschützt aus; der neue Titel startet bei Bedarf eine eigene.
     sessionRecoveryTask = nil
     liveTranscription.playbackDidStop()
@@ -1144,6 +1303,7 @@ final class PlaybackController: NSObject, ObservableObject {
     enginePauseRecheckTask = nil
     // Hörzeit seit dem letzten Tick einrechnen, bevor sie unten gesendet bzw. verworfen wird.
     accumulateListenTime()
+    resetCastMedia()
     if playSessionId == nil, localRoot != nil, activeBook != nil, onLocalPlaybackWithoutSessionSync != nil {
       // Lokale Wiedergabe ohne Session: Rest-Hörzeit + Position über den lokalen Pfad sichern.
       // `Task.immediate` läuft synchron bis zum ersten echten `await` — der Callback liest Titel und
@@ -1152,14 +1312,23 @@ final class PlaybackController: NSObject, ObservableObject {
         await self?.flushSync(force: true)
       }
     }
+    let undelivered = undeliveredSnapshot(seconds: Int(pendingListenSeconds.rounded(.down)))
+    let scope = activeListeningScope
+    if playSessionId == nil, localRoot == nil, let undelivered {
+      onUndeliveredListening?(undelivered, scope)
+    }
     if let sid = playSessionId, let client = apiClient {
       // Noch nicht synchronisierte Hörzeit + Position vor dem Schließen senden — sonst gehen beim
       // Buch-/Account-Wechsel bis zu einem Sync-Intervall Hörstatistik und Fortschritt verloren.
-      let listened = Int(pendingListenSeconds.rounded(.down))
-      let position = globalPosition
+      let keep = onUndeliveredListening
       Task {
-        if listened > 0 {
-          try? await client.syncPlaySession(sessionId: sid, timeListened: listened, currentTime: position)
+        if let undelivered {
+          do {
+            try await client.syncPlaySession(
+              sessionId: sid, timeListened: undelivered.timeListened, currentTime: undelivered.position)
+          } catch {
+            keep?(undelivered, scope)
+          }
         }
         try? await client.closePlaySession(sessionId: sid)
       }
@@ -1189,6 +1358,11 @@ final class PlaybackController: NSObject, ObservableObject {
     currentTrackIndex = 0
     pendingListenSeconds = 0
     isPlaying = false
+    pausedAt = nil
+    resumeCheckSince = nil
+    lastSentPosition = nil
+    hasStartPosition = false
+    itemAwaitingStartSeek = nil
     globalPosition = 0
     totalDuration = 0
     isBuffering = false
@@ -1201,6 +1375,13 @@ final class PlaybackController: NSObject, ObservableObject {
     MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
   }
 
+  private func undeliveredSnapshot(seconds: Int) -> LocalPlaybackSyncSnapshot? {
+    guard seconds > 0, hasStartPosition, let book = activeBook else { return nil }
+    return LocalPlaybackSyncSnapshot(
+      libraryItemId: book.id, episodeId: activePlaybackEpisodeId, timeListened: seconds,
+      position: globalPosition, duration: totalDuration)
+  }
+
   func playBook(
     client: ABSAPIClient,
     book: ABSBook,
@@ -1210,7 +1391,7 @@ final class PlaybackController: NSObject, ObservableObject {
     transcriptionLanguageOverride: String? = nil,
     autoPlay: Bool = true,
     attemptServerPlaySession: Bool = true,
-    /// Bei Neustart nach „Fertig“: Client-Position statt Server-Ende (`max(session, resume)`).
+    /// Bewusst gewählte Stelle (Neustart nach „Fertig“, Kapitel, Lesezeichen): nicht mit dem Server vergleichen.
     preferClientResumePosition: Bool = false
   ) async throws {
     DebugLogCollector.shared.log(
@@ -1243,12 +1424,15 @@ final class PlaybackController: NSObject, ObservableObject {
     }
     shouldAutoPlayAfterLoad = autoPlay
     apiClient = client
+    activeListeningScope = listeningScope?() ?? ""
     activeBook = book
     let language = transcriptionLanguageOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     self.transcriptionLanguageOverride = language.isEmpty ? nil : language
     let trimmedEp = episodeId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let resolvedEpisodeId: String? = trimmedEp.isEmpty ? nil : trimmedEp
     activePlaybackEpisodeId = resolvedEpisodeId
+    // Wer während des Ladens die Stelle liest (Wechsel auf den Download, Offline), bekommt den eigenen Stand statt 0.
+    globalPosition = resumeHint.isFinite ? max(0, resumeHint) : 0
     localRoot = localDownloadRoot
     attemptServerPlaySessionForLocal = attemptServerPlaySession
 
@@ -1276,6 +1460,7 @@ final class PlaybackController: NSObject, ObservableObject {
       if let sleepTimerToKeep { restoreSleepTimer(sleepTimerToKeep) }
       scheduleCoverLoad(for: book.id)
       startPeriodicSync()
+      if !isPlaying, resumeCheckSince == nil { resumeCheckSince = Date() }
     } catch {
       // Überholt: der neuere Aufruf besitzt den Player — nicht abreißen.
       if generation == loadGeneration {
@@ -1308,6 +1493,13 @@ final class PlaybackController: NSObject, ObservableObject {
     }
   }
 
+  /// Nach erneuter Anmeldung: eigene Client-Instanz (Offline-Pfad) nachziehen, sofern sie noch die alte
+  /// Session hält.
+  func replaceSession(accessToken: String, refreshToken: String, replacing oldToken: String) async {
+    await apiClient?.replaceSession(
+      accessToken: accessToken, refreshToken: refreshToken, onlyReplacing: oldToken)
+  }
+
   static func stableDeviceId() -> String {
     let k = "abstand_device_id"
     if let existing = UserDefaults.standard.string(forKey: k) { return existing }
@@ -1337,7 +1529,7 @@ final class PlaybackController: NSObject, ObservableObject {
   }
 
   /// Lokale Track-Datei mit erkennbarer Endung (AVPlayer erkennt `.abs` oft nicht).
-  static func resolvedLocalTrackURL(root: URL, trackIndex: Int, manifest: ABSDownloadManifest?) -> URL? {
+  nonisolated static func resolvedLocalTrackURL(root: URL, trackIndex: Int, manifest: ABSDownloadManifest?) -> URL? {
     let preferred =
       manifest?.audioFileExtension?
       .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1435,6 +1627,18 @@ final class PlaybackController: NSObject, ObservableObject {
     }
   }
 
+  private func adoptStartPosition(_ position: Double) {
+    startPosition = position
+    globalPosition = position
+    hasStartPosition = true
+  }
+
+  /// Der neuere Stand gilt, nicht der weiter fortgeschrittene (`ListeningPositionRule`).
+  private func startPosition(local: Double, session: ABSPlaySession, prefersLocal: Bool) async -> Double {
+    guard !prefersLocal, let resolveStartPosition, let itemId = activeBook?.id else { return local }
+    return await resolveStartPosition(itemId, activePlaybackEpisodeId, local, session.currentTime)
+  }
+
   private func startLocalPlayback(
     client: ABSAPIClient,
     book: ABSBook,
@@ -1461,6 +1665,7 @@ final class PlaybackController: NSObject, ObservableObject {
       try throwIfSuperseded(generation)
       if let session {
         playSessionId = session.id
+        rememberContentTypes(session)
         let uiBook = session.bookForPlayerUI()
         activeBook = uiBook
         applyChapters(
@@ -1469,10 +1674,9 @@ final class PlaybackController: NSObject, ObservableObject {
           libraryItemFallback: session.libraryItem,
           manifestChapters: manifestChapters
         )
-        let serverResume =
-          preferClientResumePosition
-          ? resumeAt
-          : max(session.currentTime, resumeAt)
+        let serverResume = await startPosition(
+          local: resumeAt, session: session, prefersLocal: preferClientResumePosition)
+        try throwIfSuperseded(generation)
         let cap = session.duration > 0 ? session.duration : serverResume
         resumeAt = min(serverResume, cap)
       }
@@ -1495,7 +1699,10 @@ final class PlaybackController: NSObject, ObservableObject {
     guard !mediaTracks.isEmpty else { throw ABSPlaybackError.noTracks }
     tracks = mediaTracks
     rebuildTrackStarts()
-    defer { onActiveMediaPrepared?() }
+    defer {
+      refreshSubtitles()
+      onActiveMediaPrepared?()
+    }
     let manifestDur = manifest?.totalDuration.flatMap { $0 > 0 ? $0 : nil }
     totalDuration =
       manifestDur
@@ -1510,6 +1717,7 @@ final class PlaybackController: NSObject, ObservableObject {
       )
     }
 
+    adoptStartPosition(resumeAt)
     currentTrackIndex = trackIndex(forGlobal: resumeAt)
     let offsetInTrack = max(0, resumeAt - trackStarts[currentTrackIndex])
 
@@ -1528,6 +1736,7 @@ final class PlaybackController: NSObject, ObservableObject {
     installObservers()
     applyEQToCurrentItem()
     let resumeSnapshot = resumeAt
+    itemAwaitingStartSeek = item
     let localTolerance = Self.seekTolerance(for: item)
     player?.seek(
       to: CMTime(seconds: offsetInTrack, preferredTimescale: 600),
@@ -1536,6 +1745,7 @@ final class PlaybackController: NSObject, ObservableObject {
       guard let self else { return }
       Task { @MainActor [weak self] in
         guard let self, self.loadGeneration == generation else { return }
+          self.itemAwaitingStartSeek = nil
           self.globalPosition = resumeSnapshot
           self.updateChapterUI(global: resumeSnapshot)
           self.updateNowPlaying()
@@ -1543,7 +1753,7 @@ final class PlaybackController: NSObject, ObservableObject {
             // Play-Tipp während eines Launch-Restores (`autoPlay: false`): `performPlayResume` bricht
             // ohne Player ab, die Session wurde also nie für `.playback` konfiguriert/aktiviert. Ohne das
             // spielt iOS mit der Default-Kategorie — die stoppt beim Wechsel in den Hintergrund (Stille).
-            self.audioSession.activateForPlayback(reclaimingOutput: true)
+            if !self.isCasting { self.audioSession.activateForPlayback(reclaimingOutput: true) }
             // Über `beginPlaybackEngine`: ein von `restoreSleepTimer` pausiert gemerkter Timer läuft
             // sonst nie wieder an (der KVO-Pfad greift nicht, weil `isPlaying` schon passt).
             self.beginPlaybackEngine()
@@ -1572,6 +1782,7 @@ final class PlaybackController: NSObject, ObservableObject {
     )
     try closeSessionIfSuperseded(session.id, client: client, generation: generation)
     playSessionId = session.id
+    rememberContentTypes(session)
     let uiBook = session.bookForPlayerUI()
     activeBook = uiBook
 
@@ -1579,22 +1790,23 @@ final class PlaybackController: NSObject, ObservableObject {
     guard !serverTracks.isEmpty else { throw ABSPlaybackError.noTracks }
     tracks = serverTracks.sorted { $0.index < $1.index }
     rebuildTrackStarts()
+    defer { refreshSubtitles() }
     applyChapters(
       from: book,
       sessionChapters: session.chapters,
       libraryItemFallback: session.libraryItem
     )
 
-    let serverResume =
-      preferClientResumePosition
-      ? resumeAt
-      : max(session.currentTime, resumeAt)
+    let serverResume = await startPosition(
+      local: resumeAt, session: session, prefersLocal: preferClientResumePosition)
+    try throwIfSuperseded(generation)
     let safeResume = min(serverResume, session.duration > 0 ? session.duration : serverResume)
     totalDuration =
       session.duration > 0
       ? session.duration
       : (uiBook.media.duration ?? book.media.duration ?? (trackStarts.last! + tracks.last!.duration))
 
+    adoptStartPosition(safeResume)
     currentTrackIndex = trackIndex(forGlobal: safeResume)
     let offsetInTrack = max(0, safeResume - trackStarts[currentTrackIndex])
 
@@ -1602,7 +1814,7 @@ final class PlaybackController: NSObject, ObservableObject {
       sessionId: session.id,
       trackIndex: tracks[currentTrackIndex].index
     )
-    let asset = AVURLAsset(url: streamURL, options: AVURLAsset.httpHeaderOptions(token: await client.currentToken(), url: streamURL))
+    let asset = AVURLAsset.serverStream(url: streamURL, token: await client.currentToken())
     try throwIfSuperseded(generation)
     let item = AVPlayerItem(asset: asset)
     player = AVPlayer(playerItem: item)
@@ -1610,10 +1822,12 @@ final class PlaybackController: NSObject, ObservableObject {
     installObservers()
     applyEQToCurrentItem()
     let resumeSnapshot = safeResume
+    itemAwaitingStartSeek = item
     player?.seek(to: CMTime(seconds: offsetInTrack, preferredTimescale: 600)) { [weak self] _ in
       guard let self else { return }
       Task { @MainActor [weak self] in
         guard let self, self.loadGeneration == generation else { return }
+          self.itemAwaitingStartSeek = nil
           self.globalPosition = resumeSnapshot
           self.updateChapterUI(global: resumeSnapshot)
           self.updateNowPlaying()
@@ -1621,7 +1835,7 @@ final class PlaybackController: NSObject, ObservableObject {
             // Play-Tipp während eines Launch-Restores (`autoPlay: false`): `performPlayResume` bricht
             // ohne Player ab, die Session wurde also nie für `.playback` konfiguriert/aktiviert. Ohne das
             // spielt iOS mit der Default-Kategorie — die stoppt beim Wechsel in den Hintergrund (Stille).
-            self.audioSession.activateForPlayback(reclaimingOutput: true)
+            if !self.isCasting { self.audioSession.activateForPlayback(reclaimingOutput: true) }
             // Über `beginPlaybackEngine`: ein von `restoreSleepTimer` pausiert gemerkter Timer läuft
             // sonst nie wieder an (der KVO-Pfad greift nicht, weil `isPlaying` schon passt).
             self.beginPlaybackEngine()
@@ -1712,6 +1926,7 @@ final class PlaybackController: NSObject, ObservableObject {
         if let item = self.player?.currentItem {
           self.updateBufferingState(for: item)
         }
+        if !self.isCasting { self.accumulateListenTime() }
         self.syncPlayingStateFromPlayerIfNeeded()
       }
     }
@@ -1751,6 +1966,7 @@ final class PlaybackController: NSObject, ObservableObject {
       target < sortedChapters.count,
       playbackGlobalPosition() >= chapterEndTime(at: target)
     {
+      onSleepTimerExpired?(sleepTimerMode)
       clearSleepTimer()
       // `clearSleepTimer()` lässt den Modus stehen — sonst zeigt das Menü weiter „Ende des Kapitels“.
       sleepTimerMode = .off
@@ -1766,7 +1982,7 @@ final class PlaybackController: NSObject, ObservableObject {
     if let end = sleepEndDate { return end.timeIntervalSinceNow }
     if let target = sleepTimerChapterTarget, target < sortedChapters.count {
       let mediaRemaining = chapterEndTime(at: target) - playbackGlobalPosition()
-      return mediaRemaining / Double(max(0.1, playbackRate))
+      return mediaRemaining / Double(max(0.1, isCasting ? CastRules.speed(playbackRate) : playbackRate))
     }
     return nil
   }
@@ -1774,7 +1990,7 @@ final class PlaybackController: NSObject, ObservableObject {
   /// Lautstärke in den letzten `sleepTimerFadeSeconds` linear auf 0 — sonst volle Lautstärke.
   /// Pro Tick neu berechnet: Pause, Verlängern oder Ausschalten des Timers stellt sofort 100 % her.
   private func applySleepTimerFadeVolume() {
-    guard let player else { return }
+    guard !isCasting, let player else { return }
     var target: Float = 1
     if let remaining = sleepTimerSecondsUntilStop(), remaining < Self.sleepTimerFadeSeconds {
       target = Float(max(0, remaining / Self.sleepTimerFadeSeconds))
@@ -1785,18 +2001,21 @@ final class PlaybackController: NSObject, ObservableObject {
   }
 
   private func accumulateListenTime() {
+    if isCasting { return accumulateCastListenTime() }
     let now = Date()
-    if isPlaying {
+    if isPlaying, !isListenClockStalled {
       pendingListenSeconds += now.timeIntervalSince(lastListenTick)
     }
     lastListenTick = now
+    isListenClockStalled = player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
   }
 
   /// Position aus dem Player — nur, wenn sie verlässlich ist: kein Track-Wechsel, kein laufender
   /// Seek, Item spielbereit. Ein ausgefallenes (`.failed`) oder noch ladendes Item meldet sonst 0.
   private func reliablePlayerGlobalPosition() -> Double? {
+    if isCasting { return castGlobalPosition() }
     guard !isSwitchingTrack, pendingSeekTarget == nil,
-      let p = player, let item = p.currentItem, item.status == .readyToPlay
+      let p = player, let item = p.currentItem, item.status == .readyToPlay, item !== itemAwaitingStartSeek
     else { return nil }
     let local = p.currentTime().seconds
     guard local.isFinite, local >= 0 else { return nil }
@@ -1834,6 +2053,10 @@ final class PlaybackController: NSObject, ObservableObject {
   }
 
   private func refreshGlobalFromPlayer() {
+    if isCasting {
+      if let g = castGlobalPosition() { globalPosition = g }
+      return
+    }
     guard let item = player?.currentItem else { return }
     releasePendingSeekIfReached(item: item)
     if let g = reliablePlayerGlobalPosition() {
@@ -1973,7 +2196,7 @@ final class PlaybackController: NSObject, ObservableObject {
         sessionId: sid,
         trackIndex: tracks[currentTrackIndex].index
       )
-      let asset = AVURLAsset(url: streamURL, options: AVURLAsset.httpHeaderOptions(token: await client.currentToken(), url: streamURL))
+      let asset = AVURLAsset.serverStream(url: streamURL, token: await client.currentToken())
       guard loadGen == trackLoadGeneration else { return }
       replacePlayerItem(
         AVPlayerItem(asset: asset), localOffset: localOffset, play: play, playIntent: playIntent)
@@ -2039,6 +2262,7 @@ final class PlaybackController: NSObject, ObservableObject {
 
   /// Startet die Wiedergabe mit der gewählten `playbackRate` (nach Störung / neuem Item / Play).
   private func applyPlayingRate() {
+    if isCasting { return castPlay() }
     guard let p = player else { return }
     if #available(iOS 15.0, *) {
       p.playImmediately(atRate: playbackRate)
@@ -2052,7 +2276,9 @@ final class PlaybackController: NSObject, ObservableObject {
     let snapped = Self.snappedPlaybackRate(rate)
     playbackRate = snapped
     UserDefaults.standard.set(Double(snapped), forKey: Self.playbackRateDefaultsKey)
-    if isPlaying {
+    if isCasting {
+      cast.setRate(snapped)
+    } else if isPlaying {
       player?.rate = snapped
     }
     updateNowPlaying()
@@ -2109,19 +2335,134 @@ final class PlaybackController: NSObject, ObservableObject {
     // Anderes Item (Trackwechsel) — alten Tap sauber abreißen.
     teardownEQTap()
 
+    guard let eq = makeEQ(for: item) else { return }
+    eqTap = eq.tap
+    eqTapContext = eq.context
+    eqTapPlayerItem = item
+  }
+
+  private func makeEQ(for item: AVPlayerItem) -> (tap: MTAudioProcessingTap, context: AudioEQTapContext)? {
     let processor = AudioEQProcessor()
-    let context = AudioEQTapContext(processor: processor, filters: activeEQFilters)
-    guard let tap = AudioEQTapFactory.makeTap(context: context) else { return }
+    let context = AudioEQTapContext(processor: processor, filters: activeEQFilters, leveling: evenOutVolume)
+    guard let tap = AudioEQTapFactory.makeTap(context: context) else { return nil }
 
     let params = AVMutableAudioMixInputParameters()
     params.audioTapProcessor = tap
     let mix = AVMutableAudioMix()
     mix.inputParameters = [params]
     item.audioMix = mix
+    return (tap, context)
+  }
 
-    eqTap = tap
-    eqTapContext = context
-    eqTapPlayerItem = item
+  /// Laufenden Stream ohne hörbare Lücke auf die fertig geladenen Dateien umstellen: Ein zweiter Player
+  /// spielt die Datei stumm und synchron mit, dann wechselt nur die Lautstärke.
+  /// - Returns: `false`, wenn es gerade nicht geht — dann läuft der Stream unverändert weiter.
+  func handOverToLocalFiles(root: URL) async -> Bool {
+    guard !isCasting, localRoot == nil, let book = activeBook, let old = player, let oldItem = old.currentItem,
+      let manifest = ABSDownloadManifest.load(from: root),
+      Self.allTracksPresent(root: root, book: book, manifest: manifest)
+    else { return false }
+    // Andere Aufteilung als im Stream: Zeiten und Track-Nummern passten nicht zusammen.
+    let files = manifest.tracks.sorted { $0.index < $1.index }
+    guard files.count == tracks.count, currentTrackIndex < tracks.count,
+      zip(files, tracks).allSatisfy({ $0.index == $1.index && abs($0.startOffset - $1.startOffset) < 1 }),
+      let url = Self.resolvedLocalTrackURL(
+        root: root, trackIndex: tracks[currentTrackIndex].index, manifest: manifest)
+    else { return false }
+
+    let load = loadGeneration, trackLoad = trackLoadGeneration, seek = seekGeneration
+    let intent = playIntentGeneration, rate = playbackRate
+    // Pause, Sprung, Titelwechsel, Tempo oder Chromecast in der Zwischenzeit: abbrechen.
+    func isStillValid() -> Bool {
+      load == loadGeneration && trackLoad == trackLoadGeneration && seek == seekGeneration
+        && intent == playIntentGeneration && rate == playbackRate && !isCasting && !isSwitchingTrack
+        && isPlaying && player === old && old.currentItem === oldItem && old.timeControlStatus == .playing
+    }
+    guard isStillValid() else { return false }
+
+    let item = AVPlayerItem(asset: Self.localTrackAsset(url: url))
+    let eq = makeEQ(for: item)
+    let fresh = AVPlayer(playerItem: item)
+    fresh.isMuted = true
+    // Nötig für den Start zu einem festen Zeitpunkt; danach gilt wieder die normale Einstellung.
+    fresh.automaticallyWaitsToMinimizeStalling = false
+    var isHandedOver = false
+    defer {
+      if !isHandedOver {
+        fresh.pause()
+        item.audioMix = nil
+      }
+    }
+    for _ in 0..<100 where item.status == .unknown {
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+    guard item.status == .readyToPlay, isStillValid() else {
+      DebugLogCollector.shared.log("local handover aborted: item status \(item.status.rawValue)")
+      return false
+    }
+
+    let lead = 1.5
+    let target = CMTimeAdd(
+      old.currentTime(), CMTime(seconds: lead * Double(rate), preferredTimescale: 44_100))
+    // Kurz vor dem Dateiende lohnt es nicht: Der Versuch danach übernimmt in der nächsten Datei.
+    guard target.seconds.isFinite, target.seconds + 5 < tracks[currentTrackIndex].duration else { return false }
+    guard await fresh.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero),
+      await fresh.preroll(atRate: rate), isStillValid(), let timebase = oldItem.timebase
+    else {
+      DebugLogCollector.shared.log("local handover aborted: preroll")
+      return false
+    }
+    let clock = CMClockGetHostTimeClock()
+    let start = CMSyncConvertTime(target, from: timebase, to: clock)
+    let wait = CMTimeSubtract(start, CMClockGetTime(clock)).seconds
+    guard wait.isFinite, wait > 0.05, wait < 5 else {
+      DebugLogCollector.shared.log("local handover aborted: wait \(wait)")
+      return false
+    }
+    // Erst kurz vor dem Startzeitpunkt auslösen: AVPlayer rechnet die Wartezeit bis dahin mit Tempo 1 und
+    // läge bei schnellerem Tempo sonst um Sekundenbruchteile daneben.
+    try? await Task.sleep(for: .seconds(max(0, wait - 0.02)))
+    guard isStillValid() else { return false }
+    fresh.setRate(rate, time: target, atHostTime: start)
+    try? await Task.sleep(for: .seconds(0.4))
+    let drift = fresh.currentTime().seconds - old.currentTime().seconds
+    guard isStillValid(), fresh.timeControlStatus == .playing, abs(drift) < 0.08 else {
+      DebugLogCollector.shared.log("local handover aborted drift=\(drift)")
+      return false
+    }
+
+    isHandedOver = true
+    accumulateListenTime()
+    streamRetryTask?.cancel()
+    if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+    endObserver = nil
+    statusObserver?.invalidate()
+    let oldEQ = (eqTap, eqTapContext)
+    fresh.volume = old.volume
+    fresh.isMuted = false
+    old.isMuted = true
+    player = fresh
+    applyBackgroundPlaybackPolicy(fresh)
+    installObservers()
+    // Klang-Einstellungen können sich während der Vorbereitung geändert haben.
+    eq?.context.reconfigure(filters: activeEQFilters)
+    eq?.context.setLeveling(evenOutVolume)
+    eqTap = eq?.tap
+    eqTapContext = eq?.context
+    eqTapPlayerItem = eq == nil ? nil : item
+    localRoot = root
+    localTracksPresentCache = nil
+    attemptServerPlaySessionForLocal = true
+    objectWillChange.send()
+    updateNowPlaying()
+    refreshSubtitles()
+    onActiveMediaPrepared?()
+    DebugLogCollector.shared.log("local handover done drift=\(drift)")
+    try? await Task.sleep(for: .milliseconds(100))
+    old.pause()
+    withExtendedLifetime(oldEQ) { oldItem.audioMix = nil }
+    old.replaceCurrentItem(with: nil)
+    return true
   }
 
   /// Gibt den aktuellen EQ-Tap + Context frei. Zuerst `audioMix` am Item abhängen —
@@ -2143,18 +2484,79 @@ final class PlaybackController: NSObject, ObservableObject {
     }
   }
 
+  /// Beim Weiterhören ein Stück zurück, damit man wieder in den Satz findet.
+  private func applyRewindAfterPause() {
+    guard let since = pausedAt else { return }
+    pausedAt = nil
+    guard rewindAfterPause, !isPlaying else { return }
+    let position = playbackGlobalPosition()
+    let chapterStart = chapterIndex(for: position).map { sortedChapters[$0].start }
+    // Nicht in die vorige Datei zurück: das würde den Start durch Neuladen verzögern.
+    let trackStart = currentTrackIndex < trackStarts.count ? trackStarts[currentTrackIndex] : nil
+    guard
+      let target = Self.rewindTarget(
+        position: position, pause: Date().timeIntervalSince(since),
+        chapterStart: [chapterStart, trackStart].compactMap { $0 }.max())
+    else { return }
+    DebugLogCollector.shared.log(
+      "rewindAfterPause \(String(format: "%.1f", position)) -> \(String(format: "%.1f", target))")
+    seek(global: target)
+  }
+
+  /// Inzwischen auf einem anderen Gerät weitergehört: dort weitermachen.
+  private func jumpToNewerServerPosition(since: Date, position: Double) async {
+    guard Date().timeIntervalSince(since) >= ListeningPositionRule.resumeCheckAfterPause,
+      let newerServerPosition, let itemId = activeBook?.id
+    else { return }
+    let generation = loadGeneration
+    let seekBefore = seekGeneration
+    let target = await newerServerPosition(itemId, activePlaybackEpisodeId, position, since, lastSentPosition)
+    // Inzwischen anderer Titel, Pause oder ein eigener Sprung: nichts mehr verschieben.
+    guard let target, !Task.isCancelled, generation == loadGeneration, seekBefore == seekGeneration,
+      !trackStarts.isEmpty
+    else { return }
+    let g = min(max(0, target), max(totalDuration - 0.25, 0))
+    let index = trackIndex(forGlobal: g)
+    DebugLogCollector.shared.log("resume: newer server position \(Int(position)) -> \(Int(g))")
+    guard index != currentTrackIndex else { return seek(global: g) }
+    // Andere Datei: hier selbst laden und abwarten, sonst startet `performPlayResume` noch die alte.
+    seekGeneration &+= 1
+    pausedAt = nil
+    pendingSeekTarget = g
+    globalPosition = g
+    prepareForTrackSwitch(keepsPlayingIntent: true)
+    currentTrackIndex = index
+    liveTranscription.notifyPlaybackTrackAdvanced()
+    updateChapterUI(global: g)
+    updateNowPlaying()
+    seekDidOccur.send()
+    // Stream ohne Session: die Wiederherstellung danach lädt gleich an der neuen Stelle.
+    guard isUsingLocalTrackFiles || playSessionId != nil else {
+      isSwitchingTrack = false
+      return
+    }
+    await loadCurrentTrack(play: true, localOffset: g - trackStarts[index], pauseOnFailure: false)
+  }
+
   /// Resume nach Pause, Unterbrechung oder Fremd-App: Session + Stream ggf. neu verbinden.
   private func performPlayResume() async {
     guard !Task.isCancelled else { return }
     // Play-Command (Kopfhörer/Sperrbildschirm) ohne geladenen Titel: keine Session aktivieren,
     // kein falsches „spielt“ — sonst würde fremde Wiedergabe grundlos unterbrochen.
     guard activeBook != nil, player != nil else { return }
+    let stoppedAt = isPlaying ? nil : resumeCheckSince
+    let stoppedPosition = playbackGlobalPosition()
+    applyRewindAfterPause()
+    if isCasting { return beginPlaybackEngine() }
     beginSuppressingEnginePauseSync(for: 3)
 
     // Nach Telefonat/Fremd-App kann die Session einen Moment belegt sein — mit Wiederholungen.
     if await audioSession.activateForPlayback(retries: 2) == false {
       DebugLogCollector.shared.log("playResume: audio session not active")
     }
+    guard !Task.isCancelled else { return }
+
+    if let stoppedAt { await jumpToNewerServerPosition(since: stoppedAt, position: stoppedPosition) }
     guard !Task.isCancelled else { return }
 
     if localRoot != nil, playSessionId == nil, attemptServerPlaySessionForLocal {
@@ -2293,6 +2695,18 @@ final class PlaybackController: NSObject, ObservableObject {
     return player?.currentItem != nil && player?.currentItem?.status != .failed
   }
 
+  /// Der Server ist jetzt unter seiner anderen Adresse erreichbar: laufenden Stream dort weiterführen.
+  func serverAddressDidChange() {
+    // Der Chromecast lädt selbst; neue Adressen gelten für ihn ab dem nächsten Laden.
+    guard !isCasting, activeBook != nil, !isUsingLocalTrackFiles, playSessionId != nil,
+      player?.currentItem != nil
+    else { return }
+    let wantPlay = isPlaying
+    Task { @MainActor [weak self] in
+      _ = await self?.recoverStaleRemotePlaybackIfNeeded(wantPlay: wantPlay)
+    }
+  }
+
   /// Absorb `_resumeServerSync`: Session nach Pause/Offline erneut anlegen.
   private func recreatePlaySessionForLocalPlaybackIfNeeded() async {
     guard playSessionId == nil,
@@ -2314,6 +2728,7 @@ final class PlaybackController: NSObject, ObservableObject {
       return
     }
     playSessionId = session.id
+    rememberContentTypes(session)
   }
 
   func pause() {
@@ -2326,6 +2741,7 @@ final class PlaybackController: NSObject, ObservableObject {
     accumulateListenTime()
     pauseSleepTimer()
     player?.pause()
+    if isCasting { cast.pause() }
     // Nach Sleep-Timer-Ausblenden: nächstes Play wieder in voller Lautstärke.
     player?.volume = 1
     isPlaying = false
@@ -2441,6 +2857,9 @@ final class PlaybackController: NSObject, ObservableObject {
   func seek(global: Double) {
     // Remote-Command (Sperrbildschirm, Kopfhörer, CarPlay) während Laden/nach Abriss: nichts zu seeken.
     guard activeBook != nil, !trackStarts.isEmpty else { return }
+    // Bewusst gewählte Stelle: danach nicht noch einmal zurückspringen.
+    pausedAt = nil
+    if !isPlaying { resumeCheckSince = Date() }
     let g = min(max(0, global), max(totalDuration - 0.25, 0))
     let idx = trackIndex(forGlobal: g)
     guard idx < trackStarts.count else { return }
@@ -2448,7 +2867,9 @@ final class PlaybackController: NSObject, ObservableObject {
     seekGeneration &+= 1
     let generation = seekGeneration
     pendingSeekTarget = g
-    if idx != currentTrackIndex {
+    if isCasting {
+      castSeek(to: g, trackIndex: idx, offset: offset, generation: generation)
+    } else if idx != currentTrackIndex {
       let wasPlaying = isPlaying
       // Synchron erfassen — ein `pause()` direkt nach dem Seek muss den verschobenen Ladevorgang stoppen.
       let playIntent = playIntentGeneration
@@ -2603,6 +3024,7 @@ final class PlaybackController: NSObject, ObservableObject {
   }
 
   private func flushSync(force: Bool) async {
+    guard hasStartPosition else { return }
     accumulateListenTime()
     let raw = pendingListenSeconds
     let tl = Int(floor(raw))
@@ -2612,15 +3034,24 @@ final class PlaybackController: NSObject, ObservableObject {
       if tl < 1, !force { return }
       pendingListenSeconds = max(0, raw - Double(tl))
       let generation = loadGeneration
+      let position = globalPosition
       do {
         try await client.syncPlaySession(
-          sessionId: sid, timeListened: max(0, tl), currentTime: globalPosition)
+          sessionId: sid, timeListened: max(0, tl), currentTime: position)
+        if generation == loadGeneration { lastSentPosition = position }
       } catch {
         // Inzwischen anderer Titel geladen: Zeit nicht dem neuen Titel gutschreiben, keine
         // Session-Recovery für ihn anstoßen (der Abriss hat die alte Session bereits final gesynct).
         guard generation == loadGeneration, playSessionId == sid else { return }
         if Self.isTransientNetworkError(error) {
           pendingListenSeconds += Double(tl)
+          // Nur im Speicher ginge die Zeit verloren, wenn iOS die App beendet.
+          if force || pendingListenSeconds >= 60, onUndeliveredListening != nil,
+            let snapshot = undeliveredSnapshot(seconds: consumePendingListenSeconds())
+          {
+            onUndeliveredListening?(snapshot, activeListeningScope)
+          }
+          onServerRequestFailed?()
           return
         }
         // Die Recovery schickt `tl` an die neue Session (oder legt es bei Misserfolg zurück) — nicht
@@ -2639,11 +3070,16 @@ final class PlaybackController: NSObject, ObservableObject {
       position: globalPosition,
       duration: totalDuration
     )
+    lastSentPosition = globalPosition
     await onLocalPlaybackWithoutSessionSync?(snapshot)
   }
 
   /// Keine neue Play-Session bei Netzwerkfehler — sonst wirkt die alte Server-Session „gelöscht“.
-  private static func isTransientNetworkError(_ error: Error) -> Bool {
+  static func isTransientNetworkError(_ error: Error) -> Bool {
+    // Der Proxy antwortet, Audiobookshelf dahinter nicht (Neustart, Update).
+    if case ABSAPIError.httpStatus(let code, _) = error, [502, 503, 504].contains(code) || (520...530).contains(code) {
+      return true
+    }
     let ns = error as NSError
     if ns.domain == NSURLErrorDomain {
       switch ns.code {
@@ -2721,6 +3157,7 @@ final class PlaybackController: NSObject, ObservableObject {
         return
       }
       playSessionId = session.id
+      rememberContentTypes(session)
       if undelivered > 0 {
         try await client.syncPlaySession(
           sessionId: session.id,
@@ -2730,6 +3167,11 @@ final class PlaybackController: NSObject, ObservableObject {
         undelivered = 0
       }
       guard generation == loadGeneration else { return }
+      if isCasting {
+        // Die Stream-Adressen der alten Session sind tot: Gerät mit der neuen laden.
+        if wantPlay, playIntent == playIntentGeneration { startCastLoad(at: resumeAt) }
+        return
+      }
       guard !isUsingLocalTrackFiles, !tracks.isEmpty else { return }
       currentTrackIndex = trackIndex(forGlobal: resumeAt)
       guard currentTrackIndex < trackStarts.count else { return }
@@ -2946,8 +3388,11 @@ final class PlaybackController: NSObject, ObservableObject {
   /// Offline-Modus: keine weiteren Play-Session- oder Cover-Requests.
   /// Vorher `flushPendingPlaySessionSync()` + `consumePendingListenSeconds()` — Session absichtlich offen lassen.
   func suspendServerNetworkingForOfflineMode() {
-    syncTask?.cancel()
-    syncTask = nil
+    // Bei Downloads weiterlaufen lassen: Der Takt sichert Position und Hörzeit auf dem Gerät.
+    if !isUsingLocalTrackFiles {
+      syncTask?.cancel()
+      syncTask = nil
+    }
     coverLoadTask?.cancel()
     coverLoadTask = nil
     playSessionId = nil
@@ -2974,6 +3419,100 @@ final class PlaybackController: NSObject, ObservableObject {
   /// Für `AppModel.syncOfflineProgressToServer`: offene Play-Session-Zeit an den Server schreiben.
   func flushPendingPlaySessionSync() async {
     await flushSync(force: true)
+  }
+
+  // MARK: Untertitel-Dateien
+
+  /// Untertitel-Datei zur laufenden Audiodatei vorhanden?
+  var currentSubtitleSource: SubtitleSource? {
+    guard let storageId = transcriptionStorageId, subtitles?.storageId == storageId,
+      currentTrackIndex < tracks.count
+    else { return nil }
+    return subtitles?.byTrackIndex[tracks[currentTrackIndex].index]
+  }
+
+  /// Mitlesen geht mit Untertitel-Datei immer, sonst per Texterkennung nur mit lokalen Audiodateien.
+  var canStartReadAlong: Bool {
+    currentSubtitleSource != nil || (liveTranscription.isReadAlongAvailable && isReadAlongDownloadReady)
+  }
+
+  func loadCurrentSubtitleWords() async -> [PlayerTranscriptTrackCache.Word] {
+    guard let source = currentSubtitleSource else { return [] }
+    return await loadWords(of: source)
+  }
+
+  func loadWords(of source: SubtitleSource) async -> [PlayerTranscriptTrackCache.Word] {
+    await source.loadWords(client: apiClient)
+  }
+
+  /// Sprünge zwischen Hörbuch und eBook brauchen Text: aus Untertitel-Dateien oder aus der Erkennung
+  /// lokaler Audiodateien.
+  var canMatchEbook: Bool { hasSubtitles || isReadAlongDownloadReady }
+
+  private var hasSubtitles: Bool {
+    guard let subtitles else { return false }
+    return subtitles.storageId == transcriptionStorageId && !subtitles.byTrackIndex.isEmpty
+  }
+
+  /// Wartet, bis feststeht, ob es Untertitel-Dateien gibt (Dateiliste vom Server).
+  func waitForSubtitles() async { await subtitlesTask?.value }
+
+  /// Alle Tracks mit ihrer Untertitel-Datei, falls vorhanden — Grundlage für den eBook-Abgleich.
+  var narrationTracks: [EbookNarrationTrack] {
+    guard activeBook != nil, tracks.count == trackStarts.count else { return [] }
+    let sources = hasSubtitles ? subtitles?.byTrackIndex ?? [:] : [:]
+    return tracks.enumerated().map { index, track in
+      EbookNarrationTrack(
+        index: index, globalOffset: trackStarts[index], duration: track.duration, subtitle: sources[track.index])
+    }
+  }
+
+  /// Anfang des laufenden Tracks in globaler Zeit und seine Position in der Trackliste.
+  var currentTranscriptionTrackPosition: (index: Int, offset: Double)? {
+    guard currentTrackIndex < trackStarts.count else { return nil }
+    return (currentTrackIndex, trackStarts[currentTrackIndex])
+  }
+
+  /// Der Hintergrund-Abgleich hat Untertitel-Dateien in den Download gelegt.
+  func subtitleFilesArrived(storageId: String) {
+    guard transcriptionStorageId == storageId, !hasSubtitles else { return }
+    refreshSubtitles()
+  }
+
+  /// Erst der Download-Ordner, sonst die Dateiliste vom Server.
+  private func refreshSubtitles() {
+    subtitlesTask?.cancel()
+    subtitles = nil
+    guard let book = activeBook, let storageId = transcriptionStorageId else { return }
+    let isPodcast = activePlaybackEpisodeId?.isEmpty == false
+    if let root = localRoot {
+      var local: [Int: SubtitleSource] = [:]
+      for track in tracks {
+        local[track.index] = SubtitleDownloads.existing(root: root, trackIndex: track.index)
+      }
+      if !local.isEmpty {
+        subtitles = SubtitleSet(storageId: storageId, byTrackIndex: local)
+        return
+      }
+    }
+    guard let client = apiClient else { return }
+    let playingTracks = tracks
+    // Beim Streamen frisch fragen: Der gespeicherte Titel kennt Dateien anderer Geräte noch nicht.
+    // Für Downloads holt sie der Abgleich im Hintergrund (`TranscriptSharing`).
+    let isStreaming = localRoot == nil
+    subtitlesTask = Task { [weak self] in
+      var detail = isStreaming ? try? await client.item(id: book.id, expanded: true) : nil
+      if detail == nil, !Task.isCancelled { detail = await SubtitleSource.detailWithFiles(client: client, book: book) }
+      guard let detail, !Task.isCancelled else { return }
+      // Tracks aus einem Download kennen ihren Dateinamen nicht, die Trackliste des Titels schon.
+      let serverTracks = isPodcast ? [] : detail.media.tracks ?? []
+      let known = Dictionary(serverTracks.map { ($0.index, $0) }, uniquingKeysWith: { first, _ in first })
+      let found = SubtitleSource.sources(
+        itemId: detail.id, files: detail.libraryFiles ?? [], tracks: playingTracks.map { known[$0.index] ?? $0 },
+        language: detail.media.metadata.language, isPodcast: isPodcast)
+      guard let self, self.transcriptionStorageId == storageId, !found.isEmpty else { return }
+      self.subtitles = SubtitleSet(storageId: storageId, byTrackIndex: found)
+    }
   }
 
   var transcriptionTrackKey: String {
@@ -3007,16 +3546,6 @@ final class PlaybackController: NSObject, ObservableObject {
     transcriptionLanguageOverride = language.isEmpty ? nil : language
   }
 
-  var hasNextTranscriptionTrack: Bool {
-    !tracks.isEmpty && currentTrackIndex + 1 < tracks.count
-  }
-
-  func transcriptionLocalStartSeconds(preRoll: Double) -> Double {
-    let offset = trackStarts[safe: currentTrackIndex] ?? 0
-    let playbackGlobal = liveGlobalPlaybackPosition
-    return max(0, playbackGlobal - preRoll - offset)
-  }
-
   /// AVPlayer-Zeit in `globalPosition` übernehmen (Read-Along nach Pause/Neustart).
   func syncGlobalPositionFromPlayer() {
     refreshGlobalFromPlayer()
@@ -3028,45 +3557,9 @@ final class PlaybackController: NSObject, ObservableObject {
     return tracks[currentTrackIndex].duration
   }
 
-  func transcriptionLocalPlaybackSeconds(trackGlobalOffset: Double) -> Double {
-    max(0, liveGlobalPlaybackPosition - trackGlobalOffset)
-  }
-
-  func makeTranscriptionAudioContext() async -> PlayerTranscriptionAudioContext? {
-    guard activeBook != nil, !tracks.isEmpty, currentTrackIndex < trackStarts.count else { return nil }
-    let offset = trackStarts[currentTrackIndex]
-    let trackIdx = tracks[currentTrackIndex].index
-    let placeholderLocale = Locale.current
-
-    if isUsingLocalTrackFiles, let root = localRoot {
-      let manifest = ABSDownloadManifest.load(from: root)
-      guard
-        let url = Self.resolvedLocalTrackURL(
-          root: root, trackIndex: trackIdx, manifest: manifest)
-      else { return nil }
-      return PlayerTranscriptionAudioContext(
-        assetURL: url,
-        streamAuthToken: nil,
-        trackGlobalOffset: offset,
-        locale: placeholderLocale,
-        trackIndex: currentTrackIndex
-      )
-    }
-
-    guard let client = apiClient, let sid = playSessionId else { return nil }
-    do {
-      let streamURL = try await client.publicStreamURL(sessionId: sid, trackIndex: trackIdx)
-      let token = await client.currentToken()
-      return PlayerTranscriptionAudioContext(
-        assetURL: streamURL,
-        streamAuthToken: token.isEmpty ? nil : token,
-        trackGlobalOffset: offset,
-        locale: placeholderLocale,
-        trackIndex: currentTrackIndex
-      )
-    } catch {
-      return nil
-    }
+  /// Lokale Audiodatei des laufenden Tracks für die Erkennung.
+  var currentTranscriptionSource: PlayerTranscriptTrackSource? {
+    localTranscriptionTrackSources().first { $0.trackIndex == currentTrackIndex }
   }
 
   /// Alle lokalen Tracks des aktiven Downloads — Grundlage für die Hintergrund-Vorproduktion
@@ -3091,35 +3584,6 @@ final class PlaybackController: NSObject, ObservableObject {
       )
     }
   }
-
-  func makeLocalTranscriptionAudioContexts(
-    overlapping globalRange: ClosedRange<Double>
-  ) -> [PlayerTranscriptionAudioContext] {
-    guard
-      activeBook != nil,
-      isUsingLocalTrackFiles,
-      let root = localRoot,
-      tracks.count == trackStarts.count
-    else { return [] }
-
-    let manifest = ABSDownloadManifest.load(from: root)
-    let locale = Locale.current
-    return tracks.enumerated().compactMap { index, track in
-      let start = trackStarts[index]
-      let end = start + track.duration
-      guard end >= globalRange.lowerBound, start <= globalRange.upperBound else { return nil }
-      guard let url = Self.resolvedLocalTrackURL(root: root, trackIndex: track.index, manifest: manifest) else {
-        return nil
-      }
-      return PlayerTranscriptionAudioContext(
-        assetURL: url,
-        streamAuthToken: nil,
-        trackGlobalOffset: start,
-        locale: locale,
-        trackIndex: index
-      )
-    }
-  }
 }
 
 private extension Array {
@@ -3129,8 +3593,323 @@ private extension Array {
   }
 }
 
-private extension AVURLAsset {
-  static func httpHeaderOptions(token: String, url: URL) -> [String: Any] {
-    AbstandHTTPSession.authorizedAssetHeaders(token: token, url: url)
+// MARK: - Chromecast
+
+extension PlaybackController {
+  /// Einmalig beim Start: Rückmeldungen des Cast-Geräts annehmen.
+  fileprivate func bindCast() {
+    cast.onConnected = { [weak self] in self?.castDidConnect() }
+    cast.onDisconnected = { [weak self] in self?.castDidDisconnect() }
+    cast.onStatus = { [weak self] in self?.castStatusDidChange() }
+  }
+
+  /// Das Gerät übernimmt an derselben Stelle; pausiert bleibt es still, bis „Play“ kommt.
+  private func castDidConnect() {
+    let position = playbackGlobalPosition()
+    accumulateListenTime()
+    playResumeTask?.cancel()
+    enginePauseRecheckTask?.cancel()
+    wasPlayingBeforeInterruption = false
+    isCasting = true
+    player?.pause()
+    player?.volume = 1
+    pendingSeekTarget = nil
+    globalPosition = position
+    castListenPosition = position
+    lastListenTick = Date()
+    isBuffering = false
+    castTickTask?.cancel()
+    castTickTask = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(500))
+        guard !Task.isCancelled, let self else { return }
+        if self.activeBook != nil { self.tick() }
+      }
+    }
+    DebugLogCollector.shared.log("cast connected playing=\(isPlaying)")
+    if isPlaying { startCastLoad(at: position) }
+  }
+
+  /// Getrennt (gewollt oder abgerissen): Hier geht es pausiert an derselben Stelle weiter.
+  private func castDidDisconnect() {
+    guard isCasting else { return }
+    accumulateListenTime()
+    let position = playbackGlobalPosition()
+    castTickTask?.cancel()
+    castTickTask = nil
+    castLoadGeneration &+= 1
+    isCastLoading = false
+    castTrackIndexes = [:]
+    isCasting = false
+    isBuffering = false
+    pendingSeekTarget = nil
+    globalPosition = position
+    lastListenTick = Date()
+    DebugLogCollector.shared.log("cast disconnected playing=\(isPlaying)")
+    guard activeBook != nil, !trackStarts.isEmpty else { return }
+    pause()
+    currentTrackIndex = trackIndex(forGlobal: position)
+    guard currentTrackIndex < trackStarts.count else { return }
+    let offset = max(0, position - trackStarts[currentTrackIndex])
+    prepareForTrackSwitch(keepsPlayingIntent: false)
+    Task { await loadCurrentTrack(play: false, localOffset: offset, pauseOnFailure: false) }
+  }
+
+  /// Titel wechselt oder wird geschlossen.
+  private func resetCastMedia() {
+    sessionContentTypes = [:]
+    guard isCasting else { return }
+    castLoadGeneration &+= 1
+    isCastLoading = false
+    castTrackIndexes = [:]
+    cast.stopMedia()
+  }
+
+  private func rememberContentTypes(_ session: ABSPlaySession) {
+    for track in session.audioTracks ?? [] {
+      if let type = track.mimeType { sessionContentTypes[track.index] = type }
+    }
+  }
+
+  private func castGlobalPosition() -> Double? {
+    guard !isCastLoading, pendingSeekTarget == nil, let local = cast.position,
+      let index = cast.url.flatMap({ castTrackIndexes[$0] }), index < trackStarts.count
+    else { return nil }
+    return globalTime(trackIndex: index, localSeconds: local)
+  }
+
+  /// Hörzeit folgt der Position des Geräts: So zählt auch, was lief, während iOS die App angehalten hatte.
+  private func accumulateCastListenTime() {
+    guard isPlaying else {
+      lastListenTick = Date()
+      castListenPosition = globalPosition
+      return
+    }
+    guard cast.isFresh, let position = castGlobalPosition() else { return }
+    let now = Date()
+    let heard = (position - castListenPosition) / Double(CastRules.speed(playbackRate))
+    if heard > 0 {
+      pendingListenSeconds += min(heard, now.timeIntervalSince(lastListenTick))
+    }
+    lastListenTick = now
+    castListenPosition = position
+  }
+
+  private func castPlay() {
+    if isCastLoading { return }
+    if cast.hasMedia, !castTrackIndexes.isEmpty {
+      cast.play()
+    } else {
+      startCastLoad(at: pendingSeekTarget ?? globalPosition)
+    }
+  }
+
+  private func castSeek(to position: Double, trackIndex index: Int, offset: Double, generation: Int) {
+    if index != currentTrackIndex {
+      currentTrackIndex = index
+      liveTranscription.notifyPlaybackTrackAdvanced()
+    }
+    accumulateCastListenTime()
+    castListenPosition = position
+    let playsIndex = cast.url.flatMap { castTrackIndexes[$0] }
+    if !isCastLoading, cast.hasMedia, playsIndex == index {
+      cast.seek(offset) { [weak self] ok in
+        guard let self, generation == self.seekGeneration else { return }
+        self.pendingSeekTarget = nil
+        guard !ok, self.isCasting, !self.cast.isResuming else { return }
+        if self.isPlaying { self.startCastLoad(at: position) } else { self.unloadCast() }
+      }
+    } else if isPlaying {
+      startCastLoad(at: position)
+    } else {
+      // Pausiert in eine andere Datei: erst beim nächsten Play laden.
+      unloadCast()
+      pendingSeekTarget = nil
+    }
+  }
+
+  private func unloadCast() {
+    castLoadGeneration &+= 1
+    isCastLoading = false
+    castTrackIndexes = [:]
+    cast.stopMedia()
+  }
+
+  private func startCastLoad(at position: Double) {
+    castLoadGeneration &+= 1
+    let generation = castLoadGeneration
+    isCastLoading = true
+    isBuffering = true
+    castTrackIndexes = [:]
+    globalPosition = position
+    castListenPosition = position
+    Task { await loadCast(at: position, generation: generation, isRetry: false) }
+  }
+
+  private func loadCast(at position: Double, generation: Int, isRetry: Bool) async {
+    guard let client = apiClient, let book = activeBook, !tracks.isEmpty else {
+      return castLoadFailed(generation, message: nil)
+    }
+    if playSessionId == nil {
+      // Geladener Titel ohne Server-Session: Das Gerät braucht eine, um vom Server zu streamen.
+      if let session = await startPlaySessionWithTimeout(
+        client: client, itemId: book.id, episodeId: activePlaybackEpisodeId)
+      {
+        guard generation == castLoadGeneration, playSessionId == nil else {
+          Task { try? await client.closePlaySession(sessionId: session.id) }
+          return
+        }
+        playSessionId = session.id
+        rememberContentTypes(session)
+      }
+    }
+    guard generation == castLoadGeneration else { return }
+    guard let sessionId = playSessionId else {
+      return castLoadFailed(
+        generation,
+        message: String(localized: "Your server can’t be reached. A Chromecast plays directly from the server."))
+    }
+    let first = trackIndex(forGlobal: position)
+    guard first < trackStarts.count else { return castLoadFailed(generation, message: nil) }
+    let artwork = await client.coverURL(itemId: book.id)
+    var list: [CastTrack] = []
+    var indexes: [String: Int] = [:]
+    for index in first..<min(tracks.count, first + CastRules.window) {
+      guard
+        let url = try? await client.publicStreamURL(sessionId: sessionId, trackIndex: tracks[index].index)
+      else { continue }
+      indexes[url.absoluteString] = index
+      list.append(
+        CastTrack(
+          url: url, contentType: sessionContentTypes[tracks[index].index] ?? "audio/mpeg",
+          title: book.displayTitle, artist: book.displayAuthors, artworkURL: artwork,
+          duration: tracks[index].duration))
+    }
+    guard generation == castLoadGeneration else { return }
+    if let url = list.first?.url,
+      AbstandCertificateStore.usesSelfSigned(url) || !AbstandCustomHeadersStore.headers(for: url).isEmpty
+    {
+      return castLoadFailed(
+        generation,
+        message: String(
+          localized: "A Chromecast can’t use servers with a self-signed certificate or custom headers."))
+    }
+    currentTrackIndex = first
+    castTrackIndexes = indexes
+    let rate = playbackRate
+    cast.load(list, at: max(0, position - trackStarts[first]), play: isPlaying, rate: rate) { [weak self] ok in
+      guard let self, generation == self.castLoadGeneration else { return }
+      guard ok else {
+        if isRetry || self.cast.isResuming {
+          self.castLoadFailed(
+            generation,
+            message: String(
+              localized: "The Chromecast couldn’t load this title. It must be able to reach your server itself."))
+          return
+        }
+        // Einmal mit frischer Session: Die alte kann auf dem Server abgelaufen sein.
+        self.playSessionId = nil
+        Task { await self.loadCast(at: position, generation: generation, isRetry: true) }
+        return
+      }
+      self.isCastLoading = false
+      self.pendingSeekTarget = nil
+      // Während des Ladens geändert: nachreichen.
+      if !self.isPlaying { self.cast.pause() }
+      if rate != self.playbackRate { self.cast.setRate(self.playbackRate) }
+      self.lastListenTick = Date()
+      self.updateNowPlaying()
+    }
+  }
+
+  private func castLoadFailed(_ generation: Int, message: String?) {
+    guard generation == castLoadGeneration else { return }
+    unloadCast()
+    isBuffering = false
+    pendingSeekTarget = nil
+    pause()
+    if let message { onCastError?(message) }
+  }
+
+  private func castStatusDidChange() {
+    guard isCasting, activeBook != nil, !isCastLoading, !castTrackIndexes.isEmpty else { return }
+    if let index = cast.url.flatMap({ castTrackIndexes[$0] }), index != currentTrackIndex,
+      pendingSeekTarget == nil
+    {
+      currentTrackIndex = index
+      liveTranscription.notifyPlaybackTrackAdvanced()
+    }
+    isBuffering = cast.phase == .loading || cast.phase == .buffering
+    switch cast.phase {
+    case .playing where !cast.hasPendingCommands && !isPlaying:
+      // Auf der Fernbedienung oder in einer anderen App gestartet.
+      isPlaying = true
+      lastListenTick = Date()
+      castListenPosition = castGlobalPosition() ?? globalPosition
+      resumeSleepTimerIfNeeded()
+      updateNowPlaying()
+    case .paused where !cast.hasPendingCommands && isPlaying:
+      stopCastPlayback()
+    case .finished:
+      castWindowFinished()
+    case .stopped, .failed:
+      castStoppedByDevice()
+    default:
+      break
+    }
+    reconcileSleepTimerAfterBackground()
+  }
+
+  private func stopCastPlayback() {
+    accumulateListenTime()
+    if let g = castGlobalPosition() { globalPosition = g }
+    isPlaying = false
+    pauseSleepTimer()
+    updateNowPlaying()
+    Task { await flushSync(force: true) }
+  }
+
+  /// Alle geladenen Spuren sind durch: nächster Abschnitt oder Ende des Titels.
+  private func castWindowFinished() {
+    let last = castTrackIndexes.values.max() ?? currentTrackIndex
+    guard last < trackStarts.count else { return }
+    let end = trackStarts[last] + tracks[last].duration
+    if isPlaying {
+      let heard = max(0, end - castListenPosition) / Double(CastRules.speed(playbackRate))
+      pendingListenSeconds += min(heard, Date().timeIntervalSince(lastListenTick))
+      lastListenTick = Date()
+    }
+    castTrackIndexes = [:]
+    guard last + 1 < tracks.count else {
+      currentTrackIndex = last
+      globalPosition = totalDuration
+      castListenPosition = totalDuration
+      updateChapterUI(global: globalPosition)
+      pause()
+      if activePlaybackEpisodeId == nil {
+        onAudiobookPlaybackCompleted?()
+      } else {
+        onPodcastEpisodePlaybackCompleted?()
+      }
+      return
+    }
+    currentTrackIndex = last + 1
+    globalPosition = trackStarts[last + 1]
+    castListenPosition = globalPosition
+    if isPlaying { startCastLoad(at: globalPosition) }
+  }
+
+  /// Von außen beendet oder ersetzt: pausiert stehen bleiben, das nächste Play lädt neu.
+  private func castStoppedByDevice() {
+    let last = castTrackIndexes.values.max() ?? currentTrackIndex
+    if cast.phase == .stopped, isPlaying, last < trackStarts.count {
+      // Titel lief zu Ende, während iOS die App angehalten hatte.
+      let end = trackStarts[last] + tracks[last].duration
+      let possible = Date().timeIntervalSince(lastListenTick) * Double(CastRules.speed(playbackRate))
+      let remaining = end - castListenPosition
+      if possible > 30, remaining <= possible { return castWindowFinished() }
+    }
+    castTrackIndexes = [:]
+    if isPlaying { stopCastPlayback() }
   }
 }

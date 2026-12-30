@@ -19,14 +19,14 @@ enum LibraryRowLiveState {
 
   static func ebookProgressLabel(for fraction: Double?) -> String? {
     guard let f = fraction, f < 0.995 else { return nil }
-    return "\(Int((f * 100).rounded()))% read"
+    return String(localized: "\(Int((f * 100).rounded()))% read")
   }
 
   static func ebookOpenPillCaption(for fraction: Double?) -> String {
-    guard let f = fraction else { return "Read" }
-    if f >= 0.995 { return "Finished" }
-    if f > 0.005 { return "Continue reading" }
-    return "Read"
+    guard let f = fraction else { return String(localized: "Read") }
+    if f >= 0.995 { return String(localized: "Finished") }
+    if f > 0.005 { return String(localized: "Continue reading") }
+    return String(localized: "Read")
   }
 
   static func progressMateriallyEqual(_ lhs: ABSUserMediaProgress?, _ rhs: ABSUserMediaProgress?) -> Bool {

@@ -101,9 +101,11 @@ enum BookChapterPlayState {
   case inProgress
   case completed
 
-  static func resolve(chapter: ABSChapter, progress: ABSUserMediaProgress?) -> BookChapterPlayState {
-    if progress?.isFinished == true { return .completed }
-    let t = progress?.currentTime ?? 0
+  static func resolve(
+    chapter: ABSChapter, progress: ABSUserMediaProgress?, position: Double?
+  ) -> BookChapterPlayState {
+    if position == nil, progress?.isFinished == true { return .completed }
+    let t = position ?? progress?.currentTime ?? 0
     let eps = 0.75
     if t + eps >= chapter.end { return .completed }
     if t + eps >= chapter.start { return .inProgress }
@@ -193,6 +195,8 @@ struct BookChapterListView: View {
   @Environment(\.appearanceThemeRevision) private var themeRevision
   let book: ABSBook
   let progress: ABSUserMediaProgress?
+  /// Läuft der Titel gerade, zählt die Hörposition; der gespeicherte Fortschritt hinkt hinterher.
+  let position: Double?
   let onPlayChapter: (ABSChapter) -> Void
 
   var body: some View {
@@ -201,13 +205,14 @@ struct BookChapterListView: View {
     let chapters = (book.media.chapters ?? []).sorted { $0.start < $1.start }
     Group {
       if chapters.isEmpty {
-        AbstandSectionEmptyState(text: "No chapters available.")
+        AbstandSectionEmptyState(text: String(localized: "No chapters available."))
       } else {
         VStack(alignment: .leading, spacing: 0) {
           ForEach(Array(chapters.enumerated()), id: \.element.id) { idx, chapter in
             BookChapterRowView(
               chapter: chapter,
-              playState: BookChapterPlayState.resolve(chapter: chapter, progress: progress)
+              playState: BookChapterPlayState.resolve(
+                chapter: chapter, progress: progress, position: position)
             ) {
               onPlayChapter(chapter)
             }

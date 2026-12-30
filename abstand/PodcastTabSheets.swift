@@ -37,6 +37,13 @@ private enum PodcastAddSource: String, CaseIterable, Identifiable {
   case charts = "Charts"
 
   var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .search: String(localized: "Search")
+    case .charts: String(localized: "Charts")
+    }
+  }
 }
 
 struct PodcastAddFromSearchView: View {
@@ -51,7 +58,7 @@ struct PodcastAddFromSearchView: View {
     VStack(spacing: 0) {
       Picker("Source", selection: $source) {
         ForEach(PodcastAddSource.allCases) { s in
-          Text(s.rawValue).tag(s)
+          Text(s.title).tag(s)
         }
       }
       .pickerStyle(.segmented)
@@ -364,7 +371,7 @@ private struct PodcastDirectoryHitRow: View {
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
     if !genres.isEmpty { parts.append(genres.prefix(2).joined(separator: " · ")) }
-    if hit.explicit == true { parts.append("Explicit") }
+    if hit.explicit == true { parts.append(String(localized: "Explicit")) }
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 

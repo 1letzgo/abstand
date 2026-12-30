@@ -18,6 +18,8 @@ struct MainRootView: View {
   @State private var podcastsRelayoutEpoch = 0
   /// Eine Destination am Katalog-Stack — nicht pro Lazy-Zeile (`isPresented` kommt dort oft nicht an).
   @State private var podcastDetailEpisode: ABSPodcastEpisodeListItem?
+  @State private var booksPlaylistNav: PlaylistNav?
+  @State private var podcastPlaylistNav: PlaylistNav?
 
   var body: some View {
     let _ = model.appearanceThemeRevision
@@ -134,6 +136,8 @@ struct MainRootView: View {
       ebooksLibraryToolbarState.resetForAccountSwitch()
       podcastCatalogToolbarState.resetForAccountSwitch()
       podcastDetailEpisode = nil
+      booksPlaylistNav = nil
+      podcastPlaylistNav = nil
     }
     .onReceive(model.nowPlayingSheetDismissCompleted) { _ in
       // UIKit-Overlay-Dismiss kann die Katalog-ScrollViews aus dem Layout bringen. Erst **nach**
@@ -185,7 +189,7 @@ struct MainRootView: View {
 
   private var onlineTabView: some View {
     TabView(selection: $model.mainTab) {
-      Tab(AppModel.MainTab.start.rawValue, systemImage: "house.fill", value: AppModel.MainTab.start) {
+      Tab(AppModel.MainTab.start.title, systemImage: "house.fill", value: AppModel.MainTab.start) {
         HomeTabRootView()
           .id("abstand-home-tab-root-\(model.accountSessionEpoch)")
       }
@@ -193,7 +197,7 @@ struct MainRootView: View {
       // Sichtbarkeit folgt Settings (Library != None). Während Bootstrap gecachte Flags nutzen,
       // damit die TabView-Struktur nicht mitten im Start umgebaut wird.
       if model.showAudiobooksTab {
-        Tab(AppModel.MainTab.library.rawValue, systemImage: "books.vertical", value: AppModel.MainTab.library) {
+        Tab(AppModel.MainTab.library.title, systemImage: "books.vertical", value: AppModel.MainTab.library) {
           lazyTabContent(.library) {
             if model.selectedBooksLibrary != nil {
               libraryTabRoot
@@ -206,7 +210,7 @@ struct MainRootView: View {
 
       // Eigene eBook-Primary (Settings „Primary eBook library“) — „None“ blendet den Tab aus.
       if model.showEbooksTab {
-        Tab(AppModel.MainTab.ebooks.rawValue, systemImage: "book.closed", value: AppModel.MainTab.ebooks) {
+        Tab(AppModel.MainTab.ebooks.title, systemImage: "book.closed", value: AppModel.MainTab.ebooks) {
           lazyTabContent(.ebooks) {
             if model.selectedEbooksLibrary != nil {
               ebooksTabRoot
@@ -218,7 +222,7 @@ struct MainRootView: View {
       }
 
       if model.showPodcastsTab {
-        Tab(AppModel.MainTab.podcasts.rawValue, systemImage: "mic.fill", value: AppModel.MainTab.podcasts) {
+        Tab(AppModel.MainTab.podcasts.title, systemImage: "mic.fill", value: AppModel.MainTab.podcasts) {
           lazyTabContent(.podcasts) {
             if model.selectedPodcastLibrary != nil {
               podcastsTabRoot
@@ -233,7 +237,7 @@ struct MainRootView: View {
       // Tabbar und morpht das Icon beim Aktivieren in ein Suchfeld (Liquid Glass).
       // `.searchable` liegt lokal auf SearchTabRootView, damit das Feld NUR hier erscheint.
       Tab(
-        AppModel.MainTab.search.rawValue, systemImage: "magnifyingglass",
+        AppModel.MainTab.search.title, systemImage: "magnifyingglass",
         value: AppModel.MainTab.search, role: .search
       ) {
         lazyTabContent(.search) {
@@ -272,7 +276,10 @@ struct MainRootView: View {
   private var libraryTabRoot: some View {
     BooksLibraryTabShell(
       toolbarState: booksLibraryToolbarState,
-      catalog: { booksCatalogScrollView }
+      catalog: {
+        booksCatalogScrollView
+          .navigationDestination(item: $booksPlaylistNav) { PlaylistDetailView(nav: $0) }
+      }
     )
     .id("books-library-tab-\(model.accountSessionEpoch)")
     .onAppear { booksLibraryToolbarState.attach(model) }
@@ -322,8 +329,8 @@ struct MainRootView: View {
           model.selectBooksBrowseSection(section)
         }
       },
-      secondaryAccessibilityLabel: "Browse",
-      secondaryAccessibilityHint: "Chooses which catalog section to browse"
+      secondaryAccessibilityLabel: String(localized: "Browse"),
+      secondaryAccessibilityHint: String(localized: "Chooses which catalog section to browse")
     )
   }
 
@@ -349,6 +356,14 @@ struct MainRootView: View {
       booksBrowseSeriesListBody
     case .collections:
       booksBrowseCollectionsListBody
+    case .playlists:
+      PlaylistsBrowseSection(
+        store: model.playlists,
+        libraryId: (model.focusedBooksLibrary ?? model.selectedBooksLibrary)?.id,
+        isActive: model.booksBrowseSection == .playlists,
+        countsEpisodes: false,
+        onOpen: { booksPlaylistNav = $0 }
+      )
     case .genres:
       booksBrowseGenresListBody
     case .tags:
@@ -370,7 +385,7 @@ struct MainRootView: View {
       } else if rows.isEmpty {
         // Empty-State (wie eBooks/Podcasts) — verhindert den „weißen" View, wenn die Liste
         // nach Filterwechsel, „Mark as finished" oder Progress-Sync leer wird.
-        AbstandSectionEmptyState(text: "No books match the current filter.")
+        AbstandSectionEmptyState(text: String(localized: "No books match the current filter."))
       } else if model.libraryBookCardStyle.usesMultiColumnGrid {
         libraryHeroMultiColumnBookRows(books: rows)
       } else {
@@ -449,8 +464,8 @@ struct MainRootView: View {
           ebooksBrowseSection = section
         }
       },
-      secondaryAccessibilityLabel: "Browse",
-      secondaryAccessibilityHint: "Chooses which eBook list to browse"
+      secondaryAccessibilityLabel: String(localized: "Browse"),
+      secondaryAccessibilityHint: String(localized: "Chooses which eBook list to browse")
     )
   }
 
@@ -473,17 +488,17 @@ struct MainRootView: View {
   private func ebooksEmptyStateText(for section: EbooksBrowseSection) -> String {
     if model.ebookCatalogQuickFilter != nil {
       return section == .ebooks
-        ? "No eBooks match the current filter."
-        : "No audiobooks with an eBook match the current filter."
+        ? String(localized: "No eBooks match the current filter.")
+        : String(localized: "No audiobooks with an eBook match the current filter.")
     }
     if model.offlineHomeUIActive {
       return section == .ebooks
-        ? "No downloaded eBooks."
-        : "No downloaded eBooks that belong to an audiobook."
+        ? String(localized: "No downloaded eBooks.")
+        : String(localized: "No downloaded eBooks that belong to an audiobook.")
     }
     return section == .ebooks
-      ? "No eBooks in this library."
-      : "No audiobooks with an eBook in this library."
+      ? String(localized: "No eBooks in this library.")
+      : String(localized: "No audiobooks with an eBook in this library.")
   }
 
   @ViewBuilder
@@ -543,7 +558,7 @@ struct MainRootView: View {
     return HStack(spacing: AppTheme.Layout.withinSectionSpacing) {
       Image(systemName: "line.3.horizontal.decrease.circle")
         .foregroundStyle(palette.textSecondary)
-      Text(model.activeLibraryFilterSummary ?? "Library filtered")
+      Text(model.activeLibraryFilterSummary ?? String(localized: "Library filtered"))
         .font(.body)
         .foregroundStyle(palette.textPrimary)
         .lineLimit(2)
@@ -566,6 +581,7 @@ struct MainRootView: View {
         .navigationDestination(item: $podcastDetailEpisode) { episode in
           PodcastEpisodeDetailView(episode: episode)
         }
+        .navigationDestination(item: $podcastPlaylistNav) { PlaylistDetailView(nav: $0) }
     }
     .id("podcast-catalog-tab-\(model.accountSessionEpoch)")
     .onAppear { podcastCatalogToolbarState.attach(model) }
@@ -576,7 +592,8 @@ struct MainRootView: View {
   private static let podcastCatalogSearchSectionId = PodcastCatalogStripSection.search
 
   private var podcastCatalogScrollSectionIDs: [String] {
-    [Self.podcastCatalogNewSectionId] + model.podcastShows.map(\.id)
+    [Self.podcastCatalogNewSectionId, PodcastCatalogStripSection.playlists]
+      + model.podcastShows.map(\.id)
   }
 
   private var podcastCatalogScrollSelection: String {
@@ -600,7 +617,17 @@ struct MainRootView: View {
     ) {
       podcastShowsDockStrip
     } sectionBody: { sectionId in
-      podcastCatalogSectionScrollContent(showId: podcastCatalogShowId(forSectionId: sectionId))
+      if sectionId == PodcastCatalogStripSection.playlists {
+        PlaylistsBrowseSection(
+          store: model.playlists,
+          libraryId: (model.focusedPodcastLibrary ?? model.selectedPodcastLibrary)?.id,
+          isActive: model.podcastCatalogStripSectionId == PodcastCatalogStripSection.playlists,
+          countsEpisodes: true,
+          onOpen: { podcastPlaylistNav = $0 }
+        )
+      } else {
+        podcastCatalogSectionScrollContent(showId: podcastCatalogShowId(forSectionId: sectionId))
+      }
     }
   }
 
@@ -613,8 +640,13 @@ struct MainRootView: View {
     [
       AbstandBrowseStripItem(
         id: Self.podcastCatalogNewSectionId,
-        label: "New",
+        label: String(localized: "New"),
         systemImage: "square.grid.2x2"
+      ),
+      AbstandBrowseStripItem(
+        id: PodcastCatalogStripSection.playlists,
+        label: BooksBrowseSection.playlists.title,
+        systemImage: BooksBrowseSection.playlists.systemImage
       ),
     ] + model.podcastShows.map { show in
       AbstandBrowseStripItem(
@@ -651,23 +683,27 @@ struct MainRootView: View {
         if id == Self.podcastCatalogNewSectionId {
           model.podcastCatalogStripSectionId = id
           Task { await model.selectPodcastShowFilter(nil) }
+        } else if id == PodcastCatalogStripSection.playlists {
+          // Setzt die Leiste auf „New“ zurück — darum die Auswahl danach.
+          model.applyPodcastShowFilterSelection(nil)
+          model.podcastCatalogStripSectionId = id
         } else {
           model.podcastCatalogStripSectionId = id
           model.applyPodcastShowFilterSelection(id)
           Task { await model.loadPodcastEpisodesForShowLibraryItem(id) }
         }
       },
-      secondaryAccessibilityLabel: "Shows",
-      secondaryAccessibilityHint: "Chooses which podcast show to browse"
+      secondaryAccessibilityLabel: String(localized: "Shows"),
+      secondaryAccessibilityHint: String(localized: "Chooses which podcast show to browse")
     )
   }
 
   /// Titel über der Folgenliste im Podcast-Tab.
   private func podcastCatalogSectionTitle(showId: String?) -> String {
-    guard let showId else { return "New episodes" }
+    guard let showId else { return String(localized: "New episodes") }
     let show = model.podcastShows.first { $0.id == showId }
     let title = show?.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    return title.isEmpty ? "Episodes" : title
+    return title.isEmpty ? String(localized: "Episodes") : title
   }
 
   @ViewBuilder
@@ -697,10 +733,10 @@ struct MainRootView: View {
       } else if episodes.isEmpty {
         // Leerzustand — Bibliothek hat keine Folgen für diese Sendung bzw. der Feed ist leer.
         if isShowPane {
-          AbstandSectionEmptyState(text: "No episodes in the library for this show.")
+          AbstandSectionEmptyState(text: String(localized: "No episodes in the library for this show."))
         } else {
           AbstandSectionEmptyState(
-            text: "No episodes in the list. Pull to refresh or check your network."
+            text: String(localized: "No episodes in the list. Pull to refresh or check your network.")
           )
         }
       }

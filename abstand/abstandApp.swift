@@ -5,6 +5,7 @@ import os
 
 @main
 struct abstandApp: App {
+  @UIApplicationDelegateAdaptor(AbstandAppDelegate.self) private var appDelegate
   @StateObject private var model = AppModel.shared
 
   init() {
@@ -16,6 +17,18 @@ struct abstandApp: App {
     // Zwischendateien abgebrochener Downloads (CFNetworkDownload_*.tmp) wegräumen.
     Task.detached(priority: .background) { LocalStoreMaintenance.removeStaleDownloadTempFiles() }
     TipStore.shared.startTransactionListener()
+    // Geändertes Server-Zertifikat: nachfragen; nach „Trust new certificate“ direkt neu verbinden.
+    ServerCertificateAlertPresenter.shared.start {
+      Task { @MainActor in
+        await AppModel.shared.probeServerConnection()
+        AppModel.shared.resumeUnfinishedDownloads(ignoringCooldown: true)
+      }
+    }
+    // Reste von Downloads, die niemand mehr fortsetzen kann.
+    let unfinished = Set(UnfinishedDownload.load().map(\.storageItemId))
+    Task.detached(priority: .background) {
+      await AudioFileDownloader.shared.discardOrphans(keeping: unfinished)
+    }
   }
 
   var body: some Scene {
@@ -24,6 +37,59 @@ struct abstandApp: App {
         .environmentObject(model)
         .environmentObject(model.player)
     }
+    .commands { PlaybackCommands(player: model.player) }
+  }
+}
+
+/// Tastatur am iPad: Menü „Playback“. Bewusst ohne nackte Leertaste — die gehört Textfeldern.
+private struct PlaybackCommands: Commands {
+  let player: PlaybackController
+
+  var body: some Commands {
+    CommandMenu("Playback") {
+      Button("Play or pause") { perform { $0.togglePlayPause() } }
+        .keyboardShortcut("p", modifiers: .command)
+      Button("Skip backward") { perform { $0.skip(seconds: -Double($0.skipBackwardSeconds)) } }
+        .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+      Button("Skip forward") { perform { $0.skip(seconds: Double($0.skipForwardSeconds)) } }
+        .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+      Divider()
+      Button("Previous chapter") { perform { $0.skipToPreviousChapter() } }
+        .keyboardShortcut(.leftArrow, modifiers: [.command, .option, .shift])
+      Button("Next chapter") { perform { $0.skipToNextChapter() } }
+        .keyboardShortcut(.rightArrow, modifiers: [.command, .option, .shift])
+    }
+  }
+
+  /// Die Menüpunkte bleiben immer aktiv: Sperren würde das Menü bei jedem Player-Takt neu bauen.
+  private func perform(_ action: (PlaybackController) -> Void) {
+    guard player.activeBook != nil else { return }
+    action(player)
+  }
+}
+
+/// Nur für Ereignisse, die SwiftUI nicht kennt: fertige Hintergrund-Downloads und Anfragen der Uhr.
+final class AbstandAppDelegate: NSObject, UIApplicationDelegate {
+  func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+  ) -> Bool {
+    WatchBridge.shared.start()
+    return true
+  }
+
+  func application(
+    _ application: UIApplication,
+    handleEventsForBackgroundURLSession identifier: String,
+    completionHandler: @escaping () -> Void
+  ) {
+    guard identifier == AudioFileDownloader.backgroundSessionIdentifier else {
+      completionHandler()
+      return
+    }
+    nonisolated(unsafe) let completion = completionHandler
+    AudioFileDownloader.shared.setBackgroundEventsCompletion { completion() }
+    AppModel.shared.finishBackgroundDownloads()
   }
 }
 
@@ -95,6 +161,10 @@ private struct AppRootContainer: View {
         "scenePhase -> \(phase) isPlaying=\(model.player.isPlaying) lowPower=\(ProcessInfo.processInfo.isLowPowerModeEnabled)"
       )
       if phase == .active {
+        model.recheckServerAddress()
+        model.checkServerNow()
+        // Galt er als erreichbar, kann er inzwischen weg sein; Liegengebliebenes gleich mit nachreichen.
+        model.verifyServerReachable()
         model.player.handleReturnToForeground()
         // Self-Heal: Podcast-Liste nachladen, falls während Sperre eine Folge beendet wurde
         // (oder die Liste leer gefallen ist), sonst bleibt der "New"-Bereich leer.
@@ -106,6 +176,8 @@ private struct AppRootContainer: View {
         model.transcriptPrefetcher.scheduleIfNeeded()
         // Offline gesetzte Lesezeichen: Server kann ohne Netz-Wechsel wieder da sein (Server war nur aus).
         model.schedulePendingBookmarkFlushIfNeeded()
+        // Unterbrochene Downloads fortsetzen.
+        model.resumeUnfinishedDownloads()
       } else if phase == .background {
         // Nur Teleprompter beenden. Die Audio-Session bleibt unangetastet — iOS hält die
         // laufende Wiedergabe über `.playback` + `audio`-Background-Mode selbst am Leben.
@@ -117,11 +189,26 @@ private struct AppRootContainer: View {
         model.transcriptPrefetcher.scheduleBackgroundProcessingIfNeeded()
       }
     }
+    .sheet(isPresented: sessionReauthPresented) {
+      SessionReauthSheet()
+        .environmentObject(model)
+        .environment(\.appearanceThemeRevision, model.appearanceThemeRevision)
+        .tint(model.appearanceAccentColor)
+        .themeAccentFromAppModel(model)
+    }
     .alert("Connecting ABS Server", isPresented: serverConnectionAlertPresented) {
       Button("Go offline") {
         model.goOfflineDuringBootstrap()
       }
     }
+  }
+
+  /// „Not now“/Wischen schließt nur das Sheet — die Session bleibt als abgelaufen markiert (Settings).
+  private var sessionReauthPresented: Binding<Bool> {
+    Binding(
+      get: { model.showsSessionReauthSheet },
+      set: { if !$0 { model.sessionReauthRequested = false } }
+    )
   }
 
   /// Nur lesbar — Schließen über Bootstrap-Ende oder „Go offline“.

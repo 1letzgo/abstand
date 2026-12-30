@@ -21,7 +21,7 @@ extension AppModel {
 
   func podcastDirectoryPreviewError(for hit: ABSPodcastDirectorySearchHit) -> String? {
     guard let key = podcastDirectoryPreviewKey(for: hit) else {
-      return "This result has no RSS feed URL, so its episodes cannot be loaded."
+      return String(localized: "This result has no RSS feed URL, so its episodes cannot be loaded.")
     }
     return podcastDirectoryPreviewErrorByFeedURL[key]
   }
@@ -95,7 +95,7 @@ extension AppModel {
     guard let show = podcastLibraryShowMatchingDirectoryHit(hit) else { return false }
     guard let c = client else { return false }
     guard isNetworkReachable else {
-      errorMessage = "No network connection."
+      errorMessage = String(localized: "No network connection.")
       return false
     }
     guard !podcastDirectoryEpisodeDownloadInProgressKeys.contains(key) else { return false }
@@ -135,7 +135,7 @@ extension AppModel {
     guard !podcastDirectoryPreviewLoadingFeedURLs.contains(key) else { return }
     guard let c = client else { return }
     guard isNetworkReachable else {
-      podcastDirectoryPreviewErrorByFeedURL[key] = "No network connection."
+      podcastDirectoryPreviewErrorByFeedURL[key] = String(localized: "No network connection.")
       return
     }
 

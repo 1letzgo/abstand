@@ -75,7 +75,7 @@ struct PodcastRssFeedDraftRow: View {
               .truncationMode(.tail)
               .minimumScaleFactor(0.85)
               .fixedSize(horizontal: false, vertical: true)
-            LibraryRowCollapsedMetaLine(label: "Show", value: showTitle)
+            LibraryRowCollapsedMetaLine(label: String(localized: "Show"), value: showTitle)
             Spacer(minLength: 0)
             HStack(spacing: AppTheme.Layout.inlineSpacing) {
               Text(publishedCaption)
@@ -93,13 +93,13 @@ struct PodcastRssFeedDraftRow: View {
     }
     .abstandThemeRefresh()
     .alert(
-      "Delete episode?",
+      "Remove episode?",
       isPresented: Binding(
         get: { deleteEpisodeConfirmation != nil },
         set: { if !$0 { deleteEpisodeConfirmation = nil } }
       )
     ) {
-      Button("Delete", role: .destructive) {
+      Button("Remove", role: .destructive) {
         if let episode = deleteEpisodeConfirmation, let sid = showId {
           Task { await model.deletePodcastEpisodeFromLibrary(showLibraryItemId: sid, episode: episode) }
         }
@@ -110,7 +110,7 @@ struct PodcastRssFeedDraftRow: View {
       }
     } message: {
       if let episode = deleteEpisodeConfirmation {
-        Text("\"\(episode.episodeTitle)\" will be removed from the server library.")
+        Text(PodcastEpisodeRemovalText.message(for: episode.episodeTitle))
       }
     }
   }
@@ -129,7 +129,7 @@ struct PodcastRssFeedDraftRow: View {
       .buttonStyle(.plain)
       .frame(minWidth: AppTheme.Layout.metaValueColumnMinWidth, alignment: .trailing)
       .disabled(!model.isNetworkReachable)
-      .accessibilityLabel("Delete episode from library")
+      .accessibilityLabel("Remove episode from library")
     } else if inLibrary {
       // Einheitlich mit den Podcast-Screens: Häkchen + „In library“, beides in Akzentfarbe.
       HStack(spacing: AppTheme.Layout.tightSpacing) {
@@ -194,7 +194,7 @@ private struct BookCollapsedAuthorLine: View {
       return book.displayAuthorsCardLine
     }()
     .trimmingCharacters(in: .whitespacesAndNewlines)
-    LibraryRowCollapsedMetaLine(label: "Author", value: line.isEmpty || line == "—" ? "—" : line)
+    LibraryRowCollapsedMetaLine(label: String(localized: "Author"), value: line.isEmpty || line == "—" ? "—" : line)
   }
 }
 
@@ -244,7 +244,7 @@ private struct PodcastEpisodeCollapsedShowLine: View {
   let episode: ABSPodcastEpisodeListItem
 
   var body: some View {
-    LibraryRowCollapsedMetaLine(label: "Show", value: episode.showTitle)
+    LibraryRowCollapsedMetaLine(label: String(localized: "Show"), value: episode.showTitle)
   }
 }
 
@@ -630,6 +630,11 @@ struct LibraryPodcastListCard: View {
   }
 
   var body: some View {
+    card.upNextContextMenu(episode: episode)
+  }
+
+  @ViewBuilder
+  private var card: some View {
     if usesHeroCoverStyle {
       LibraryHeroPodcastEpisodeCard(
         episode: episode,
@@ -829,7 +834,7 @@ private struct LibraryHeroPodcastEpisodeCard: View {
       // Wie Continue Listening: Dauer als Play-Pille → Play↔Pause wie Detail.
       ContinueListeningHeroTextBlock(
         title: episode.episodeTitle,
-        detailLabel: "Show",
+        detailLabel: String(localized: "Show"),
         detailValue: showLine,
         horizontalInset: coverInset,
         onTitleTap: { if opensDetailOnTap { openEpisodeDetail() } }
@@ -990,7 +995,7 @@ struct ContinueListeningHeroBookCard: View {
 
       ContinueListeningHeroTextBlock(
         title: book.displayTitle,
-        detailLabel: "Author",
+        detailLabel: String(localized: "Author"),
         detailValue: continueHeroAuthorSingleLine(for: book),
         horizontalInset: coverInset,
         onTitleTap: { showDetail = true },
@@ -1032,6 +1037,7 @@ struct ContinueListeningHeroBookCard: View {
       coverTint = tintSource.seed(model: model) ?? coverTint
       if let loaded = await tintSource.load(model: model) { coverTint = loaded }
     }
+    .upNextContextMenu(book: book)
     .navigationDestination(isPresented: $showDetail) {
       BookDetailView(bookId: book.id)
     }
@@ -1178,7 +1184,7 @@ struct ContinueListeningHeroPodcastCard: View {
 
       ContinueListeningHeroTextBlock(
         title: episode.episodeTitle,
-        detailLabel: "Show",
+        detailLabel: String(localized: "Show"),
         detailValue: {
           let s = episode.showTitle.trimmingCharacters(in: .whitespacesAndNewlines)
           return s.isEmpty ? "—" : s
@@ -1223,6 +1229,7 @@ struct ContinueListeningHeroPodcastCard: View {
       coverTint = tintSource.seed(model: model) ?? coverTint
       if let loaded = await tintSource.load(model: model) { coverTint = loaded }
     }
+    .upNextContextMenu(episode: episode)
     .navigationDestination(isPresented: $showDetail) {
       PodcastEpisodeDetailView(episode: episode)
     }
@@ -1249,6 +1256,13 @@ struct FacetBrowseTileCard: View {
   let kind: BooksBrowseSection
   let title: String
   let count: Int?
+  /// Podcast-Playlists zählen Folgen statt Bücher.
+  var countsEpisodes = false
+
+  private var countNoun: String {
+    let one = count == 1
+    return countsEpisodes ? (one ? String(localized: "episode") : String(localized: "episodes")) : (one ? String(localized: "book") : String(localized: "books"))
+  }
 
   var body: some View {
     let _ = themeRevision
@@ -1256,6 +1270,7 @@ struct FacetBrowseTileCard: View {
       palette: AppTheme.palette,
       title: title,
       count: count,
+      countNoun: countNoun,
       accessibilityLabel: facetBrowseTileAccessibilityLabel
     ) {
       facetBrowseTileLeadingIcon(systemImage: kind.systemImage)
@@ -1264,9 +1279,9 @@ struct FacetBrowseTileCard: View {
 
   private var facetBrowseTileAccessibilityLabel: String {
     if let c = count, c > 0 {
-      return "\(kind.rawValue): \(title), \(c) books"
+      return "\(kind.title): \(title), \(c) \(countNoun)"
     }
-    return "\(kind.rawValue): \(title)"
+    return "\(kind.title): \(title)"
   }
 }
 
@@ -1275,6 +1290,7 @@ private func facetBrowseTileCardChrome<Leading: View>(
   palette: AppColorPalette,
   title: String,
   count: Int?,
+  countNoun: String,
   accessibilityLabel: String,
   @ViewBuilder leading: () -> Leading
 ) -> some View {
@@ -1312,7 +1328,7 @@ private func facetBrowseTileCardChrome<Leading: View>(
   .overlay(alignment: .topTrailing) {
     if let c = count, c > 0 {
       ContinueListeningHeroCoverPill {
-        Text("\(c) Books")
+        Text("\(c) \(countNoun)")
           .font(.caption2.weight(.semibold))
           .monospacedDigit()
           // Bewusst Weiß statt Palette: liegt auf der dunklen Pill-Kapsel (`coverPlayBadgeBackground`), nicht auf Kartenfläche.
@@ -1472,7 +1488,7 @@ struct BrowseEntityRowCard: View {
             .minimumScaleFactor(0.85)
             .fixedSize(horizontal: false, vertical: true)
           if let authorLine {
-            LibraryRowCollapsedMetaLine(label: "Author", value: authorLine, valueLineLimit: 1)
+            LibraryRowCollapsedMetaLine(label: String(localized: "Author"), value: authorLine, valueLineLimit: 1)
           }
           Spacer(minLength: 0)
           LibraryRowCollapsedMetaLine(label: detailLabel, value: detailValue)
@@ -1555,7 +1571,7 @@ struct PodcastShowRowCard: View {
       Image(systemName: "arrow.down.circle.fill")
         .foregroundStyle(model.appearancePalette.textSecondary)
         .font(.caption)
-        .accessibilityLabel("Saved offline")
+        .accessibilityLabel("Downloaded")
     } else if model.downloads.activeItemId == show.id {
       ProgressView(value: model.downloads.progress)
         .frame(width: AppTheme.Layout.compactIconButtonSize)
@@ -1789,7 +1805,7 @@ private struct LibraryRowStatusBadges: View {
       }
       if isDownloaded {
         Image(systemName: "arrow.down.circle.fill")
-          .accessibilityLabel("Saved offline")
+          .accessibilityLabel("Downloaded")
       } else if isDownloading {
         ProgressView(value: downloadProgress)
           .frame(width: AppTheme.Layout.compactIconButtonSize)
@@ -1881,6 +1897,8 @@ private struct LibraryHeroCardMetadataFooter: View {
   var onRemoveDownload: (() -> Void)?
   var onToggleFinished: (() -> Void)?
 
+  @State private var confirmRemoveDownload = false
+
   var body: some View {
     let _ = themeRevision
     return LibraryRowLayout.metadataFooter {
@@ -1905,17 +1923,18 @@ private struct LibraryHeroCardMetadataFooter: View {
     .padding(.horizontal, horizontalInset)
     .padding(.bottom, AppTheme.Layout.continueHeroMetadataExtraBottomPadding)
     .abstandThemeRefresh()
+    .removeDownloadAlert(isPresented: $confirmRemoveDownload) { onRemoveDownload?() }
   }
 
   @ViewBuilder
   private var libraryHeroDownloadTrailingIcon: some View {
     if isDownloaded {
-      libraryHeroStatusIconButton(action: onRemoveDownload) {
+      libraryHeroStatusIconButton(action: onRemoveDownload.map { _ in { confirmRemoveDownload = true } }) {
         Image(systemName: "arrow.down.circle.fill")
           .foregroundStyle(themeAccent)
           .font(.caption)
       }
-      .accessibilityLabel("Saved offline")
+      .accessibilityLabel("Downloaded")
     } else if isDownloading {
       ProgressView(value: downloadProgress)
         .frame(width: AppTheme.Layout.compactIconButtonSize)
@@ -2077,6 +2096,11 @@ struct LibraryBookListCard: View {
   }
 
   var body: some View {
+    card.upNextContextMenu(book: book)
+  }
+
+  @ViewBuilder
+  private var card: some View {
     if forceCompactListStyle {
       BookRowCard(
         book: book,
@@ -2344,7 +2368,7 @@ private struct LibraryHeroBookRowCard: View {
         // Wie Continue Listening / Podcast-Cover: Dauer als Play-Pille → Play↔Pause wie Detail.
         ContinueListeningHeroTextBlock(
           title: book.displayTitle,
-          detailLabel: "Author",
+          detailLabel: String(localized: "Author"),
           detailValue: authorLine,
           horizontalInset: coverInset,
           onTitleTap: {
@@ -2381,7 +2405,7 @@ private struct LibraryHeroBookRowCard: View {
         VStack(alignment: .leading, spacing: 0) {
           ContinueListeningHeroMetadataBlock(
             title: book.displayTitle,
-            detailLabel: "Author",
+            detailLabel: String(localized: "Author"),
             detailValue: authorLine,
             horizontalInset: coverInset,
             onTitleTap: {
@@ -2709,12 +2733,12 @@ struct BookRowCard: View {
       // Hörbücher: Play sitzt als Pille rechts unten auf der Karte — nur eBooks behalten ihr Cover-Badge.
       if isPureEbookRow {
         LibraryCoverCornerBadge(
-          systemImage: "book.closed.fill", accessibilityLabel: "eBook", accessibilityHidden: true)
+          systemImage: "book.closed.fill", accessibilityLabel: String(localized: "eBook"), accessibilityHidden: true)
       }
     }
     .overlay(alignment: .bottomTrailing) {
       if showsAttachedEbookCoverBadge {
-        LibraryCoverCornerBadge(systemImage: "book.closed.fill", accessibilityLabel: "eBook available")
+        LibraryCoverCornerBadge(systemImage: "book.closed.fill", accessibilityLabel: String(localized: "eBook available"))
       }
     }
 

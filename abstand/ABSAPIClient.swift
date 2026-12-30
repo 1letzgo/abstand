@@ -17,21 +17,40 @@ enum ABSAPIError: LocalizedError {
 
   var errorDescription: String? {
     switch self {
-    case .invalidURL: return "Invalid server URL"
+    case .invalidURL: return String(localized: "Invalid server URL")
     case .httpStatus(let code, let body):
-      if let body, !body.isEmpty { return "Server error \(code): \(body)" }
-      return "Server error \(code)"
+      if let body, !body.isEmpty { return String(localized: "Server error \(code): \(body)") }
+      return String(localized: "Server error \(code)")
     case .unauthorized(let body):
-      if let body, !body.isEmpty { return "Session expired (401): \(body)" }
-      return "Session expired (401) — please sign in again."
-    case .decoding(let e): return "Could not read response: \(e.localizedDescription)"
-    case .emptyBody: return "Empty server response"
+      if let body, !body.isEmpty { return String(localized: "Session expired (401): \(body)") }
+      return String(localized: "Session expired (401) — please sign in again.")
+    case .decoding(let e): return String(localized: "Could not read response: \(e.localizedDescription)")
+    case .emptyBody: return String(localized: "Empty server response")
+    }
+  }
+}
+
+/// Bricht eine Anfrage ab, die zu lange auf eine Verbindung wartet (pro Anfrage eine Instanz).
+private final class ConnectivityWaitLimiter: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  private static let limit: TimeInterval = 8
+  private let lock = NSLock()
+  private var didGiveUp = false
+
+  var gaveUp: Bool { lock.withLock { didGiveUp } }
+
+  func urlSession(_ session: URLSession, taskIsWaitingForConnectivity task: URLSessionTask) {
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.limit) { [weak self, weak task] in
+      guard let self, let task, task.state == .running, task.response == nil else { return }
+      self.lock.withLock { self.didGiveUp = true }
+      task.cancel()
     }
   }
 }
 
 actor ABSAPIClient {
+  /// Hauptadresse = Identität des Servers. Anfragen gehen an `activeBaseURL`.
   private let baseURL: URL
+  private var activeBaseURL: URL { ServerAddressRouter.shared.activeURL(for: baseURL) }
   private var token: String
   /// Rotierendes Refresh-Token (neues JWT-Auth ab Server v2.26); `nil` auf alten Servern / Legacy-Sessions.
   private var refreshToken: String?
@@ -43,11 +62,11 @@ actor ABSAPIClient {
   private let decoder = ABSJSON.decoder()
   private let encoder = ABSJSON.encoder()
   private let urlSession: URLSession
-  /// Separate Session für Datei-Downloads — eigener Connection-Pool, damit langlaufende Downloads
-  /// API-Calls (z. B. `startPlaySession` für Streaming) nicht blockieren (vgl. `waitsForConnectivity`).
-  private let downloadURLSession: URLSession
-  /// Eigene Session für eBook-/PDF-Downloads — `cancelInFlightDownloads` (Hörbuch-Warteschlange)
-  /// bricht nur `downloadURLSession` ab und darf ein gerade ladendes eBook nicht mitreißen.
+  /// Für Wiedergabe und Hörposition: sofort scheitern statt auf eine Verbindung zu warten. `urlSession` hält
+  /// Anfragen bei ausgeschaltetem Server bis zu einer Stunde fest, die Hörzeit darin wäre so lange nur im Speicher.
+  private let listeningSession: URLSession
+  /// Eigene Session für eBook-/PDF-Downloads (Hörbücher: `AudioFileDownloader`), damit große Dateien
+  /// API-Aufrufe nicht blockieren.
   private lazy var ebookDownloadURLSession: URLSession = {
     let cfg = URLSessionConfiguration.default
     cfg.waitsForConnectivity = true
@@ -71,15 +90,9 @@ actor ABSAPIClient {
     cfg.timeoutIntervalForResource = 3_600
     // Selbstsignierte Zertifikate nur für lokale/private Server (wie stashy).
     self.urlSession = URLSession(configuration: cfg, delegate: AbstandTrustDelegate.shared, delegateQueue: nil)
-
-    // Download-Session: eigenes Limit, damit Streaming-API nicht hinter Downloads in die Warteschlange gerät.
-    let dlCfg = URLSessionConfiguration.default
-    dlCfg.waitsForConnectivity = true
-    dlCfg.timeoutIntervalForRequest = 60
-    dlCfg.timeoutIntervalForResource = 3_600
-    dlCfg.httpMaximumConnectionsPerHost = 4
-    self.downloadURLSession = URLSession(
-      configuration: dlCfg, delegate: AbstandTrustDelegate.shared, delegateQueue: nil)
+    cfg.waitsForConnectivity = false
+    cfg.timeoutIntervalForResource = 60
+    self.listeningSession = URLSession(configuration: cfg, delegate: AbstandTrustDelegate.shared, delegateQueue: nil)
   }
 
 
@@ -109,6 +122,30 @@ actor ABSAPIClient {
     let rotated = newRefresh.trimmingCharacters(in: .whitespacesAndNewlines)
     if !rotated.isEmpty { refreshToken = rotated }
     return true
+  }
+
+  /// Nach erneuter Anmeldung desselben Users: Tokens dieser Instanz ersetzen, damit Player und Downloads,
+  /// die den Client halten, ohne Neuaufbau weiterlaufen.
+  /// - Parameter onlyReplacing: nur ersetzen, wenn der Client noch dieses Access-Token hält.
+  func replaceSession(accessToken: String, refreshToken newRefresh: String, onlyReplacing expected: String? = nil) {
+    if let expected, token != expected { return }
+    token = accessToken
+    setRefreshToken(newRefresh)
+    lastRefreshFailureAt = nil
+  }
+
+  nonisolated enum SessionProbe: Sendable { case valid, rejected, unknown }
+
+  /// Prüft nach einem 401, ob die Session wirklich tot ist. `rejected` nur, wenn der Server das Token
+  /// ablehnt und kein (gültiges) Refresh-Token mehr da ist — ein Netzfehler beim Erneuern ist kein Ablauf.
+  /// Meldet selbst kein `abstandSessionUnauthorized` (sonst Endlosschleife).
+  func probeSession() async -> SessionProbe {
+    guard let req = try? authorizedRequest(path: "api/me"),
+      let (_, resp) = try? await authedData(for: req),
+      let http = resp as? HTTPURLResponse
+    else { return .unknown }
+    if (200 ..< 300).contains(http.statusCode) { return .valid }
+    return http.statusCode == 401 && refreshToken == nil ? .rejected : .unknown
   }
 
   /// Bearer, der garantiert nicht kurz vor dem Ablauf steht (z. B. für die Socket-Auth).
@@ -186,6 +223,8 @@ actor ABSAPIClient {
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     req.setValue(current, forHTTPHeaderField: "x-refresh-token")
+    let active = await ServerAddressRouter.shared.ensureEvaluated(base)
+    req.url = active.appendingPathComponent("auth/refresh")
     AbstandCustomHeadersStore.apply(to: &req)
     guard let (data, resp) = try? await Self.loginSession.data(for: req),
       let http = resp as? HTTPURLResponse
@@ -221,19 +260,63 @@ actor ABSAPIClient {
   /// Zentraler Daten-Request: proaktiver Refresh, bei 401 einmal erneuern und mit neuem Bearer wiederholen.
   /// Bleibt es bei 401, meldet `throwForStatus` wie bisher `abstandSessionUnauthorized`.
   private func authedData(for request: URLRequest) async throws -> (Data, URLResponse) {
+    await ServerAddressRouter.shared.ensureEvaluated(baseURL)
     await refreshIfExpiringSoon()
-    var req = request
+    var req = ServerAddressRouter.shared.rebase(request, primary: baseURL)
+    let session = Self.isListeningRequest(request) ? listeningSession : urlSession
     let sentBearer = token
     if req.value(forHTTPHeaderField: "Authorization") != nil {
       req.setValue("Bearer \(sentBearer)", forHTTPHeaderField: "Authorization")
     }
-    let (data, resp) = try await urlSession.data(for: req)
+    let (data, resp): (Data, URLResponse)
+    do {
+      (data, resp) = try await Self.data(for: req, in: session)
+    } catch {
+      // Adresse nicht (mehr) erreichbar: neu prüfen und einmal über die andere wiederholen.
+      guard Self.mayRetryOnOtherAddress(error, method: req.httpMethod ?? "GET") else { throw error }
+      let failed = req.url
+      _ = await ServerAddressRouter.shared.reevaluate(baseURL)
+      req = ServerAddressRouter.shared.rebase(req, primary: baseURL)
+      guard req.url != failed, !Task.isCancelled else { throw error }
+      (data, resp) = try await Self.data(for: req, in: session)
+    }
     guard let http = resp as? HTTPURLResponse, http.statusCode == 401,
       req.value(forHTTPHeaderField: "Authorization") != nil,
       await renewBearerAfter401(sentBearer: sentBearer)
     else { return (data, resp) }
     req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-    return try await urlSession.data(for: req)
+    return try await Self.data(for: req, in: session)
+  }
+
+  /// `waitsForConnectivity` überbrückt kurze Funklöcher. Ist der Server ganz weg, würde die Anfrage bis zu
+  /// einer Stunde hängen und mit ihr App-Start und Offline-Erkennung: nach kurzer Wartezeit als Timeout melden.
+  private static func data(for request: URLRequest, in session: URLSession) async throws -> (Data, URLResponse) {
+    let limiter = ConnectivityWaitLimiter()
+    do {
+      return try await session.data(for: request, delegate: limiter)
+    } catch {
+      throw limiter.gaveUp && !Task.isCancelled ? URLError(.timedOut) : error
+    }
+  }
+
+  private static func isListeningRequest(_ request: URLRequest) -> Bool {
+    guard let path = request.url?.path else { return false }
+    return path.contains("/api/session/") || path.contains("/api/me/progress/")
+      || (path.contains("/api/items/") && path.contains("/play") && request.httpMethod == "POST")
+  }
+
+  /// Wiederholen nur, wenn die Anfrage den Server sicher nicht erreicht hat; lesende und setzende
+  /// Anfragen auch nach Abbruch/Timeout. Sonst könnte Hörzeit doppelt gezählt werden.
+  private static func mayRetryOnOtherAddress(_ error: Error, method: String) -> Bool {
+    guard let code = (error as? URLError)?.code else { return false }
+    switch code {
+    case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .secureConnectionFailed,
+      .serverCertificateUntrusted, .serverCertificateHasBadDate, .appTransportSecurityRequiresSecureConnection:
+      return true
+    case .timedOut, .networkConnectionLost, .notConnectedToInternet:
+      return method == "GET" || method == "PATCH"
+    default: return false
+    }
   }
 
   /// Nach 401: `true`, wenn mit neuem Bearer wiederholt werden soll. Wurde das Token seit dem Senden
@@ -250,15 +333,6 @@ actor ABSAPIClient {
     return true
   }
 
-  /// Bricht laufende Tasks der Hörbuch-Download-Session ab (ergänzt Swift-`Task.cancel`).
-  /// eBook-Downloads laufen über `ebookDownloadURLSession` und bleiben unberührt.
-  func cancelInFlightDownloads() async {
-    let tasks = await downloadURLSession.allTasks
-    for task in tasks {
-      task.cancel()
-    }
-  }
-
   func publicStreamURL(sessionId: String, trackIndex: Int) throws -> URL {
     try buildURL(path: "public/session/\(sessionId)/track/\(trackIndex)", query: [:])
   }
@@ -268,6 +342,15 @@ actor ABSAPIClient {
     try buildURL(path: "api/items/\(itemId)/file/\(ino)/download", query: [:])
   }
 
+  /// Kleine Begleitdatei eines Titels (Untertitel) direkt in den Speicher.
+  func itemFileData(itemId: String, ino: String) async throws -> Data {
+    let req = try authorizedRequest(path: "api/items/\(itemId)/file/\(ino)/download", query: [:])
+    let (data, resp) = try await authedData(for: req)
+    guard let http = resp as? HTTPURLResponse else { throw ABSAPIError.emptyBody }
+    try Self.throwForStatus(http, data: data)
+    return data
+  }
+
   /// E-Book- oder PDF-Datei eines Hörbuchs herunterladen.
   func downloadEbookFile(
     itemId: String,
@@ -275,7 +358,6 @@ actor ABSAPIClient {
     format: ABSEbookFormat,
     to suggestedDestination: URL
   ) async throws -> URL {
-    let streamURL = try itemFileDownloadURL(itemId: itemId, ino: ino)
     let dir = suggestedDestination.deletingLastPathComponent()
     let stem = suggestedDestination.deletingPathExtension().lastPathComponent
     let dest = dir.appendingPathComponent("\(stem).\(format.fileExtension)")
@@ -288,7 +370,13 @@ actor ABSAPIClient {
     while attempt + 1 < attemptLimit {
       attempt += 1
       do {
+        if attempt > 0 {
+          _ = await ServerAddressRouter.shared.reevaluate(baseURL)
+        } else {
+          await ServerAddressRouter.shared.ensureEvaluated(baseURL)
+        }
         await refreshIfExpiringSoon()
+        let streamURL = try itemFileDownloadURL(itemId: itemId, ino: ino)
         var req = URLRequest(url: streamURL, timeoutInterval: 600)
         let sentBearer = token
         req.setValue("Bearer \(sentBearer)", forHTTPHeaderField: "Authorization")
@@ -369,6 +457,7 @@ actor ABSAPIClient {
   /// `POST /logout` mit `x-refresh-token` — invalidiert die Server-Session. Fehler werden ignoriert
   /// (offline abmelden muss funktionieren).
   static func logout(server: URL, refreshToken: String) async {
+    let server = await ServerAddressRouter.shared.ensureEvaluated(server)
     var req = URLRequest(url: server.appendingPathComponent("logout"), timeoutInterval: 10)
     req.httpMethod = "POST"
     req.setValue(refreshToken, forHTTPHeaderField: "x-refresh-token")
@@ -404,7 +493,7 @@ actor ABSAPIClient {
   }
 
   private func buildURL(path: String, query: [String: String]) throws -> URL {
-    let baseStr = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    let baseStr = activeBaseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     let pathClean = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard var comp = URLComponents(string: baseStr + "/" + pathClean) else { throw ABSAPIError.invalidURL }
     if !query.isEmpty {
@@ -541,6 +630,46 @@ actor ABSAPIClient {
 
   func scanServerLibrary(libraryId: String) async throws {
     let req = try authorizedRequest(path: "api/libraries/\(libraryId)/scan", method: "POST", timeout: 300)
+    try await sendData(req)
+  }
+
+  /// Titelordner neu einlesen (`POST /api/items/:id/scan`). Admin/Root.
+  func scanLibraryItem(id: String) async throws {
+    let req = try authorizedRequest(path: "api/items/\(id)/scan", method: "POST", timeout: 120)
+    try await sendData(req)
+  }
+
+  /// Liegt `path` (relativ zum Bibliotheksordner) schon auf der Platte? Der Server meldet `exists` auch, wenn nur
+  /// der Titel darüber existiert — dann steht dessen Name dabei.
+  func fileExists(folderPath: String, path: String) async throws -> Bool {
+    struct Reply: Decodable {
+      let exists: Bool
+      let libraryItemTitle: String?
+    }
+    let body = try JSONSerialization.data(withJSONObject: ["folderPath": folderPath, "directory": path])
+    let reply: Reply = try await send(try authorizedRequest(path: "api/filesystem/pathexists", method: "POST", body: body))
+    return reply.exists && reply.libraryItemTitle == nil
+  }
+
+  /// Untertitel-Datei in den Ordner eines vorhandenen Titels legen (`POST /api/upload`), ohne zu überschreiben.
+  func uploadSubtitle(_ data: Data, name: String, to target: SubtitleUploadTarget) async throws {
+    let boundary = "abstand-\(UUID().uuidString)"
+    var body = Data()
+    var fields = [("library", target.libraryId), ("folder", target.folderId), ("title", target.title)]
+    if let author = target.author { fields.append(("author", author)) }
+    if let series = target.series { fields.append(("series", series)) }
+    for (key, value) in fields {
+      body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n".utf8))
+    }
+    // `name` enthält weder Anführungszeichen noch Zeilenumbrüche (`SubtitleUploadTarget.survivesSanitizing`).
+    body.append(
+      Data(
+        "--\(boundary)\r\nContent-Disposition: form-data; name=\"0\"; filename=\"\(name)\"\r\nContent-Type: text/vtt\r\n\r\n"
+          .utf8))
+    body.append(data)
+    body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+    var req = try authorizedRequest(path: "api/upload", method: "POST", body: body, timeout: 120)
+    req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
     try await sendData(req)
   }
 
@@ -1171,13 +1300,27 @@ actor ABSAPIClient {
 
   func syncPlaySession(sessionId: String, timeListened: Int, currentTime: Double) async throws {
     let body = try encoder.encode(ABSSessionSyncBody(timeListened: timeListened, currentTime: currentTime))
-    let req = try authorizedRequest(path: "api/session/\(sessionId)/sync", method: "POST", body: body)
+    let req = try authorizedRequest(path: "api/session/\(sessionId)/sync", method: "POST", body: body, timeout: 15)
     try await sendData(req)
   }
 
   func closePlaySession(sessionId: String) async throws {
     let req = try authorizedRequest(path: "api/session/\(sessionId)/close", method: "POST")
     try await sendData(req)
+  }
+
+  /// Hörzeit ohne Server-Sitzung nachreichen (`POST /api/session/local-all`): mit Tag und Zeitpunkt der
+  /// Wiedergabe. Gleiche `id` aktualisiert denselben Eintrag, die Position übernimmt der Server nur, wenn sie neuer ist.
+  func syncLocalSessions(
+    _ entries: [OfflineListeningEntry], deviceId: String, appVersion: String?
+  ) async throws -> [ABSLocalSessionSyncResult] {
+    let body = try encoder.encode(
+      ABSLocalSessionSyncBody(
+        sessions: entries.map(ABSLocalSession.init),
+        deviceInfo: .init(clientName: "Abstand", clientVersion: appVersion, deviceId: deviceId)))
+    let req = try authorizedRequest(path: "api/session/local-all", method: "POST", body: body)
+    let response: ABSLocalSessionSyncResponse = try await send(req)
+    return response.results
   }
 
   func patchProgress(
@@ -1192,7 +1335,7 @@ actor ABSAPIClient {
     } else {
       path = "api/me/progress/\(libraryItemId)"
     }
-    let req = try authorizedRequest(path: path, method: "PATCH", body: body)
+    let req = try authorizedRequest(path: path, method: "PATCH", body: body, timeout: 15)
     try await sendData(req)
   }
 
@@ -1314,7 +1457,7 @@ actor ABSAPIClient {
   }
 
   func coverURL(itemId: String, tier: CoverImageTier = .thumbnail) -> URL {
-    Self.itemCoverURL(baseURL: baseURL, itemId: itemId, tier: tier)
+    Self.itemCoverURL(baseURL: activeBaseURL, itemId: itemId, tier: tier)
   }
 
   nonisolated static func itemCoverURL(baseURL: URL, itemId: String, tier: CoverImageTier) -> URL {
@@ -1345,140 +1488,28 @@ actor ABSAPIClient {
     return data
   }
 
-  /// Lädt die Datei mit optionalen **Wiederholungen** (jeweils neuer Request, gleicher URL) — ohne `resumeFrom`,
-  /// damit keine inkompatiblen Resume-Daten die komplette Download-Kette blockieren.
-  func downloadAuthenticatedFile(
-    from streamURL: URL,
-    to suggestedDestination: URL,
-    maxAttempts: Int = 3
-  ) async throws -> URL {
-    var lastError: Error?
-    var attemptLimit = maxAttempts
-    var refreshRetryUsed = false
-    var attempt = -1
-    while attempt + 1 < attemptLimit {
-      attempt += 1
-      do {
-        await refreshIfExpiringSoon()
-        var req = URLRequest(url: streamURL, timeoutInterval: 600)
-        let sentBearer = token
-        req.setValue("Bearer \(sentBearer)", forHTTPHeaderField: "Authorization")
-        AbstandCustomHeadersStore.apply(to: &req)
-        let (temp, resp) = try await downloadURLSession.download(for: req)
-        guard let http = resp as? HTTPURLResponse else {
-          try? FileManager.default.removeItem(at: temp)
-          throw ABSAPIError.emptyBody
-        }
-        if !refreshRetryUsed, await shouldRetryDownloadAfterRefresh(http, temp: temp, sentBearer: sentBearer) {
-          refreshRetryUsed = true
-          attemptLimit += 1
-          continue
-        }
-        try Self.cleanupAndThrowForDownloadStatus(http, temp: temp)
-        let ext = Self.pickAudioFileExtension(mimeType: http.mimeType, fileURL: temp)
-        let stem = suggestedDestination.deletingPathExtension().lastPathComponent
-        let dir = suggestedDestination.deletingLastPathComponent()
-        let finalURL = dir.appendingPathComponent("\(stem).\(ext)")
-        if FileManager.default.fileExists(atPath: finalURL.path) {
-          try FileManager.default.removeItem(at: finalURL)
-        }
-        try FileManager.default.moveItem(at: temp, to: finalURL)
-        return finalURL
-      } catch {
-        lastError = error
-        if error is CancellationError { throw error }
-        if let urlErr = error as? URLError, urlErr.code == .cancelled { throw error }
-        // 401 (Token abgelaufen) ist nicht wiederholbar — sofort werfen, damit der zentrale
-        // Session-Unauthorized-Pfad greift, statt 3× gegen eine abgelaufene Session zu rennen.
-        if case ABSAPIError.unauthorized = error { throw error }
-        if attempt < maxAttempts - 1 {
-          let delay = min(8.0, 0.6 * Double(attempt + 1))
-          try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-        }
-      }
-    }
-    throw lastError ?? ABSAPIError.emptyBody
-  }
-
-  /// Lädt die Datei mit Byte-Fortschritt-Rückruf (`fractionCompleted` 0…1) und Wiederholungen.
-  /// Für Aufrufer, die Intra-Track-Fortschritt zeigen wollen (z. B. `DownloadManager` bei Einzel-Tracks).
-  func downloadAuthenticatedFile(
-    from streamURL: URL,
-    to suggestedDestination: URL,
-    maxAttempts: Int = 3,
-    progress: @escaping @Sendable (Double) -> Void
-  ) async throws -> URL {
-    var lastError: Error?
-    var attemptLimit = maxAttempts
-    var refreshRetryUsed = false
-    var attempt = -1
-    while attempt + 1 < attemptLimit {
-      attempt += 1
-      do {
-        await refreshIfExpiringSoon()
-        var req = URLRequest(url: streamURL, timeoutInterval: 600)
-        let sentBearer = token
-        req.setValue("Bearer \(sentBearer)", forHTTPHeaderField: "Authorization")
-        AbstandCustomHeadersStore.apply(to: &req)
-        // Kein HEAD vorab: die Größe kommt normalerweise mit der GET-Antwort. Nur wenn die
-        // `totalBytesExpectedToWrite == -1` meldet, holt der Delegate sie einmalig per HEAD nach.
-        let delegate = FileDownloadProgressDelegate(onProgress: progress) { [weak self] in
-          await self?.fetchExpectedContentLength(url: streamURL)
-        }
-        let (temp, resp) = try await downloadURLSession.download(for: req, delegate: delegate)
-        guard let http = resp as? HTTPURLResponse else {
-          try? FileManager.default.removeItem(at: temp)
-          throw ABSAPIError.emptyBody
-        }
-        if !refreshRetryUsed, await shouldRetryDownloadAfterRefresh(http, temp: temp, sentBearer: sentBearer) {
-          refreshRetryUsed = true
-          attemptLimit += 1
-          continue
-        }
-        try Self.cleanupAndThrowForDownloadStatus(http, temp: temp)
-        let ext = Self.pickAudioFileExtension(mimeType: http.mimeType, fileURL: temp)
-        let stem = suggestedDestination.deletingPathExtension().lastPathComponent
-        let dir = suggestedDestination.deletingLastPathComponent()
-        let finalURL = dir.appendingPathComponent("\(stem).\(ext)")
-        if FileManager.default.fileExists(atPath: finalURL.path) {
-          try FileManager.default.removeItem(at: finalURL)
-        }
-        try FileManager.default.moveItem(at: temp, to: finalURL)
-        return finalURL
-      } catch {
-        lastError = error
-        if error is CancellationError { throw error }
-        if let urlErr = error as? URLError, urlErr.code == .cancelled { throw error }
-        // 401 (Token abgelaufen) ist nicht wiederholbar — sofort werfen, damit der zentrale
-        // Session-Unauthorized-Pfad greift, statt 3× gegen eine abgelaufene Session zu rennen.
-        if case ABSAPIError.unauthorized = error { throw error }
-        if attempt < maxAttempts - 1 {
-          let delay = min(8.0, 0.6 * Double(attempt + 1))
-          try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-        }
-      }
-    }
-    throw lastError ?? ABSAPIError.emptyBody
-  }
-
-  /// Ermittelt die Content-Length via HEAD-Request. Liefert `nil` bei Fehler oder unbekannter Größe
-  /// (z. B. Server ohne `Content-Length`-Header). Nur Fallback für den Intra-Track-Fortschritt, wenn
-  /// die GET-Antwort keine Größe nennt (`totalBytesExpectedToWrite == -1`).
-  private func fetchExpectedContentLength(url: URL) async -> Int64? {
-    var req = URLRequest(url: url, timeoutInterval: 30)
-    req.httpMethod = "HEAD"
-    req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+  /// Fertiger Request für den Hintergrund-Download (`AudioFileDownloader`): Bearer frisch genug, Custom
+  /// Headers gesetzt. `bearer` braucht der Aufrufer, um nach einem 401 gezielt zu erneuern.
+  func audioDownloadRequest(for url: URL, wifiOnly: Bool) async -> (request: URLRequest, bearer: String) {
+    await refreshIfExpiringSoon()
+    var req = URLRequest(url: url)
+    let bearer = token
+    req.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+    req.allowsCellularAccess = !wifiOnly
     AbstandCustomHeadersStore.apply(to: &req)
-    guard let resp = try? await downloadURLSession.data(for: req).1 as? HTTPURLResponse,
-      (200..<300).contains(resp.statusCode) else {
-      return nil
-    }
-    let len = resp.expectedContentLength
-    return len > 0 ? len : nil
+    return (req, bearer)
+  }
+
+  /// Nach 401 eines Downloads: `true`, wenn mit neuem Bearer wiederholt werden soll. Sonst ist die
+  /// Session am Ende — das wird zentral gemeldet (Anmeldung wird angeboten).
+  func renewAfterDownloadUnauthorized(sentBearer: String) async -> Bool {
+    if await renewBearerAfter401(sentBearer: sentBearer) { return true }
+    NotificationCenter.default.post(name: .abstandSessionUnauthorized, object: nil)
+    return false
   }
 
   /// Dateiendung ohne Punkt, Kleinbuchstaben.
-  private static func pickAudioFileExtension(mimeType: String?, fileURL: URL) -> String {
+  nonisolated static func pickAudioFileExtension(mimeType: String?, fileURL: URL) -> String {
     let m = mimeType?.lowercased() ?? ""
     if m.contains("mpeg") || m.contains("mp3") { return "mp3" }
     if m.contains("aac"), !m.contains("mp4") { return "aac" }
@@ -1493,7 +1524,7 @@ actor ABSAPIClient {
     return "m4a"
   }
 
-  private static func sniffAudioContainer(fileURL: URL) throws -> String {
+  private nonisolated static func sniffAudioContainer(fileURL: URL) throws -> String {
     let h = try FileHandle(forReadingFrom: fileURL)
     defer { try? h.close() }
     let data = try h.read(upToCount: 16) ?? Data()
@@ -1674,6 +1705,105 @@ actor ABSAPIClient {
     }
   }
 
+  // MARK: - Playlists und Sammlungen ändern
+
+  /// Playlists des Users in einer Bibliothek (`GET /api/libraries/:id/playlists`).
+  func libraryPlaylists(libraryId: String) async throws -> (results: [ABSPlaylist], raw: Data) {
+    let req = try authorizedRequest(path: "api/libraries/\(libraryId)/playlists", query: ["limit": "0", "page": "0"])
+    let (data, resp) = try await authedData(for: req)
+    guard let http = resp as? HTTPURLResponse else { throw ABSAPIError.emptyBody }
+    try Self.throwForStatus(http, data: data)
+    do {
+      return (try decoder.decode(ABSLibraryResultsPageEnvelope<ABSPlaylist>.self, from: data).results, data)
+    } catch {
+      throw ABSAPIError.decoding(error)
+    }
+  }
+
+  private struct PlaylistItemBody: Encodable {
+    let libraryItemId: String
+    let episodeId: String?
+  }
+
+  func createPlaylist(name: String, target: TitleListTarget) async throws {
+    struct Body: Encodable {
+      let name: String
+      let libraryId: String
+      let items: [PlaylistItemBody]
+    }
+    let body = Body(
+      name: name, libraryId: target.libraryId,
+      items: [PlaylistItemBody(libraryItemId: target.libraryItemId, episodeId: target.episodeId)])
+    try await sendData(authorizedRequest(path: "api/playlists", method: "POST", body: encoder.encode(body)))
+  }
+
+  /// Name und Reihenfolge. `rows` muss genau die vorhandenen Titel enthalten.
+  func updatePlaylist(playlistId: String, name: String, rows: [TitleListEditTarget.Row]) async throws {
+    struct Body: Encodable {
+      let name: String
+      let items: [PlaylistItemBody]
+    }
+    let body = Body(
+      name: name, items: rows.map { PlaylistItemBody(libraryItemId: $0.libraryItemId, episodeId: $0.episodeId) })
+    try await sendData(
+      authorizedRequest(path: "api/playlists/\(playlistId)", method: "PATCH", body: encoder.encode(body)))
+  }
+
+  func deletePlaylist(playlistId: String) async throws {
+    try await sendData(authorizedRequest(path: "api/playlists/\(playlistId)", method: "DELETE"))
+  }
+
+  func addPlaylistItem(playlistId: String, target: TitleListTarget) async throws {
+    let body = PlaylistItemBody(libraryItemId: target.libraryItemId, episodeId: target.episodeId)
+    try await sendData(
+      authorizedRequest(path: "api/playlists/\(playlistId)/item", method: "POST", body: encoder.encode(body)))
+  }
+
+  func removePlaylistItem(playlistId: String, libraryItemId: String, episodeId: String?) async throws {
+    let suffix = episodeId.map { "/\($0)" } ?? ""
+    try await sendData(
+      authorizedRequest(path: "api/playlists/\(playlistId)/item/\(libraryItemId)\(suffix)", method: "DELETE"))
+  }
+
+  /// Der Server verlangt mindestens ein Buch.
+  func createCollection(name: String, libraryId: String, libraryItemIds: [String]) async throws {
+    struct Body: Encodable {
+      let name: String
+      let libraryId: String
+      let books: [String]
+    }
+    let body = Body(name: name, libraryId: libraryId, books: libraryItemIds)
+    try await sendData(authorizedRequest(path: "api/collections", method: "POST", body: encoder.encode(body)))
+  }
+
+  /// Name und Reihenfolge — `books` fügt nichts hinzu und entfernt nichts.
+  func updateCollection(collectionId: String, name: String, libraryItemIds: [String]) async throws {
+    struct Body: Encodable {
+      let name: String
+      let books: [String]
+    }
+    let body = Body(name: name, books: libraryItemIds)
+    try await sendData(
+      authorizedRequest(path: "api/collections/\(collectionId)", method: "PATCH", body: encoder.encode(body)))
+  }
+
+  func deleteCollection(collectionId: String) async throws {
+    try await sendData(authorizedRequest(path: "api/collections/\(collectionId)", method: "DELETE"))
+  }
+
+  func addCollectionBook(collectionId: String, libraryItemId: String) async throws {
+    struct Body: Encodable { let id: String }
+    try await sendData(
+      authorizedRequest(
+        path: "api/collections/\(collectionId)/book", method: "POST",
+        body: encoder.encode(Body(id: libraryItemId))))
+  }
+
+  func removeCollectionBook(collectionId: String, libraryItemId: String) async throws {
+    try await sendData(
+      authorizedRequest(path: "api/collections/\(collectionId)/book/\(libraryItemId)", method: "DELETE"))
+  }
+
   /// Ordner der Bibliothek (`GET /api/libraries/:id`, Feld `folders`).
   func libraryFolders(libraryId: String) async throws -> [ABSLibraryFolderRow] {
     let req = try authorizedRequest(path: "api/libraries/\(libraryId)")
@@ -1722,71 +1852,5 @@ actor ABSAPIClient {
         DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Missing podcast id in response")))
     }
     return id
-  }
-}
-
-/// Downloads-Fortschritt-Delegate: reicht `bytesWritten/totalBytes` als `fractionCompleted` weiter.
-/// Läuft auf der URLSession-Delegate-Queue (nicht isoliert) — `onProgress` muss thread-safe sein.
-private final class FileDownloadProgressDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-  private let onProgress: @Sendable (Double) -> Void
-  /// Holt die Größe nach (HEAD), wenn die GET-Antwort keine `Content-Length` hat.
-  private let resolveUnknownLength: @Sendable () async -> Int64?
-  /// Schützt `knownExpectedBytes`/`lookupStarted` (Delegate-Queue vs. Lookup-Task).
-  private let lock = NSLock()
-  /// Fallback-Größe (via HEAD ermittelt) — genutzt, wenn `totalBytesExpectedToWrite == -1`.
-  private var knownExpectedBytes: Int64?
-  private var lookupStarted = false
-
-  init(
-    onProgress: @escaping @Sendable (Double) -> Void,
-    resolveUnknownLength: @escaping @Sendable () async -> Int64?
-  ) {
-    self.onProgress = onProgress
-    self.resolveUnknownLength = resolveUnknownLength
-  }
-
-  /// Fallback-Größe, falls schon bekannt; startet beim ersten Bedarf einmalig den HEAD-Lookup.
-  private func fallbackExpectedBytes() -> Int64? {
-    lock.lock()
-    defer { lock.unlock() }
-    if let knownExpectedBytes { return knownExpectedBytes }
-    guard !lookupStarted else { return nil }
-    lookupStarted = true
-    let resolve = resolveUnknownLength
-    Task { [weak self] in
-      let size = await resolve()
-      self?.storeKnownExpectedBytes(size)
-    }
-    return nil
-  }
-
-  private func storeKnownExpectedBytes(_ size: Int64?) {
-    lock.lock()
-    knownExpectedBytes = size
-    lock.unlock()
-  }
-
-  func urlSession(
-    _ session: URLSession,
-    downloadTask: URLSessionDownloadTask,
-    didWriteData bytesWritten: Int64,
-    totalBytesWritten: Int64,
-    totalBytesExpectedToWrite: Int64
-  ) {
-    // Erwartete Größe: bevorzugt aus dem URLSession-Callback, Fallback aus HEAD-Request.
-    let expected = totalBytesExpectedToWrite > 0
-      ? totalBytesExpectedToWrite
-      : (fallbackExpectedBytes() ?? -1)
-    guard expected > 0 else { return }
-    let fraction = Double(totalBytesWritten) / Double(expected)
-    onProgress(min(max(0, fraction), 1))
-  }
-
-  func urlSession(
-    _ session: URLSession,
-    downloadTask: URLSessionDownloadTask,
-    didFinishDownloadingTo location: URL
-  ) {
-    // `download(for:delegate:)` kümmert sich um die temporäre Datei; kein Handling nötig.
   }
 }

@@ -42,7 +42,7 @@ struct PodcastDirectoryShowView: View {
     let fromFeed = preview?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if !fromFeed.isEmpty { return fromFeed }
     let raw = hit.title.trimmingCharacters(in: .whitespacesAndNewlines)
-    return raw.isEmpty ? "Podcast" : raw
+    return raw.isEmpty ? String(localized: "Podcast") : raw
   }
 
   private var displayAuthor: String? {
@@ -164,13 +164,13 @@ struct PodcastDirectoryShowView: View {
   private var heroTertiaryParts: [String] {
     var parts: [String] = []
     if let count = episodeCount {
-      parts.append(count == 1 ? "1 episode" : "\(count) episodes")
+      parts.append(count == 1 ? String(localized: "1 episode") : String(localized: "\(count) episodes"))
     }
     if let latest = latestEpisodeLabel {
-      parts.append("Latest \(latest)")
+      parts.append(String(localized: "Latest \(latest)"))
     }
     if preview?.explicit ?? hit.explicit ?? false {
-      parts.append("Explicit")
+      parts.append(String(localized: "Explicit"))
     }
     return parts
   }
@@ -230,12 +230,12 @@ struct PodcastDirectoryShowView: View {
 
   private var subscribeHint: String {
     if hit.feedUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-      return "This result has no RSS feed URL and cannot be added."
+      return String(localized: "This result has no RSS feed URL and cannot be added.")
     }
     if !model.isNetworkReachable {
-      return "Connect to your server to add this show."
+      return String(localized: "Connect to your server to add this show.")
     }
-    return "Adds the show to your Audiobookshelf library and downloads new episodes automatically."
+    return String(localized: "Adds the show to your Audiobookshelf library and downloads new episodes automatically.")
   }
 
   // MARK: Feed load state
@@ -248,7 +248,7 @@ struct PodcastDirectoryShowView: View {
     if preview == nil {
       if !isLoading, let loadError {
         DetailDetailSectionCard {
-          DetailMetaField(title: "Feed") {
+          DetailMetaField(title: String(localized: "Feed")) {
             VStack(alignment: .leading, spacing: DetailMetaLayoutMetrics.linkRowSpacing) {
               AbstandInlineNotice(text: loadError, isError: true)
               Button("Try again") {
@@ -269,7 +269,7 @@ struct PodcastDirectoryShowView: View {
   private var metadataCards: some View {
     if let about = aboutText {
       DetailDetailSectionCard {
-        DetailMetaField(title: "Description") {
+        DetailMetaField(title: String(localized: "Description")) {
           DetailMetaExpandableTextBlock(text: about, isExpanded: $descriptionExpanded)
         }
       }
@@ -277,7 +277,7 @@ struct PodcastDirectoryShowView: View {
 
     if !categories.isEmpty {
       DetailDetailSectionCard {
-        DetailMetaField(title: "Categories") {
+        DetailMetaField(title: String(localized: "Categories")) {
           DetailMetaTextBlock(text: categories.joined(separator: ", "))
         }
       }
@@ -297,8 +297,8 @@ struct PodcastDirectoryShowView: View {
 
     if let page = pageURL {
       DetailDetailSectionCard {
-        DetailMetaField(title: "Links") {
-          DetailMetaLink(title: "Open in Apple Podcasts") { openURL(page) }
+        DetailMetaField(title: String(localized: "Links")) {
+          DetailMetaLink(title: String(localized: "Open in Apple Podcasts")) { openURL(page) }
         }
       }
     }
@@ -324,19 +324,19 @@ struct PodcastDirectoryShowView: View {
   private var showDetailRows: [(title: String, value: String)] {
     var rows: [(title: String, value: String)] = []
     if let language = preview?.language?.nilIfEmpty {
-      rows.append((title: "Language", value: language))
+      rows.append((title: String(localized: "Language"), value: language))
     }
     if let type = preview?.type?.nilIfEmpty {
-      rows.append((title: "Feed type", value: type.capitalized))
+      rows.append((title: String(localized: "Feed type"), value: type.capitalized))
     }
     if let total = preview?.totalDurationSeconds, total > 0 {
-      rows.append((title: "Total runtime", value: formatPlaybackDurationShortHuman(total)))
+      rows.append((title: String(localized: "Total runtime"), value: formatPlaybackDurationShortHuman(total)))
     }
     if let release = hit.releaseDate?.nilIfEmpty, let label = Self.dateLabel(isoDay: release) {
-      rows.append((title: "First release", value: label))
+      rows.append((title: String(localized: "First release"), value: label))
     }
     if let feed = (preview?.feedUrl ?? hit.feedUrl)?.nilIfEmpty {
-      rows.append((title: "RSS feed", value: feed))
+      rows.append((title: String(localized: "RSS feed"), value: feed))
     }
     return rows
   }
@@ -352,7 +352,7 @@ struct PodcastDirectoryShowView: View {
   @ViewBuilder
   private var episodesSection: some View {
     if showsEpisodeList, let preview, !preview.episodes.isEmpty {
-      DetailMetaDisclosure(title: "Episodes", isExpanded: $episodesExpanded) {
+      DetailMetaDisclosure(title: String(localized: "Episodes"), isExpanded: $episodesExpanded) {
         VStack(alignment: .leading, spacing: 0) {
           let episodes = visibleEpisodes(from: preview.episodes)
           // Position als Identität — manche Feeds vergeben denselben GUID mehrfach.
@@ -377,8 +377,8 @@ struct PodcastDirectoryShowView: View {
       .tint(model.appearanceAccentColor)
     } else if showsEpisodeList, preview != nil, !isLoading {
       DetailDetailSectionCard {
-        DetailMetaField(title: "Episodes") {
-          AbstandSectionEmptyState(text: "This feed does not list any episodes yet.")
+        DetailMetaField(title: String(localized: "Episodes")) {
+          AbstandSectionEmptyState(text: String(localized: "This feed does not list any episodes yet."))
         }
       }
     }

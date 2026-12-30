@@ -96,6 +96,7 @@ extension AppModel {
       }
     }
     scheduleDeferredWorkAfterConnect()
+    resumeUnfinishedDownloads()
   }
 
   /// Katalog-Caches, Tab-Prewarm und Server-Reload — erst nach Connect, Home und Player.
@@ -189,7 +190,7 @@ extension AppModel {
     let snap = TabAccessoryMiniPlayerSnapshot.make(model: self)
     guard snap.activeBookId != nil, snap.canTogglePlayback, !snap.showsConnectionLoading else { return false }
     let title = snap.primaryLine.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !title.isEmpty, title != "Loading…" else { return false }
+    guard !title.isEmpty, title != String(localized: "Loading…") else { return false }
     return floatingChrome.gate.chromeVisible
   }
 
@@ -508,7 +509,9 @@ extension AppModel {
 
     // Offline-UI ist hier bereits aktiv → `mayUseServerNetwork` ist false. Client/apiClient
     // leben noch bis zum Suspend am Ende — letzte Session/PATCH trotzdem absetzen.
-    if isNetworkReachable, client != nil {
+    // Von selbst umgeschaltet: der Server antwortet gerade nicht, nicht auf ihn warten.
+    let isAutomatic = offlineHomeModeAuto && !offlineHomeMode
+    if !isAutomatic, isNetworkReachable, client != nil {
       await player.flushPendingPlaySessionSync()
       guard offlineHomeUIActive else { return }
       if player.isRemotePlaySessionActive, let c = client, let book = player.activeBook {
@@ -532,25 +535,25 @@ extension AppModel {
 
     // Was die Session nicht mehr absetzen konnte (kein Netz / Fehler) → Offline-Hörzeit parken,
     // bevor tearDown/suspend `pendingListenSeconds` verwerfen.
-    let leftover = player.consumePendingListenSeconds()
-    if leftover > 0, let key = activePlaybackProgressLookupKey() {
-      addPendingOfflineListeningSeconds(progressKey: key, seconds: leftover)
-    }
+    logPendingPlayerListening()
 
     guard offlineHomeUIActive else { return }
-    await adaptActivePlaybackForOfflineHomeMode()
+    await adaptActivePlaybackForOfflineHomeMode(keepsStream: isAutomatic)
     guard offlineHomeUIActive else { return }
     isServerReachable = false
-    player.suspendServerNetworkingForOfflineMode()
+    // Automatik: Die Verbindung kann gleich zurück sein, der Player behält seine Sitzung.
+    if !isAutomatic { player.suspendServerNetworkingForOfflineMode() }
     // Instanz für die Offline-Wiedergabe aufheben — sonst entstünde ein zweiter Client mit demselben
     // rotierenden Refresh-Token (zwei Single-Flights → der zweite Refresh fliegt mit 401 raus).
     if let c = client { rememberSessionClient(c) }
     client = nil
   }
 
-  /// Stream-Wiedergabe ohne Download beenden; bei lokalem Download auf Dateien umschalten.
-  private func adaptActivePlaybackForOfflineHomeMode() async {
+  /// Bei lokalem Download auf Dateien umschalten; Stream-Wiedergabe ohne Download beenden, außer bei
+  /// `keepsStream` (Automatik): Gepuffertes darf zu Ende laufen, und oft ist der Server gleich wieder da.
+  private func adaptActivePlaybackForOfflineHomeMode(keepsStream: Bool) async {
     guard player.activeBook != nil else { return }
+    if keepsStream, player.isCasting { return }
     if player.isUsingLocalTrackFiles { return }
 
     let position = player.globalPosition
@@ -573,6 +576,7 @@ extension AppModel {
       return
     }
 
+    if keepsStream { return }
     await dismissPlayer(idlePlaceholder: false)
     floatingChrome.syncChrome()
   }
@@ -622,11 +626,23 @@ extension AppModel {
     Self.cachedSessionClient = (key, c)
   }
 
-  func login(server: String, username: String, password: String) async {
+  func login(server: String, method: AbstandSignInMethod) async {
     errorMessage = nil
     guard let url = ABSAPIClient.normalizeServerURL(server) else {
-      errorMessage = "Please enter a valid server URL."
+      errorMessage = String(localized: "Please enter a valid server URL.")
       return
+    }
+    AbstandCertificateStore.resetDeclined()
+    // OpenID: erst die Browser-Anmeldung, danach der Verbindungsaufbau — dessen Hinweis läge sonst
+    // über dem Anmeldefenster.
+    var signedIn: ABSLoginResponse?
+    if case .openID = method {
+      do {
+        signedIn = try await method.signIn(server: url)
+      } catch {
+        publishErrorUnlessBenignCancellation(error)
+        return
+      }
     }
     if isLoggedIn {
       syncStoredAccountFromSession()
@@ -644,10 +660,11 @@ extension AppModel {
     offlineHomeModeAuto = false
     var serverSessionEstablished = false
     do {
-      let res = try await ABSAPIClient.login(server: url, username: username, password: password)
+      let res: ABSLoginResponse
+      if let signedIn { res = signedIn } else { res = try await method.signIn(server: url) }
       if bootstrapSupersededByOffline || offlineHomeUIActive { return }
       // Ohne Token keine Session — lieber sauberer Login-Fehler als leerer Bearer.
-      guard !res.user.effectiveBearerToken.isEmpty else { throw ABSAPIError.unauthorized("Server returned no session token.") }
+      guard !res.user.effectiveBearerToken.isEmpty else { throw ABSAPIError.unauthorized(String(localized: "Server returned no session token.")) }
       // Neues JWT-Auth: Access-Token als Bearer + Refresh-Token; alte Server liefern nur `token`.
       token = res.user.effectiveBearerToken
       refreshToken = res.user.refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -683,6 +700,114 @@ extension AppModel {
     }
   }
 
+  // MARK: - Abgelaufene Session
+
+  /// Nach einem 401: einmal prüfen, ob die Session wirklich tot ist, und dann die Anmeldung anbieten.
+  func handleSessionUnauthorized() {
+    guard isLoggedIn, !isSessionExpired, sessionProbeTask == nil, !offlineHomeUIActive, let c = client
+    else { return }
+    let epoch = accountSessionEpoch
+    sessionProbeTask = Task { @MainActor [weak self] in
+      let result = await c.probeSession()
+      // Abgebrochen = Account gewechselt oder inzwischen neu angemeldet.
+      guard let self, !Task.isCancelled else { return }
+      self.sessionProbeTask = nil
+      let message = self.deferredUnauthorizedMessage
+      self.deferredUnauthorizedMessage = nil
+      guard self.accountSessionEpoch == epoch, self.client === c else { return }
+      if result == .rejected {
+        self.isSessionExpired = true
+        self.sessionReauthRequested = true
+      } else if let message {
+        self.errorMessage = message
+      }
+    }
+  }
+
+  /// Vorbelegung für das Anmelde-Sheet; nach Kaltstart ist `sessionUsername` noch leer.
+  var reauthUsername: String {
+    let live = sessionUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !live.isEmpty { return live }
+    return storedAccounts.first(where: { $0.accountKey == activeAccountKey })?.username ?? ""
+  }
+
+  /// User-ID, zu der die neue Anmeldung passen muss; nach Kaltstart ohne Server nur im gespeicherten Account.
+  private var reauthUserId: String {
+    let live = sessionUserId.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !live.isEmpty { return live }
+    let stored = storedAccounts.first(where: { $0.accountKey == activeAccountKey })?.userId ?? ""
+    return stored.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// Fehlertext für die Anmelde-Sheets; leer = vom Nutzer abgebrochen.
+  private func signInErrorText(_ error: Error) -> String {
+    if AbstandErrorFilter.isBenignCancellation(error) { return "" }
+    if case ABSAPIError.httpStatus(401, _) = error { return String(localized: "Wrong username or password.") }
+    return error.localizedDescription
+  }
+
+  func resetSessionExpiry() {
+    sessionProbeTask?.cancel()
+    sessionProbeTask = nil
+    deferredUnauthorizedMessage = nil
+    if isSessionExpired { isSessionExpired = false }
+    if sessionReauthRequested { sessionReauthRequested = false }
+  }
+
+  /// Aktiven Account erneut anmelden, ohne Session-Zustand, Downloads oder Wiedergabe abzuräumen.
+  /// - Returns: `nil` bei Erfolg, sonst Fehlertext für das Sheet (leer = abgebrochen).
+  func reauthenticate(method: AbstandSignInMethod) async -> String? {
+    guard let url = ABSAPIClient.normalizeServerURL(serverURL) else {
+      return String(localized: "Please enter a valid server URL.")
+    }
+    AbstandCertificateStore.resetDeclined()
+    let epoch = accountSessionEpoch
+    let expectedUserId = reauthUserId
+    let res: ABSLoginResponse
+    do {
+      let active = await ServerAddressRouter.shared.ensureEvaluated(url)
+      res = try await method.signIn(server: active)
+    } catch {
+      return signInErrorText(error)
+    }
+    let newToken = res.user.effectiveBearerToken
+    guard !newToken.isEmpty else { return String(localized: "Server returned no session token.") }
+    let newRefresh = res.user.refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    // Anderer User: dessen Fortschritt darf nicht in diesen Account laufen — neue Server-Session verwerfen.
+    // Account währenddessen gewechselt: still abbrechen, das Sheet gehört schon zum alten Account.
+    let accountChanged = accountSessionEpoch != epoch
+    guard !accountChanged, expectedUserId.isEmpty || res.user.id == expectedUserId else {
+      if !newRefresh.isEmpty { await ABSAPIClient.logout(server: url, refreshToken: newRefresh) }
+      return accountChanged ? "" : String(localized: "This is a different account. Use “Add account” in Settings instead.")
+    }
+
+    let oldToken = token
+    token = newToken
+    refreshToken = newRefresh
+    UserDefaults.standard.set(newToken, forKey: Keys.token)
+    UserDefaults.standard.set(newRefresh, forKey: Keys.refreshToken)
+    // Bestehende Instanz weiterverwenden: Player und Downloads halten sie.
+    let c = client ?? ABSAPIClient(baseURL: url, token: newToken, refreshToken: newRefresh)
+    await c.replaceSession(accessToken: newToken, refreshToken: newRefresh)
+    if !offlineHomeUIActive { client = c }
+    rememberSessionClient(c)
+    await player.replaceSession(accessToken: newToken, refreshToken: newRefresh, replacing: oldToken)
+    applyAuthorizeSession(res)
+    errorMessage = nil
+    guard !offlineHomeUIActive else { return nil }
+    isServerReachable = true
+    resumeUnfinishedDownloads(ignoringCooldown: true)
+    coverImageCacheRevision &+= 1
+    // Im Hintergrund nachladen, damit das Sheet sofort schließt.
+    Task { @MainActor in
+      guard self.accountSessionEpoch == epoch else { return }
+      async let settings: Bool = self.reloadSettingsTab(reloadCatalogs: true)
+      async let home = self.loadStartDashboard(skipAuthorizeRefresh: true, force: true)
+      _ = await (settings, home)
+    }
+    return nil
+  }
+
   /// Entfernt den aktiven Account und wechselt zum nächsten gespeicherten — oder zeigt Login.
   func logout() {
     guard let key = activeAccountKey ?? resolvedStoredAccountKey() else {
@@ -706,6 +831,8 @@ extension AppModel {
     }
     storedAccounts.removeAll { $0.accountKey == key }
     persistStoredAccounts()
+    discardUnfinishedDownloads(accountKey: key)
+    UpNextStore.removeStoredList(accountKey: key)
     guard removingActive else { return }
     if let next = storedAccounts.first {
       // Den entfernten Account beim Wechsel nicht wieder aus der laufenden Session einsortieren.
@@ -918,8 +1045,9 @@ extension AppModel {
       storedAccounts[idx].refreshToken = refreshToken.isEmpty ? nil : refreshToken
       storedAccounts[idx].serverURL = serverURL
       storedAccounts[idx].userId = userId
-      storedAccounts[idx].username = sessionUsername
-      storedAccounts[idx].userType = sessionUserType.isEmpty ? nil : sessionUserType
+      // Name/Typ stehen erst nach `/authorize` fest (Kaltstart, Server unerreichbar) — nicht leeren.
+      if !sessionUsername.isEmpty { storedAccounts[idx].username = sessionUsername }
+      if !sessionUserType.isEmpty { storedAccounts[idx].userType = sessionUserType }
       storedAccounts[idx].booksLibraryId = booksLib
       storedAccounts[idx].podcastsLibraryId = podcastsLib
       storedAccounts[idx].ebooksLibraryId = booksLib
@@ -936,8 +1064,8 @@ extension AppModel {
       storedAccounts[legacyIdx].refreshToken = refreshToken.isEmpty ? nil : refreshToken
       storedAccounts[legacyIdx].serverURL = serverURL
       storedAccounts[legacyIdx].userId = userId
-      storedAccounts[legacyIdx].username = sessionUsername
-      storedAccounts[legacyIdx].userType = sessionUserType.isEmpty ? nil : sessionUserType
+      if !sessionUsername.isEmpty { storedAccounts[legacyIdx].username = sessionUsername }
+      if !sessionUserType.isEmpty { storedAccounts[legacyIdx].userType = sessionUserType }
       storedAccounts[legacyIdx].booksLibraryId = booksLib
       storedAccounts[legacyIdx].podcastsLibraryId = podcastsLib
       storedAccounts[legacyIdx].ebooksLibraryId = booksLib
@@ -976,14 +1104,15 @@ extension AppModel {
   /// - Returns: `nil` bei Erfolg, sonst Fehlertext für die Anzeige **im Sheet**. Kein globales
   ///   `errorMessage`: dessen Root-Alert würde über dem offenen „Add account“-Sheet präsentieren, und
   ///   der Kaltstart-Filter verschluckte Netzwerkfehler (Spinner stoppt ohne Hinweis).
-  func addStoredAccount(server: String, username: String, password: String) async -> String? {
+  func addStoredAccount(server: String, method: AbstandSignInMethod) async -> String? {
     guard let url = ABSAPIClient.normalizeServerURL(server) else {
-      return "Please enter a valid server URL."
+      return String(localized: "Please enter a valid server URL.")
     }
+    AbstandCertificateStore.resetDeclined()
     syncStoredAccountFromSession()
     let preserveActiveKey = activeAccountKey
     do {
-      let res = try await ABSAPIClient.login(server: url, username: username, password: password)
+      let res = try await method.signIn(server: url)
       upsertStoredAccountFromUser(
         res.user,
         serverURL: server.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -994,8 +1123,7 @@ extension AppModel {
       persistStoredAccounts()
       return nil
     } catch {
-      if AbstandErrorFilter.isBenignCancellation(error) { return "" }
-      return error.localizedDescription
+      return signInErrorText(error)
     }
   }
 

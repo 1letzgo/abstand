@@ -8,5 +8,10 @@
 	     (CPTemplateApplicationSceneSessionRoleApplication → CarPlaySceneDelegate). -->
 	<key>com.apple.developer.carplay-audio</key>
 	<true/>
+	<!-- Gemeinsamer Ordner mit den Widgets (ContinueWidgetSnapshot). -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.de.letzgo.abstand</string>
+	</array>
 </dict>
 </plist>

@@ -12,11 +12,11 @@ enum PodcastAutoDownloadInterval: String, CaseIterable, Identifiable, Equatable 
 
   var label: String {
     switch self {
-    case .everyHour: "Every hour"
-    case .every6Hours: "Every 6 hours"
-    case .every12Hours: "Every 12 hours"
-    case .daily: "Daily"
-    case .weekly: "Weekly"
+    case .everyHour: String(localized: "Every hour")
+    case .every6Hours: String(localized: "Every 6 hours")
+    case .every12Hours: String(localized: "Every 12 hours")
+    case .daily: String(localized: "Daily")
+    case .weekly: String(localized: "Weekly")
     }
   }
 

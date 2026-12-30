@@ -22,6 +22,7 @@ struct PodcastEpisodeDetailView: View {
   @State private var confirmMarkEpisodeFinished = false
   @State private var confirmMarkEpisodeUnfinished = false
   @State private var didSeedCoverTintFromCache = false
+  @State private var addToListTarget: TitleListTarget?
   /// Memo für den synchronen Cover-Tint-Seed (sonst Disk-Read pro `body`, zweimal).
   @State private var coverTintMemo = CoverDominantTintSeedMemo()
 
@@ -100,6 +101,11 @@ struct PodcastEpisodeDetailView: View {
       if let loaded = await d { detail = loaded }
       listeningSessions = await s
       await loadCoverTint()
+    }
+    .sheet(item: $addToListTarget) { target in
+      AddToListSheet(target: target, store: model.playlists)
+        .environmentObject(model)
+        .themeAccentFromAppModel(model)
     }
     .alert("Reset listening progress?", isPresented: $confirmDiscardEpisodeProgress) {
       Button("Cancel", role: .cancel) {}
@@ -232,6 +238,24 @@ struct PodcastEpisodeDetailView: View {
       confirmDiscardEpisodeProgress = true
     }
     .tint(discardEnabled ? AppTheme.danger : model.appearancePalette.textSecondary)
+
+    Menu {
+      UpNextMenuItems(item: UpNextItem(episode: episode))
+      Divider()
+      Button {
+        guard let libraryId = episode.libraryId ?? model.selectedPodcastLibrary?.id else { return }
+        addToListTarget = TitleListTarget(
+          libraryId: libraryId, libraryItemId: episode.libraryItemId, episodeId: episode.episodeId,
+          title: episode.episodeTitle)
+      } label: {
+        Label("Add to…", systemImage: "text.badge.plus")
+      }
+      .disabled(!model.isNetworkReachable)
+    } label: {
+      Image(systemName: "ellipsis.circle")
+        .foregroundStyle(model.appearancePalette.textPrimary)
+    }
+    .accessibilityLabel(String(localized: "More actions", comment: "Accessibility"))
   }
 
   private var coverSection: some View {
@@ -384,7 +408,7 @@ struct PodcastEpisodeDetailView: View {
           DetailHeroMediaAction(
             id: "play",
             markSystemImage: isFinished ? "arrow.uturn.backward" : "checkmark",
-            markAccessibilityLabel: isFinished ? "Mark as not finished" : "Mark as finished",
+            markAccessibilityLabel: isFinished ? String(localized: "Mark as not finished") : String(localized: "Mark as finished"),
             markEnabled: true,
             onMark: {
               if isFinished {
@@ -420,7 +444,7 @@ struct PodcastEpisodeDetailView: View {
       VStack(alignment: .leading, spacing: DetailMetaLayoutMetrics.sectionCardSpacing) {
         if let episodeText {
           DetailDetailSectionCard {
-            DetailMetaField(title: "Description") {
+            DetailMetaField(title: String(localized: "Description")) {
               DetailMetaExpandableTextBlock(text: episodeText, isExpanded: $descriptionExpanded)
             }
           }
@@ -428,7 +452,7 @@ struct PodcastEpisodeDetailView: View {
 
         if !d.showAuthors.isEmpty {
           DetailDetailSectionCard {
-            DetailMetaField(title: d.showAuthors.count == 1 ? "Host" : "Hosts") {
+            DetailMetaField(title: d.showAuthors.count == 1 ? String(localized: "Host") : String(localized: "Hosts")) {
               VStack(alignment: .leading, spacing: DetailMetaLayoutMetrics.linkRowSpacing) {
                 ForEach(d.showAuthors, id: \.id) { author in
                   DetailAuthorLinkRow(authorId: author.id, name: author.name) {
@@ -443,7 +467,7 @@ struct PodcastEpisodeDetailView: View {
 
         if let subtitle {
           DetailDetailSectionCard {
-            DetailMetaField(title: "Subtitle") {
+            DetailMetaField(title: String(localized: "Subtitle")) {
               DetailMetaTextBlock(text: subtitle)
             }
           }
@@ -451,7 +475,7 @@ struct PodcastEpisodeDetailView: View {
 
         if let publishedLine {
           DetailDetailSectionCard {
-            DetailMetaField(title: "Published") {
+            DetailMetaField(title: String(localized: "Published")) {
               DetailMetaTextBlock(text: publishedLine)
             }
           }
@@ -459,7 +483,7 @@ struct PodcastEpisodeDetailView: View {
 
         if !categories.isEmpty {
           DetailDetailSectionCard {
-            DetailMetaField(title: "Categories") {
+            DetailMetaField(title: String(localized: "Categories")) {
               DetailMetaTextBlock(text: categories.joined(separator: ", "))
             }
           }
@@ -467,7 +491,7 @@ struct PodcastEpisodeDetailView: View {
 
         if let showNotesText {
           DetailDetailSectionCard {
-            DetailMetaField(title: "Show notes") {
+            DetailMetaField(title: String(localized: "Show notes")) {
               DetailMetaExpandableTextBlock(text: showNotesText, isExpanded: $showNotesExpanded)
             }
           }
@@ -477,8 +501,8 @@ struct PodcastEpisodeDetailView: View {
           expanded: $sessionsExpanded,
           sessions: listeningSessions,
           isNetworkReachable: model.isNetworkReachable,
-          emptyOnlineText: "No listening sessions recorded for this episode yet.",
-          emptyOfflineText: "No listening history cached yet.",
+          emptyOnlineText: String(localized: "No listening sessions recorded for this episode yet."),
+          emptyOfflineText: String(localized: "No listening history cached yet."),
           onJumpToSessionStart: { session in
             Task {
               await model.playPodcastEpisode(episode, resumeAtOverride: session.startTime)

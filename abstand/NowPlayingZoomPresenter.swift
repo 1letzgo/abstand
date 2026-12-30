@@ -126,10 +126,15 @@ struct NowPlayingZoomPresenter<OverlayContent: View>: UIViewControllerRepresenta
     private static func zoomOptions(for host: HostingController) -> UIViewController.Transition.ZoomOptions {
       let options = UIViewController.Transition.ZoomOptions()
       // Schließen per Ziehen: zusätzlich zum System-Default (`willBegin`) jede klar nach unten gerichtete
-      // Bewegung, egal wo sie beginnt — außer in einer heruntergescrollten Liste (Kapitel, Teleprompter):
-      // dort scrollt dieselbe Bewegung nach oben und darf den Player nicht schließen.
+      // Bewegung, egal wo sie beginnt — außer in einer heruntergescrollten Liste (Kapitel) und im
+      // Teleprompter-Text: dort scrollt dieselbe Bewegung und darf den Player nicht schließen.
       options.interactiveDismissShouldBegin = { [weak host] context in
-        if let host, isInsideScrolledScrollView(context.location, in: host.view) { return false }
+        if let host,
+          isInsideScrolledScrollView(context.location, in: host.view)
+            || SwipeToCloseExclusionArea.contains(context.location, in: host.view)
+        {
+          return false
+        }
         let v = context.velocity
         return context.willBegin || (v.dy > 0 && v.dy > abs(v.dx))
       }
@@ -166,6 +171,31 @@ struct NowPlayingZoomPresenter<OverlayContent: View>: UIViewControllerRepresenta
         presenter = presented
       }
       return presenter
+    }
+  }
+}
+
+/// Als Hintergrund einer View: Ziehen auf ihrer Fläche schließt den Player nicht (sie scrollt selbst).
+struct SwipeToCloseExclusionArea: UIViewRepresentable {
+  private static let areas = NSHashTable<UIView>.weakObjects()
+
+  func makeUIView(context: Context) -> UIView {
+    let view = UIView()
+    view.isUserInteractionEnabled = false
+    Self.areas.add(view)
+    return view
+  }
+
+  func updateUIView(_ uiView: UIView, context: Context) {}
+
+  static func dismantleUIView(_ uiView: UIView, coordinator: ()) {
+    areas.remove(uiView)
+  }
+
+  /// Liegt `point` (Koordinaten von `root`) auf einer solchen Fläche?
+  static func contains(_ point: CGPoint, in root: UIView) -> Bool {
+    areas.allObjects.contains { area in
+      area.window != nil && area.isDescendant(of: root) && area.bounds.contains(area.convert(point, from: root))
     }
   }
 }

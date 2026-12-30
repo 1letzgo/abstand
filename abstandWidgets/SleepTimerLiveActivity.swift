@@ -8,7 +8,7 @@ import WidgetKit
 /// „Paper"-Palette für die Extension. `AppTheme`/`AppColorPalette` gehören zum App-Target und
 /// stehen hier nicht zur Verfügung — die Werte spiegeln `AppColorPalette.paperPalette`/`inkPalette`
 /// und `AppTheme.defaultLightAccent`/`defaultAccent`. Bei Änderungen dort hier mitziehen.
-private struct SleepActivityPalette {
+struct SleepActivityPalette {
   let background: Color
   let textPrimary: Color
   let textSecondary: Color
@@ -109,7 +109,7 @@ private func sleepActivityClock(_ seconds: TimeInterval) -> String {
 }
 
 private func sleepActivityChapterLabel(_ count: Int) -> String {
-  count <= 1 ? "End of chapter" : "\(count) chapters left"
+  count <= 1 ? String(localized: "End of chapter") : String(localized: "\(count) chapters left")
 }
 
 // MARK: - Bausteine
@@ -179,9 +179,9 @@ private struct SleepActivityHeader: View {
 
   private var caption: String {
     switch phase {
-    case .paused: "Sleep Timer · Paused"
-    case .chapters where !state.isPlaying: "Sleep Timer · Paused"
-    default: "Sleep Timer"
+    case .paused: String(localized: "Sleep Timer · Paused")
+    case .chapters where !state.isPlaying: String(localized: "Sleep Timer · Paused")
+    default: String(localized: "Sleep Timer")
     }
   }
 
@@ -227,7 +227,7 @@ private struct SleepActivityButtons: View {
     HStack(spacing: SleepActivityMetrics.stackSpacing) {
       if phase.isTimed {
         Button(intent: ExtendSleepTimerIntent()) {
-          Text(verbatim: "+\(SleepTimerActivityConstants.extendMinutes) min")
+          Text(verbatim: String(localized: "+\(SleepTimerActivityConstants.extendMinutes) min"))
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(palette.background)
             .frame(maxWidth: .infinity)

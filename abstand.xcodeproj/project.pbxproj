@@ -11,6 +11,7 @@
 		37RD0B22FBA41D6001BFF73 /* ReadiumStreamer in Frameworks */ = {isa = PBXBuildFile; productRef = 37RD003F9D32F90003D078 /* ReadiumStreamer */; };
 		37RD0B32FBA41D6001BFF73 /* ReadiumNavigator in Frameworks */ = {isa = PBXBuildFile; productRef = 37RD004F9D32F90003D078 /* ReadiumNavigator */; };
 		37AC00022FF0000000A10001 /* abstandWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 37AC00012FF0000000A10001 /* abstandWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		37AD00022FF0000000A10001 /* abstandWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 37AD00012FF0000000A10001 /* abstandWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -20,6 +21,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 37AC00062FF0000000A10001;
 			remoteInfo = abstandWidgets;
+		};
+		37AD000C2FF0000000A10001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 37DCB4F92F9D32F90003D078 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 37AD00062FF0000000A10001;
+			remoteInfo = abstandWatch;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -35,11 +43,23 @@
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		37AD000A2FF0000000A10001 /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				37AD00022FF0000000A10001 /* abstandWatch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		37DCB5012F9D32F90003D078 /* abstand.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = abstand.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		37AC00012FF0000000A10001 /* abstandWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = abstandWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		37AD00012FF0000000A10001 /* abstandWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = abstandWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -49,6 +69,13 @@
 				Info.plist,
 			);
 			target = 37AC00062FF0000000A10001 /* abstandWidgets */;
+		};
+		37AD00052FF0000000A10001 /* Exceptions for "abstandWatch" folder in "abstandWatch" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 37AD00062FF0000000A10001 /* abstandWatch */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -71,6 +98,19 @@
 			path = abstandWidgets;
 			sourceTree = "<group>";
 		};
+		37AD00032FF0000000A10001 /* abstandWatch */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				37AD00052FF0000000A10001 /* Exceptions for "abstandWatch" folder in "abstandWatch" target */,
+			);
+			path = abstandWatch;
+			sourceTree = "<group>";
+		};
+		37AD00042FF0000000A10001 /* abstandWatchShared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = abstandWatchShared;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -91,6 +131,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		37AD00082FF0000000A10001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -100,6 +147,8 @@
 				37DCB5032F9D32F90003D078 /* abstand */,
 				37AC00042FF0000000A10001 /* abstandShared */,
 				37AC00032FF0000000A10001 /* abstandWidgets */,
+				37AD00032FF0000000A10001 /* abstandWatch */,
+				37AD00042FF0000000A10001 /* abstandWatchShared */,
 				37DCB5022F9D32F90003D078 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -109,6 +158,7 @@
 			children = (
 				37DCB5012F9D32F90003D078 /* abstand.app */,
 				37AC00012FF0000000A10001 /* abstandWidgets.appex */,
+				37AD00012FF0000000A10001 /* abstandWatch.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -124,15 +174,18 @@
 				37DCB4FE2F9D32F90003D078 /* Frameworks */,
 				37DCB4FF2F9D32F90003D078 /* Resources */,
 				37AC000A2FF0000000A10001 /* Embed Foundation Extensions */,
+				37AD000A2FF0000000A10001 /* Embed Watch Content */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				37AC000B2FF0000000A10001 /* PBXTargetDependency */,
+				37AD000B2FF0000000A10001 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				37DCB5032F9D32F90003D078 /* abstand */,
 				37AC00042FF0000000A10001 /* abstandShared */,
+				37AD00042FF0000000A10001 /* abstandWatchShared */,
 			);
 			name = abstand;
 			packageProductDependencies = (
@@ -167,6 +220,29 @@
 			productReference = 37AC00012FF0000000A10001 /* abstandWidgets.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		37AD00062FF0000000A10001 /* abstandWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 37AD000D2FF0000000A10001 /* Build configuration list for PBXNativeTarget "abstandWatch" */;
+			buildPhases = (
+				37AD00072FF0000000A10001 /* Sources */,
+				37AD00082FF0000000A10001 /* Frameworks */,
+				37AD00092FF0000000A10001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				37AD00032FF0000000A10001 /* abstandWatch */,
+				37AD00042FF0000000A10001 /* abstandWatchShared */,
+			);
+			name = abstandWatch;
+			packageProductDependencies = (
+			);
+			productName = abstandWatch;
+			productReference = 37AD00012FF0000000A10001 /* abstandWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -183,6 +259,9 @@
 					37AC00062FF0000000A10001 = {
 						CreatedOnToolsVersion = 26.3;
 					};
+					37AD00062FF0000000A10001 = {
+						CreatedOnToolsVersion = 27.3;
+					};
 				};
 			};
 			buildConfigurationList = 37DCB4FC2F9D32F90003D078 /* Build configuration list for PBXProject "abstand" */;
@@ -191,6 +270,7 @@
 			knownRegions = (
 				en,
 				Base,
+				de,
 			);
 			mainGroup = 37DCB4F82F9D32F90003D078;
 			minimizedProjectReferenceProxies = 1;
@@ -204,6 +284,7 @@
 			targets = (
 				37DCB5002F9D32F90003D078 /* abstand */,
 				37AC00062FF0000000A10001 /* abstandWidgets */,
+				37AD00062FF0000000A10001 /* abstandWatch */,
 			);
 		};
 /* End PBXProject section */
@@ -217,6 +298,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		37AC00092FF0000000A10001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		37AD00092FF0000000A10001 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -240,6 +328,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		37AD00072FF0000000A10001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -247,6 +342,12 @@
 			isa = PBXTargetDependency;
 			target = 37AC00062FF0000000A10001 /* abstandWidgets */;
 			targetProxy = 37AC000C2FF0000000A10001 /* PBXContainerItemProxy */;
+		};
+		37AD000B2FF0000000A10001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			platformFilter = ios;
+			target = 37AD00062FF0000000A10001 /* abstandWatch */;
+			targetProxy = 37AD000C2FF0000000A10001 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -374,7 +475,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = abstand/abstand.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 200;
+				CURRENT_PROJECT_VERSION = 255;
 				DEVELOPMENT_TEAM = 699G2QY959;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -392,7 +493,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.8.1;
+				MARKETING_VERSION = 2.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = de.letzgo.abstand;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -417,7 +518,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = abstand/abstand.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 200;
+				CURRENT_PROJECT_VERSION = 255;
 				DEVELOPMENT_TEAM = 699G2QY959;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -435,7 +536,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.8.1;
+				MARKETING_VERSION = 2.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = de.letzgo.abstand;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -456,8 +557,9 @@
 		37AC000E2FF0000000A10001 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = abstandWidgets/abstandWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 200;
+				CURRENT_PROJECT_VERSION = 255;
 				DEVELOPMENT_TEAM = 699G2QY959;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = abstandWidgets/Info.plist;
@@ -469,7 +571,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.8.1;
+				MARKETING_VERSION = 2.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = de.letzgo.abstand.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -488,8 +590,9 @@
 		37AC000F2FF0000000A10001 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = abstandWidgets/abstandWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 200;
+				CURRENT_PROJECT_VERSION = 255;
 				DEVELOPMENT_TEAM = 699G2QY959;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = abstandWidgets/Info.plist;
@@ -501,7 +604,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.8.1;
+				MARKETING_VERSION = 2.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = de.letzgo.abstand.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -514,6 +617,74 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		37AD000E2FF0000000A10001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 255;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = abstandWatch/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = abstand;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = de.letzgo.abstand;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = de.letzgo.abstand.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.2;
+			};
+			name = Debug;
+		};
+		37AD000F2FF0000000A10001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 255;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = abstandWatch/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = abstand;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = de.letzgo.abstand;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = de.letzgo.abstand.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.2;
 			};
 			name = Release;
 		};
@@ -543,6 +714,15 @@
 			buildConfigurations = (
 				37AC000E2FF0000000A10001 /* Debug */,
 				37AC000F2FF0000000A10001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		37AD000D2FF0000000A10001 /* Build configuration list for PBXNativeTarget "abstandWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				37AD000E2FF0000000A10001 /* Debug */,
+				37AD000F2FF0000000A10001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

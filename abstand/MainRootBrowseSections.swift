@@ -21,13 +21,13 @@ extension MainRootView {
 
   var booksBrowseAuthorListBody: some View {
     LazyVStack(alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
-      TabContentSectionTitle(title:"Authors")
+      TabContentSectionTitle(title:String(localized: "Authors"))
       if !model.isNetworkReachable, !model.offlineHomeUIActive {
         booksBrowseOfflineHint
       } else if model.browseAuthorsLoading && model.browseAuthors.isEmpty {
         booksBrowseCenteredProgress
       } else if model.browseAuthors.isEmpty {
-        AbstandSectionEmptyState(text: "No authors found.")
+        AbstandSectionEmptyState(text: String(localized: "No authors found."))
       } else {
         ForEach(model.browseAuthors) { author in
           Button {
@@ -49,13 +49,13 @@ extension MainRootView {
     let columns = AppTheme.Layout.facetTileGridColumns
 
     return VStack(alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
-      TabContentSectionTitle(title:"Narrators")
+      TabContentSectionTitle(title:String(localized: "Narrators"))
       if !model.isNetworkReachable, !model.offlineHomeUIActive {
         booksBrowseOfflineHint
       } else if model.browseNarratorsLoading && model.browseNarrators.isEmpty {
         booksBrowseCenteredProgress
       } else if model.browseNarrators.isEmpty {
-        AbstandSectionEmptyState(text: "No narrators found.")
+        AbstandSectionEmptyState(text: String(localized: "No narrators found."))
       } else {
         LazyVGrid(columns: columns, alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
           ForEach(model.browseNarrators) { narrator in
@@ -77,13 +77,13 @@ extension MainRootView {
 
   var booksBrowseSeriesListBody: some View {
     LazyVStack(alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
-      TabContentSectionTitle(title:"Series")
+      TabContentSectionTitle(title: String(localized: "Series.plural", defaultValue: "Series", comment: "Plural: Liste mehrerer Buchreihen"))
       if !model.isNetworkReachable, !model.offlineHomeUIActive {
         booksBrowseOfflineHint
       } else if model.browseSeriesLoading && model.browseSeries.isEmpty {
         booksBrowseCenteredProgress
       } else if model.browseSeries.isEmpty {
-        AbstandSectionEmptyState(text: "No series found.")
+        AbstandSectionEmptyState(text: String(localized: "No series found."))
       } else {
         ForEach(model.browseSeries) { series in
           Button {
@@ -107,13 +107,13 @@ extension MainRootView {
     let columns = AppTheme.Layout.facetTileGridColumns
 
     return VStack(alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
-      TabContentSectionTitle(title:"Collections")
+      TabContentSectionTitle(title:String(localized: "Collections"))
       if !model.isNetworkReachable, !model.offlineHomeUIActive {
         booksBrowseOfflineHint
       } else if model.browseCollectionsLoading && model.browseCollections.isEmpty {
         booksBrowseCenteredProgress
       } else if model.browseCollections.isEmpty {
-        AbstandSectionEmptyState(text: "No collections found.")
+        AbstandSectionEmptyState(text: String(localized: "No collections found."))
       } else {
         LazyVGrid(columns: columns, alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
           ForEach(model.browseCollections) { collection in
@@ -141,13 +141,13 @@ extension MainRootView {
     let columns = AppTheme.Layout.facetTileGridColumns
 
     return VStack(alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
-      TabContentSectionTitle(title:"Tags")
+      TabContentSectionTitle(title:String(localized: "Tags"))
       if !model.isNetworkReachable, !model.offlineHomeUIActive {
         booksBrowseOfflineHint
       } else if model.browseTagsLoading && model.browseTags.isEmpty {
         booksBrowseCenteredProgress
       } else if model.browseTags.isEmpty {
-        AbstandSectionEmptyState(text: "No tags found.")
+        AbstandSectionEmptyState(text: String(localized: "No tags found."))
       } else {
         LazyVGrid(columns: columns, alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
           ForEach(model.browseTags) { tag in
@@ -171,13 +171,13 @@ extension MainRootView {
     let columns = AppTheme.Layout.facetTileGridColumns
 
     return VStack(alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
-      TabContentSectionTitle(title:"Genres")
+      TabContentSectionTitle(title:String(localized: "Genres"))
       if !model.isNetworkReachable, !model.offlineHomeUIActive {
         booksBrowseOfflineHint
       } else if model.browseGenresLoading && model.browseGenres.isEmpty {
         booksBrowseCenteredProgress
       } else if model.browseGenres.isEmpty {
-        AbstandSectionEmptyState(text: "No genres found.")
+        AbstandSectionEmptyState(text: String(localized: "No genres found."))
       } else {
         LazyVGrid(columns: columns, alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
           ForEach(model.browseGenres) { genre in
@@ -201,7 +201,7 @@ extension MainRootView {
   func browseAuthorRow(_ author: ABSLibraryAuthorListItem) -> some View {
     BrowseEntityRowCard(
       title: author.name,
-      detailLabel: "Books",
+      detailLabel: String(localized: "Books"),
       detailValue: browseEntityBooksCountLine(count: author.numBooks),
       cacheItemId: "author:\(author.id)",
       coverURL: author.hasAuthorImage ? model.authorImageURL(authorId: author.id) : nil,
@@ -215,7 +215,7 @@ extension MainRootView {
     let bookIds = model.browseSeriesCoverBookIds(from: series.books)
     BrowseEntityRowCard(
       title: series.name,
-      detailLabel: "Books",
+      detailLabel: String(localized: "Books"),
       detailValue: booksBrowseCountLine(count: series.books?.count),
       cacheItemId: bookIds.first ?? placeholder,
       coverURL: bookIds.first.flatMap { model.coverURL(for: $0) },

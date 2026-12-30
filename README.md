@@ -29,7 +29,7 @@ Taken on the public Audiobookshelf demo server (LibriVox content).
 - **Home** — continue listening, shelves, and a “Your Listening” card (bars for the week plus a 4-week heatmap); you can switch it off or reorder it under Settings → Appearance → Home
 - **Stats** — level, timeline, top 10 and sessions, in the Settings tab
 - **eBooks** — EPUB and PDF reader (Readium) in its own tab; if a book has both ebook and audio you can jump from the reading position to the audio position and back
-- **Teleprompter** — on-device transcript of what’s being spoken, shown in the player; tap a word to look it up or translate it. Needs Apple’s `SpeechTranscriber`, so it doesn’t run in the Simulator
+- **Teleprompter** — on-device transcript of what’s being spoken, shown in the player; scroll freely, tap a word to jump there, touch and hold to look it up or translate it. Uses subtitle files (.vtt, .srt, .lrc) next to the audio if there are any; otherwise it needs Apple’s `SpeechTranscriber`, which doesn’t run in the Simulator. Finished transcripts can optionally be saved next to the audiobook as a subtitle file, so your other devices don’t have to prepare them again (off by default, needs upload and update permission)
 - **Podcasts** — search and charts, subscribe, per-show auto-download schedule, download single feed episodes to the server
 - **Downloads / offline** — auto download on Wi‑Fi, remove when finished, offline mode that works from the local copy
 - **Server admin** — users, libraries, metadata edit/match, chapter editor, M4B converter
@@ -43,6 +43,7 @@ Taken on the public Audiobookshelf demo server (LibriVox content).
 - **Android 8.0** (API 26) or newer for the Android app
 
 ## Links
+- **App Store:** https://apps.apple.com/app/abstand/id6758288688
 - **TestFlight:** https://testflight.apple.com/join/ebs5RRG9
 - **Android (APK):** https://github.com/1letzgo/abstand/releases
 

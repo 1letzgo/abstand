@@ -205,13 +205,30 @@ final class AppModel: ObservableObject {
   /// Nur der Fehler-Alert hängt daran — also nur bei offenem Fehler benachrichtigen.
   var isNowPlayingOverlayVisible = false {
     willSet {
-      if newValue != isNowPlayingOverlayVisible, errorMessage != nil { objectWillChange.send() }
+      if newValue != isNowPlayingOverlayVisible, errorMessage != nil || sessionReauthRequested {
+        objectWillChange.send()
+      }
     }
   }
 
   /// Globaler Root-Alert nur, wenn kein Vollbild-Overlay (Player/Reader) darüber liegt.
   var showsRootErrorAlert: Bool {
     errorMessage != nil && !isNowPlayingOverlayVisible && ebookReaderSession == nil
+  }
+
+  /// Server lehnt die Session endgültig ab (auch `/auth/refresh`) — bis zur erneuten Anmeldung.
+  @Published var isSessionExpired = false
+  /// Anmelde-Sheet am Root angefordert (einmal je Ablauf; danach über Settings → Account).
+  @Published var sessionReauthRequested = false
+  /// Läuft, solange nach einem 401 geprüft wird, ob die Session wirklich abgelaufen ist.
+  var sessionProbeTask: Task<Void, Never>?
+  /// Während der Prüfung zurückgehaltene 401-Meldung — nur zeigen, wenn kein Anmelde-Sheet kommt.
+  var deferredUnauthorizedMessage: String?
+
+  /// Wie der Fehler-Alert: nicht unter Vollbild-Overlays oder dem Verbindungs-Alert präsentieren.
+  var showsSessionReauthSheet: Bool {
+    sessionReauthRequested && !isNowPlayingOverlayVisible && ebookReaderSession == nil
+      && !showsServerConnectionConnectingOverlay
   }
   @Published var isPreparingEbook = false
   /// Debounce für `PATCH /api/me/progress` mit `ebookProgress` (Lese-Sync wie ABS-Web).
@@ -367,6 +384,8 @@ final class AppModel: ObservableObject {
   /// Zähler: ein `objectWillChange` genau zum Animationsstart ließ jede Model-beobachtende View der App
   /// neu rendern — das Ein-/Ausfahren ruckelte.
   let nowPlayingSheetRequests = PassthroughSubject<Bool, Never>()
+  /// Am Titelende: Der große Player bleibt offen, bis feststeht, ob ein nächster Titel startet.
+  private var continuesAfterTitleEnd = false
   /// Feuert, **nachdem** die UIKit-Dismiss-Animation durch ist. Aufräumarbeiten an den
   /// Katalog-ScrollViews hängen hieran — während der Animation kosten sie Frames und
   /// lassen die Inhalte dahinter sichtbar springen. Subject statt `@Published`: sonst rendert
@@ -388,6 +407,11 @@ final class AppModel: ObservableObject {
     }
   }
   @Published private(set) var isServerAdmin = false
+  /// Sammlungen bearbeiten bzw. löschen (Server-Rechte `update`/`delete`).
+  @Published private(set) var canUpdateLibrary = false
+  @Published private(set) var canDeleteLibrary = false
+  /// Dateien in vorhandene Titelordner legen (Server-Rechte `upload` und `update`).
+  @Published private(set) var canUploadToLibrary = false
   @Published private(set) var isServerRoot = false
   @Published private(set) var serverSettings: ABSServerSettings?
   /// Aktive/kürzliche M4B-Konvertierungen (Settings → Server → Convert to M4B).
@@ -397,7 +421,12 @@ final class AppModel: ObservableObject {
   private var m4bEncodePollTask: Task<Void, Never>?
   private let m4bAdminSocket = ABSAdminSocketClient()
   private var m4bSocketBound = false
-  @Published private(set) var listeningStats: ABSListeningStatsResponse?
+  /// Anzeige-Stand: `serverListeningStats` plus Hörzeit, die der Server noch nicht hat (`AppModelOffline`).
+  @Published var listeningStats: ABSListeningStatsResponse?
+  var serverListeningStats: ABSListeningStatsResponse? { didSet { refreshDisplayedListeningStats() } }
+  /// Gehörte, noch nicht übertragene Sekunden.
+  @Published var unsentListeningSeconds = 0
+  var lastOfflineAchievementsRebuild: Date?
   @Published private(set) var listeningStatsFetchedAt: Date?
   @Published private(set) var listeningStatsLoading = false
   /// Stats-Level-Achievements: zuerst leer/Cache, danach asynchron aus Stats + Fortschritt.
@@ -412,7 +441,11 @@ final class AppModel: ObservableObject {
   /// Anzeige-Metadaten für laufende/wartende Downloads — wird beim Download-Start gefüllt,
   /// damit der Download-Manager (Settings) Titel/Show zeigt, BEVOR das Manifest geschrieben ist.
   /// Besonders wichtig für Podcast-Folgen, deren In-Memory-Katalog oft leer ist (Relaunch, BG-Download).
-  @Published private(set) var pendingDownloadCatalog: [String: DownloadCatalogEntry] = [:]
+  @Published var pendingDownloadCatalog: [String: DownloadCatalogEntry] = [:]
+  /// Begonnene, noch nicht fertige Downloads aller Accounts (siehe `AppModelDownloads`).
+  @Published var unfinishedDownloads: [UnfinishedDownload] = UnfinishedDownload.load()
+  /// Letzter automatischer Fortsetzungsversuch je Titel — verhindert Schleifen bei Serverfehlern.
+  var lastAutomaticDownloadAttempt: [String: Date] = [:]
   /// Aus `download.json` gebaute Stubs für Offline-Katalog und Download-UI.
   @Published private(set) var downloadedShelfBooks: [ABSBook] = []
   /// Re-Entry-Guard für `refreshDownloadedShelfFromManifests` — verhindert redundante Manifest-Scans
@@ -576,6 +609,19 @@ final class AppModel: ObservableObject {
   @Published var smartDownloadOnWiFi: Bool = AppModel.initialSmartDownloadOnWiFi() {
     didSet { UserDefaults.standard.set(smartDownloadOnWiFi, forKey: Keys.smartDlAutoWifi) }
   }
+  @Published var preloadUpcomingCount: Int = UserDefaults.standard.integer(forKey: Keys.preloadUpcomingCount) {
+    didSet { UserDefaults.standard.set(preloadUpcomingCount, forKey: Keys.preloadUpcomingCount) }
+  }
+  @Published var continueWithNextInSeries: Bool =
+    UserDefaults.standard.object(forKey: Keys.continueNextInSeries) as? Bool ?? true
+  {
+    didSet { UserDefaults.standard.set(continueWithNextInSeries, forKey: Keys.continueNextInSeries) }
+  }
+  @Published var continueWithNextEpisode: Bool =
+    UserDefaults.standard.object(forKey: Keys.continueNextEpisode) as? Bool ?? true
+  {
+    didSet { UserDefaults.standard.set(continueWithNextEpisode, forKey: Keys.continueNextEpisode) }
+  }
   /// Read-Along-Transkripte für heruntergeladene Bücher im Vordergrund vorproduzieren.
   /// Standard an: ohne Vorproduktion finden Read Along und Teleprompter meist kein Transkript.
   @Published var readAlongPrefetchEnabled: Bool =
@@ -587,7 +633,18 @@ final class AppModel: ObservableObject {
       transcriptPrefetcher.setEnabled(readAlongPrefetchEnabled)
     }
   }
+  /// Fertige Transkripte als Untertitel-Datei in die Hörbuchordner auf dem Server legen.
+  /// Standard aus: Die App schreibt nur nach ausdrücklicher Zustimmung in fremde Ordner.
+  @Published var shareTranscriptsEnabled: Bool = UserDefaults.standard.bool(forKey: Keys.shareTranscripts) {
+    didSet {
+      UserDefaults.standard.set(shareTranscriptsEnabled, forKey: Keys.shareTranscripts)
+      guard oldValue != shareTranscriptsEnabled else { return }
+      transcriptPrefetcher.sharing.reset()
+      if shareTranscriptsEnabled { transcriptPrefetcher.restart() }
+    }
+  }
   let transcriptPrefetcher = PlayerTranscriptPrefetcher()
+  private let continueWidgetPublisher = ContinueWidgetPublisher()
   /// Lokale Downloads entfernen, sobald Hörbuch oder Podcast-Folge als fertig markiert ist.
   @Published var smartDownloadRemoveWhenFinished: Bool = AppModel.initialSmartDownloadRemoveWhenFinished() {
     didSet {
@@ -633,7 +690,16 @@ final class AppModel: ObservableObject {
     !mayUseServerNetwork || !isNetworkReachable
   }
 
-  @Published var isServerReachable = false
+  @Published var isServerReachable = false {
+    didSet { serverReachabilityDidChange(from: oldValue) }
+  }
+  /// Server hat mehrfach nicht geantwortet (anders als z. B. eine abgelaufene Anmeldung).
+  @Published var isServerSilent = false
+  @Published var isCheckingServer = false
+  var serverWatch = ServerWatch()
+  var serverWatchTask: Task<Void, Never>?
+  var serverWatchGeneration = 0
+  var isCheckingServerAfterFailure = false
   @Published private(set) var isServerConnectionProbeInProgress = false
   /// App-Start (Bootstrap): Verbindungs-Alert bis Floating Bar bereit (oder kein Resume).
   @Published var isAppBootstrapInProgress = false
@@ -828,7 +894,7 @@ final class AppModel: ObservableObject {
   }
 
   /// Serialisiert Offline↔Online: eine laufende Transition, Generation nach jedem `await`.
-  private func scheduleOfflineModeTransition(entering: Bool) {
+  func scheduleOfflineModeTransition(entering: Bool) {
     offlineModeGeneration &+= 1
     let generation = offlineModeGeneration
     modeTransitionTask?.cancel()
@@ -942,12 +1008,20 @@ final class AppModel: ObservableObject {
   var refreshToken: String = UserDefaults.standard.string(forKey: Keys.refreshToken) ?? ""
 
   /// Gespeicherte Accounts für schnellen Wechsel ohne erneute Passwort-Eingabe.
+  var lastNetworkSignature: String?
   @Published var storedAccounts: [ABSStoredAccount] = []
   @Published var activeAccountKey: String?
   @Published var isSwitchingAccount = false
 
   let player = PlaybackController()
   let downloads = DownloadManager()
+  /// Playlists samt Durchspielen — eigenes Objekt, damit Änderungen nicht die ganze App neu zeichnen.
+  private(set) lazy var playlists = PlaylistStore(model: self)
+  private(set) lazy var upNext = UpNextStore(model: self)
+  private(set) lazy var sleepAutomation = SleepTimerAutomation(model: self)
+  /// Stand, für den die nächsten Titel schon vorab geladen wurden.
+  var upcomingPreloadSignature: String?
+  var upcomingPreloadPlayingSince: Date?
   /// Nur Player-Chrome — entkoppelt `tabViewBottomAccessory` von übrigen `@Published`-Feldern in `AppModel`.
   let floatingChrome = FloatingPlayerChromeController()
 
@@ -958,7 +1032,7 @@ final class AppModel: ObservableObject {
     return 56
   }
 
-  private var cancellables = Set<AnyCancellable>()
+  var cancellables = Set<AnyCancellable>()
 
   var client: ABSAPIClient?
   static let libraryCatalogPageLimit = 80
@@ -1045,7 +1119,7 @@ final class AppModel: ObservableObject {
   /// Persistiert je Server + Benutzer — sonst wüsste der Offline-Sync nach einem Neustart nicht mehr,
   /// welche Einträge wirklich lokal geändert wurden.
   /// Während `clearInMemorySessionState` — lokale Sync-Callbacks aus dem Player-Abriss ignorieren.
-  private var isClearingSessionState = false
+  var isClearingSessionState = false
   var pendingLocalProgressSyncKeys: Set<String> = [] {
     didSet {
       guard persistsPendingLocalProgressSyncKeys, oldValue != pendingLocalProgressSyncKeys else { return }
@@ -1069,7 +1143,8 @@ final class AppModel: ObservableObject {
   private var persistsPendingBookmarkChanges = true
   private var isFlushingPendingBookmarkChanges = false
   /// Re-Entrancy-Schutz für `flushPendingOfflineListeningTime` (Path-Monitor + Offline-Sync parallel).
-  private var isFlushingPendingOfflineListeningTime = false
+  var isFlushingPendingOfflineListeningTime = false
+  private var isSyncingOfflineProgress = false
   /// „Fertig“ lokal gesetzt — schützt vor veraltetem `mediaProgress` nach Offline-Sync.
   private var localFinishedProgressKeys: Set<String> = []
   /// Reset Progress: Keys gegen Wiedereinspeisung aus SwiftData/`authorize`, mit Zeitpunkt des Resets (ms).
@@ -1098,6 +1173,16 @@ final class AppModel: ObservableObject {
     case library = "Audiobooks"
     case ebooks = "eBooks"
     case podcasts = "Podcasts"
+
+    var title: String {
+      switch self {
+      case .start: String(localized: "Home")
+      case .search: String(localized: "Search")
+      case .library: String(localized: "Audiobooks")
+      case .ebooks: String(localized: "eBooks")
+      case .podcasts: String(localized: "Podcasts")
+      }
+    }
   }
 
   enum MediaCatalogKind: String, CaseIterable, Identifiable, Hashable {
@@ -1133,8 +1218,8 @@ final class AppModel: ObservableObject {
     reapplyAppearance(systemColorScheme: .dark)
     CarPlayCoordinator.shared.bind(appModel: self)
     // Zentrale 401-Erkennung (ABSAPIClient wirft `.unauthorized` und postet hierher) —
-    // statt stiller Auth-Fails in einzelnen Call-Sites. Reaktion: prominent loggen;
-    // Client wird beim nächsten Request über `restoreServerClientIfNeeded()` neu aufgebaut.
+    // statt stiller Auth-Fails in einzelnen Call-Sites. Reaktion: loggen und prüfen, ob die Session
+    // endgültig abgelaufen ist — dann Anmelde-Sheet (`handleSessionUnauthorized`).
     sessionUnauthorizedObserver = NotificationCenter.default.addObserver(
       forName: .abstandSessionUnauthorized, object: nil, queue: .main
     ) { [weak self] _ in
@@ -1145,6 +1230,7 @@ final class AppModel: ObservableObject {
         AppLog.bootstrap.fault(
           "401 from server — token rejected (serverURL=\(self.serverURL, privacy: .private))")
         self.objectWillChange.send()
+        self.handleSessionUnauthorized()
       }
     }
     // `/auth/refresh` im Client hat Tokens rotiert → Session, UserDefaults und Account-Liste nachziehen.
@@ -1160,6 +1246,8 @@ final class AppModel: ObservableObject {
           serverURL: server, accessToken: access, refreshToken: refresh, previousRefreshToken: previous)
       }
     }
+    bindServerAddressRouter()
+    continueWidgetPublisher.bind(model: self)
     // Player-Ticks nicht pauschal an `AppModel` — Floating-Bar hat `FloatingPlayerChromeController`.
     // Nur Mini-Player-Einblendung (Scroll-Inset) bei aktivem Titel.
     player.$activeBook
@@ -1214,9 +1302,11 @@ final class AppModel: ObservableObject {
       let reachable = path.status == .satisfied
       let onWiFiOrEthernet =
         path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+      let signature = AppModel.networkSignature(of: path)
       Task { @MainActor [weak self] in
         guard let model = self else { return }
         let wasReachable = model.isNetworkReachable
+        model.noteNetworkSignature(signature)
         // Nur bei Änderung zuweisen — der Monitor feuert auch bei Interface-/Pfad-Details ohne
         // Erreichbarkeitswechsel, und jede `@Published`-Zuweisung invalidiert alle Views.
         if wasReachable != reachable {
@@ -1230,6 +1320,8 @@ final class AppModel: ObservableObject {
         if wasReachable != reachable {
           model.refreshDownloadedShelfFromManifests()
         }
+        // Netz (oder WLAN) ist da: unterbrochene Downloads fortsetzen.
+        if reachable { model.resumeUnfinishedDownloads(ignoringCooldown: !wasReachable) }
         if !reachable {
           model.isServerReachable = false
           if !model.offlineHomeUIActive {
@@ -1264,6 +1356,8 @@ final class AppModel: ObservableObject {
             await model.loadStartDashboard(force: true, replaceContinueShelves: true)
           }
         }
+        // Netz weg oder wieder da: nicht die Wartezeit der Server-Beobachtung abwarten.
+        if wasReachable != reachable { model.checkServerNow() }
       }
     }
     pathMonitor.start(queue: pathMonitorQueue)
@@ -1275,9 +1369,36 @@ final class AppModel: ObservableObject {
     player.onPlaybackTick = { [weak self] in
       self?.handleSmartDownloadPlaybackTick()
       self?.maybeRecordActivePlaybackProgressPeriodically()
+      self?.preloadUpcomingTitlesIfNeeded()
+      self?.sleepAutomation.handlePlaybackTick()
     }
+    player.onCastError = { [weak self] in self?.errorMessage = $0 }
+    player.onSleepTimerExpired = { [weak self] mode in self?.sleepAutomation.timerExpired(mode: mode) }
+    player.onSleepTimerTurnedOff = { [weak self] in self?.sleepAutomation.timerTurnedOffByUser() }
     player.onLocalPlaybackWithoutSessionSync = { [weak self] snapshot in
       await self?.syncLocalDownloadedPlaybackToServer(snapshot)
+    }
+    player.listeningScope = { [weak self] in self?.offlineListeningStorageKey() ?? "" }
+    player.onUndeliveredListening = { [weak self] snapshot, scope in
+      guard let self, !scope.isEmpty else { return }
+      self.logOfflineListening(
+        seconds: snapshot.timeListened, libraryItemId: snapshot.libraryItemId, episodeId: snapshot.episodeId,
+        position: snapshot.position, duration: snapshot.duration, storageKey: scope)
+    }
+    player.onStreamLost = { [weak self] in
+      guard let self else { return }
+      self.errorMessage = String(localized: "The connection to the server was lost. Tap play to continue listening.")
+      self.verifyServerReachable()
+    }
+    player.onServerRequestFailed = { [weak self] in self?.verifyServerReachable() }
+    player.serverAnswers = { [weak self] in await self?.serverAnswers() ?? false }
+    player.resolveStartPosition = { [weak self] itemId, episodeId, local, session in
+      await self?.resolvedStartPosition(
+        libraryItemId: itemId, episodeId: episodeId, local: local, session: session) ?? max(local, session)
+    }
+    player.newerServerPosition = { [weak self] itemId, episodeId, position, since, lastSent in
+      await self?.newerServerPosition(
+        libraryItemId: itemId, episodeId: episodeId, position: position, since: since, lastSent: lastSent)
     }
     player.onAudiobookPlaybackCompleted = { [weak self] in
       Task { @MainActor [weak self] in
@@ -1293,6 +1414,12 @@ final class AppModel: ObservableObject {
     transcriptPrefetcher.configure(player: player) { [weak self] in
       self?.downloadedTranscriptJobs() ?? []
     }
+    transcriptPrefetcher.sharing.connection = { [weak self] in
+      guard let self, let client = self.client, self.mayUseServerNetwork, self.isNetworkReachable else { return nil }
+      return .init(
+        client: client, mayUpload: self.shareTranscriptsEnabled && self.canUploadToLibrary, isAdmin: self.isServerAdmin)
+    }
+    transcriptPrefetcher.sharing.onFetched = { [weak self] in self?.player.subtitleFilesArrived(storageId: $0) }
     transcriptPrefetcher.setEnabled(readAlongPrefetchEnabled)
     player.onActiveMediaPrepared = { [weak self] in
       guard let self, self.readAlongPrefetchEnabled else { return }
@@ -1443,7 +1570,9 @@ final class AppModel: ObservableObject {
           storageId: id,
           title: manifest.displayTitle ?? "",
           languageTag: languageTag,
-          sources: sources
+          sources: sources,
+          share: ep.isEmpty
+            ? .init(itemId: manifest.libraryItemId, folder: root, serverTrackIndices: tracks.map(\.index)) : nil
         ))
     }
     return jobs
@@ -1468,7 +1597,7 @@ final class AppModel: ObservableObject {
           libraryItemId: manifest.libraryItemId,
           libraryId: manifest.libraryId,
           episodeId: ep,
-          episodeTitle: title.isEmpty ? "Episode" : title,
+          episodeTitle: title.isEmpty ? String(localized: "Episode") : title,
           showTitle: show,
           authorLine: show,
           duration: manifest.totalDuration ?? 0,
@@ -1529,7 +1658,7 @@ final class AppModel: ObservableObject {
     if let e = podcastFilteredEpisodes.first(where: { $0.progressLookupKey == lookup }) { return e }
     let showTitle =
       podcastShows.first(where: { $0.id == book.id })?.displayTitle.trimmingCharacters(
-        in: .whitespacesAndNewlines) ?? "Podcast"
+        in: .whitespacesAndNewlines) ?? String(localized: "Podcast")
     let libId = selectedPodcastLibrary?.id
     let epTitle = book.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
     let authors = book.displayAuthors.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1537,7 +1666,7 @@ final class AppModel: ObservableObject {
       libraryItemId: book.id,
       libraryId: libId,
       episodeId: epRaw,
-      episodeTitle: epTitle.isEmpty ? "Episode" : epTitle,
+      episodeTitle: epTitle.isEmpty ? String(localized: "Episode") : epTitle,
       showTitle: showTitle,
       authorLine: authors.isEmpty ? showTitle : authors,
       duration: book.media.duration ?? 0,
@@ -1613,9 +1742,9 @@ final class AppModel: ObservableObject {
       .isEmpty
     if isPodcast {
       guard let episode = podcastEpisodeForSmartDownloadFromActivePlayback() else { return }
-      startDownloadPodcastEpisode(episode)
+      startDownloadPodcastEpisode(episode, automatic: true)
     } else if let book = player.activeBook {
-      startDownload(book: book)
+      startDownload(book: book, automatic: true)
     }
   }
 
@@ -2505,7 +2634,7 @@ final class AppModel: ObservableObject {
     guard let c = client else {
       applyCachedStartDashboard()
       if forPullToRefresh {
-        errorMessage = "Not connected to the server."
+        errorMessage = String(localized: "Not connected to the server.")
       }
       return result
     }
@@ -3227,7 +3356,7 @@ final class AppModel: ObservableObject {
     for fmt in ABSEbookFormat.allCases {
       if let meta = EbookLocalStore.loadDownloadMeta(account: account, libraryItemId: libraryItemId, format: fmt) {
         let title = meta.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let displayTitle = title.isEmpty ? "eBook" : title
+        let displayTitle = title.isEmpty ? String(localized: "eBook") : title
         let authorLine = localBookAuthorLine(libraryItemId: libraryItemId) ?? "—"
         let bookMeta = ABSBookMediaMetadata(offlineTitle: displayTitle, authorLine: authorLine)
         let media = ABSBookMedia(
@@ -3657,7 +3786,7 @@ final class AppModel: ObservableObject {
   /// Downloads (nur Hörbücher, keine Podcast-Folgen) mit vollen Katalog-Metadaten statt Manifest-Stub —
   /// nutzt den bereits synchronisierten lokalen Katalog (Genres, Serien, Autoren, Cover) statt der schlanken
   /// `download.json`-Stubs, sofern der Titel noch im lokalen Katalog bekannt ist.
-  private func downloadedAudiobooksWithFullMetadata() -> [ABSBook] {
+  func downloadedAudiobooksWithFullMetadata() -> [ABSBook] {
     if let cached = cachedDownloadedAudiobooksFullMetadata,
       cachedDownloadedAudiobooksFullMetadataToken == downloadedAudiobooksFullMetadataGeneration
     {
@@ -4260,9 +4389,11 @@ final class AppModel: ObservableObject {
 
   func clearInMemorySessionState(clearCredentials: Bool) {
     parkLocalPlaybackBeforeSessionClear()
+    stopServerWatch()
     isClearingSessionState = true
     defer { isClearingSessionState = false }
     cancelDeferredBootstrapWork()
+    resetSessionExpiry()
     mainTab = .start
     if clearCredentials {
       clearCoverImageCache()
@@ -4292,6 +4423,11 @@ final class AppModel: ObservableObject {
     }
     isServerAdmin = false
     isServerRoot = false
+    canUpdateLibrary = false
+    canDeleteLibrary = false
+    canUploadToLibrary = false
+    transcriptPrefetcher.sharing.reset()
+    playlists.reset()
     serverSettings = nil
     client = nil
     libraries = []
@@ -4365,7 +4501,7 @@ final class AppModel: ObservableObject {
     UserDefaults.standard.removeObject(forKey: Keys.sessionUserId)
     EbookLocalStore.updateActiveSession(account: clearCredentials ? nil : cacheAccountURL(), userId: nil)
     PlayerTranscriptCacheStore.updateActiveAccount(clearCredentials ? nil : cacheAccountURL())
-    listeningStats = nil
+    serverListeningStats = nil
     listeningStatsFetchedAt = nil
     listeningAchievementsRebuildTask?.cancel()
     listeningAchievementsSnapshot = .empty
@@ -4555,7 +4691,7 @@ final class AppModel: ObservableObject {
     } else if !libId.isEmpty, selectedBooksLibrary == nil || selectedBooksLibrary?.id != libId {
       selectedBooksLibrary =
         libraries.first(where: { $0.id == libId && $0.isBookLibrary })
-        ?? ABSLibrary(id: libId, name: "Books", mediaType: "book", displayOrder: nil)
+        ?? ABSLibrary(id: libId, name: String(localized: "Books"), mediaType: "book", displayOrder: nil)
     }
     homeLaunchLocalRestoreTask?.cancel()
     homeLaunchLocalRestoreTask = Task(priority: .userInitiated) { @MainActor [weak self] in
@@ -4689,7 +4825,7 @@ final class AppModel: ObservableObject {
     if selectedBooksLibrary == nil || selectedBooksLibrary?.id != libId {
       selectedBooksLibrary =
         libraries.first(where: { $0.id == libId && $0.isBookLibrary })
-        ?? ABSLibrary(id: libId, name: "Books", mediaType: "book", displayOrder: nil)
+        ?? ABSLibrary(id: libId, name: String(localized: "Books"), mediaType: "book", displayOrder: nil)
     }
     if offlineHomeUIActive {
       applyOfflineStartDashboard()
@@ -5501,9 +5637,9 @@ final class AppModel: ObservableObject {
 
   func podcastLibraryEpisodeCountLabel(for show: ABSBook) -> String {
     let n = show.media.numTracks ?? 0
-    if n == 1 { return "1 episode" }
-    if n > 1 { return "\(n) episodes" }
-    return "0 episodes"
+    if n == 1 { return String(localized: "1 episode") }
+    if n > 1 { return String(localized: "\(n) episodes") }
+    return String(localized: "0 episodes")
   }
 
   func podcastDownloadedEpisodes(forShowId showId: String) -> [ABSPodcastEpisodeListItem] {
@@ -5837,7 +5973,7 @@ final class AppModel: ObservableObject {
     let lid = manifest.libraryItemId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !lid.isEmpty else { return nil }
     let titleRaw = manifest.displayTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    let episodeTitle = titleRaw.isEmpty ? "Episode" : titleRaw
+    let episodeTitle = titleRaw.isEmpty ? String(localized: "Episode") : titleRaw
     let authorRaw = manifest.displayAuthor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let showTitle: String
     let authorLine: String
@@ -6248,6 +6384,7 @@ final class AppModel: ObservableObject {
     case .narrators: await loadBrowseNarrators(force: false)
     case .series: await loadBrowseSeries(force: false)
     case .collections: await loadBrowseCollections(force: false)
+    case .playlists: break  // lädt `PlaylistsBrowseSection` selbst
     case .genres: await loadBrowseGenres(force: false)
     case .tags: await loadBrowseTags(force: false)
     }
@@ -6262,6 +6399,8 @@ final class AppModel: ObservableObject {
     case .narrators: await loadBrowseNarrators(force: true)
     case .series: await loadBrowseSeries(force: true)
     case .collections: await loadBrowseCollections(force: true)
+    case .playlists:
+      if let lib = booksCatalogLibrary { await playlists.load(libraryId: lib.id, force: true) }
     case .genres: await loadBrowseGenres(force: true)
     case .tags: await loadBrowseTags(force: true)
     }
@@ -6689,7 +6828,7 @@ final class AppModel: ObservableObject {
     }
   }
 
-  private func loadBrowseCollections(force: Bool) async {
+  func loadBrowseCollections(force: Bool) async {
     if offlineHomeUIActive {
       if !force, !browseCollections.isEmpty { return }
       applyOfflineBrowseCollections()
@@ -6983,6 +7122,12 @@ final class AppModel: ObservableObject {
       }
       refreshDownloadedShelfFromManifests()
       await refreshProgressFromServer()
+      if podcastCatalogStripSectionId == PodcastCatalogStripSection.playlists,
+        let lib = podcastCatalogLibrary
+      {
+        await playlists.load(libraryId: lib.id, force: true)
+        return
+      }
       await reloadPodcastShowsCatalog()
       if let showId = podcastSelectedShowId {
         await reloadPodcastLibrary(reset: true)
@@ -7163,7 +7308,7 @@ final class AppModel: ObservableObject {
     guard let c = client else { return }
     guard isNetworkReachable else {
       if podcastRssFeedCacheByShowId[sid]?.isEmpty != false {
-        errorMessage = "No network connection."
+        errorMessage = String(localized: "No network connection.")
         revertPodcastRssFeedPreviewIfEmpty(showId: sid)
       }
       return
@@ -7174,7 +7319,7 @@ final class AppModel: ObservableObject {
     do {
       guard let feedUrl = await rssFeedUrlForPodcastShow(libraryItemId: sid) else {
         podcastRssFeedUnavailableByShowId[sid] =
-          "This show has no RSS feed URL. It may have been added from a folder instead of a feed subscription."
+          String(localized: "This show has no RSS feed URL. It may have been added from a folder instead of a feed subscription.")
         podcastRssFeedCacheByShowId[sid] = []
         if applyToTabPreview { applyActivePodcastRssFeedPreview(showId: sid) }
         return
@@ -7189,7 +7334,7 @@ final class AppModel: ObservableObject {
       }
       if applyToTabPreview { applyActivePodcastRssFeedPreview(showId: sid) }
       if drafts.isEmpty {
-        errorMessage = "No episodes found in the feed."
+        errorMessage = String(localized: "No episodes found in the feed.")
       } else {
         errorMessage = nil
       }
@@ -7295,7 +7440,7 @@ final class AppModel: ObservableObject {
     let sid = showId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !sid.isEmpty, let c = client else { return }
     guard isNetworkReachable else {
-      errorMessage = "No network connection."
+      errorMessage = String(localized: "No network connection.")
       return
     }
     guard podcastCheckNewInProgressShowId != sid else { return }
@@ -7342,7 +7487,7 @@ final class AppModel: ObservableObject {
     guard !sid.isEmpty, !eid.isEmpty, let c = client else { return }
     guard podcastCanManageShowsOnServer else { return }
     guard isNetworkReachable else {
-      errorMessage = "No network connection."
+      errorMessage = String(localized: "No network connection.")
       return
     }
     do {
@@ -7374,7 +7519,7 @@ final class AppModel: ObservableObject {
     let sid = podcastLibraryItemId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !sid.isEmpty else { return }
     guard isNetworkReachable else {
-      errorMessage = "No network connection."
+      errorMessage = String(localized: "No network connection.")
       return
     }
     if podcastSelectedShowId != sid {
@@ -8098,7 +8243,7 @@ final class AppModel: ObservableObject {
       BooksEntityDetailNav(
         kind: .author,
         entityId: authorId,
-        title: name.isEmpty ? "Author" : name,
+        title: name.isEmpty ? String(localized: "Author") : name,
         numBooks: numBooks
       ))
   }
@@ -8109,7 +8254,7 @@ final class AppModel: ObservableObject {
       BooksEntityDetailNav(
         kind: .series,
         entityId: seriesId,
-        title: name.isEmpty ? "Series" : name,
+        title: name.isEmpty ? String(localized: "Series") : name,
         numBooks: numBooks
       ))
   }
@@ -8132,7 +8277,7 @@ final class AppModel: ObservableObject {
       BooksEntityDetailNav(
         kind: .collection,
         entityId: collectionId,
-        title: name.isEmpty ? "Collection" : name,
+        title: name.isEmpty ? String(localized: "Collection") : name,
         numBooks: numBooks
       ))
   }
@@ -8239,7 +8384,7 @@ final class AppModel: ObservableObject {
     let name = (displayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     applyCatalogFilter(
       Self.catalogFilterKey(group: "authors", value: authorId),
-      summaryPrefix: "Author",
+      summaryPrefix: String(localized: "Author"),
       summaryDetail: name.isEmpty ? nil : name
     )
   }
@@ -8248,7 +8393,7 @@ final class AppModel: ObservableObject {
     let name = (displayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     applyCatalogFilter(
       Self.catalogFilterKey(group: "series", value: seriesId),
-      summaryPrefix: "Series",
+      summaryPrefix: String(localized: "Series"),
       summaryDetail: name.isEmpty ? nil : name
     )
   }
@@ -8258,7 +8403,7 @@ final class AppModel: ObservableObject {
     guard !name.isEmpty else { return }
     applyCatalogFilter(
       Self.catalogFilterKey(group: "narrators", value: name),
-      summaryPrefix: "Narrator",
+      summaryPrefix: String(localized: "Narrator"),
       summaryDetail: name
     )
   }
@@ -8462,7 +8607,7 @@ final class AppModel: ObservableObject {
   }
 
   /// `"1"`, `"1.5"`, `"01"`, optional mit Suffix — führende Zahl für Series-Sortierung.
-  private static func parseSeriesSequenceNumber(_ raw: String) -> Double? {
+  static func parseSeriesSequenceNumber(_ raw: String) -> Double? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
     if let n = Double(trimmed) { return n }
@@ -8576,7 +8721,7 @@ final class AppModel: ObservableObject {
     guard !name.isEmpty else { return }
     applyCatalogFilter(
       Self.catalogFilterKey(group: "tags", value: name),
-      summaryPrefix: "Tag",
+      summaryPrefix: String(localized: "Tag"),
       summaryDetail: name
     )
   }
@@ -8586,7 +8731,7 @@ final class AppModel: ObservableObject {
     guard !name.isEmpty else { return }
     applyCatalogFilter(
       Self.catalogFilterKey(group: "genres", value: name),
-      summaryPrefix: "Genre",
+      summaryPrefix: String(localized: "Genre"),
       summaryDetail: name
     )
   }
@@ -8706,10 +8851,16 @@ final class AppModel: ObservableObject {
       return
     }
 
-    if let episode = ABSPodcastEpisodeListItem.forResumePlayback(
+    if let bareEpisode = ABSPodcastEpisodeListItem.forResumePlayback(
       progress: progress,
       libraryId: selectedPodcastLibrary?.id
     ) {
+      // Der Fortschritt kennt keinen Titel: aus Download oder lokalem Katalog ergänzen,
+      // sonst stünde beim Offline-Start nur der Ersatztitel im Player.
+      let known =
+        podcastEpisodeForDownloadedStorageId(podcastEpisodeOfflineStorageId(bareEpisode))
+        ?? mergedLocalPodcastEpisodes().first { $0.canonicalDedupeKey == bareEpisode.canonicalDedupeKey }
+      let episode = known?.preferringRicherMetadata(than: bareEpisode) ?? bareEpisode
       errorMessage = nil
       let resume = progressByItemId[episode.progressLookupKey]?.currentTime ?? progress.currentTime
       let stub = episode.playbackStubBook(libraryId: selectedPodcastLibrary?.id)
@@ -8805,7 +8956,7 @@ final class AppModel: ObservableObject {
       return auth.isEmpty ? "—" : auth
     }()
     let rawEpisodeTitle = session.displayTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    let episodeTitle = rawEpisodeTitle.isEmpty ? "Episode" : rawEpisodeTitle
+    let episodeTitle = rawEpisodeTitle.isEmpty ? String(localized: "Episode") : rawEpisodeTitle
     let author = session.displayAuthor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let authorLine = author.isEmpty ? showTitle : author
     return ABSPodcastEpisodeListItem(
@@ -8908,8 +9059,8 @@ final class AppModel: ObservableObject {
   ///   `errorMessage`: dessen Root-Alert (`MainRootView`) würde über den offenen Metadaten-Sheets
   ///   gleichzeitig mit dem Sheet-Alert präsentieren — UIKit bricht dann mit einer Alert-Assertion ab.
   func applyMetadataMatch(itemId: String, patch: ABSItemMediaMetadataPatch, coverURL: String?) async -> String? {
-    guard let c = client else { return "Not connected to the server." }
-    guard isNetworkReachable else { return "No network connection." }
+    guard let c = client else { return String(localized: "Not connected to the server.") }
+    guard isNetworkReachable else { return String(localized: "No network connection.") }
     do {
       try await c.updateItemMedia(itemId: itemId, patch: patch, coverURL: coverURL)
       if let coverURL, !coverURL.isEmpty {
@@ -9019,8 +9170,8 @@ final class AppModel: ObservableObject {
   /// - Returns: `nil` bei Erfolg, sonst Fehlertext für den Sheet-Alert (kein globales `errorMessage`,
   ///   siehe `applyMetadataMatch`).
   func applyCoverURL(itemId: String, url: String) async -> String? {
-    guard let c = client else { return "Not connected to the server." }
-    guard isNetworkReachable else { return "No network connection." }
+    guard let c = client else { return String(localized: "Not connected to the server.") }
+    guard isNetworkReachable else { return String(localized: "No network connection.") }
     do {
       try await c.applyCoverURL(itemId: itemId, url: url)
       // Cache löschen + Detail-Refresh, damit das neue Cover sofort erscheint.
@@ -9040,8 +9191,8 @@ final class AppModel: ObservableObject {
   /// - Returns: `nil` bei Erfolg, sonst Fehlertext für den Sheet-Alert (kein globales `errorMessage`,
   ///   siehe `applyMetadataMatch`).
   func applyItemChapters(itemId: String, chapters: [ABSItemChaptersPayload.Chapter]) async -> String? {
-    guard let c = client else { return "Not connected to the server." }
-    guard isNetworkReachable else { return "No network connection." }
+    guard let c = client else { return String(localized: "Not connected to the server.") }
+    guard isNetworkReachable else { return String(localized: "No network connection.") }
     do {
       try await c.updateItemChapters(itemId: itemId, chapters: chapters)
       _ = await loadBookDetail(id: itemId)
@@ -9214,6 +9365,7 @@ final class AppModel: ObservableObject {
 
   func requestDismissNowPlayingSheet() {
     Self.debugLog.log("requestDismissNowPlayingSheet CALLED")
+    if continuesAfterTitleEnd { return }
     nowPlayingSheetRequests.send(false)
   }
 
@@ -9235,12 +9387,24 @@ final class AppModel: ObservableObject {
     progressByItemId[p.progressLookupKey] = p
   }
 
-  private func progressForOptimisticAudiobook(_ book: ABSBook, resumeAt: Double) -> ABSUserMediaProgress {
+  /// Zeitpunkt einer lokalen Fortschrittszeile. Ohne Bewegung gilt der bisherige: Ein nur geladener Titel darf
+  /// nicht neuer wirken als das, was inzwischen auf einem anderen Gerät gehört wurde.
+  private func progressTimestamp(key: String, position: Double, keepsTimeWhenUnmoved: Bool) -> Int64 {
+    let row = progressByItemId[key]
+    let previous = row?.lastUpdate ?? 0
+    if keepsTimeWhenUnmoved, let row, previous > 0, !row.isFinished, abs(row.currentTime - position) < 1 {
+      return previous
+    }
+    return max(Int64(Date().timeIntervalSince1970 * 1000), previous + 1)
+  }
+
+  private func progressForOptimisticAudiobook(
+    _ book: ABSBook, resumeAt: Double, keepsTimeWhenUnmoved: Bool = false
+  ) -> ABSUserMediaProgress {
     let dur = max(book.media.duration ?? 0, resumeAt, 1)
     let progVal = dur > 0 ? min(1, max(0, resumeAt / dur)) : 0
-    let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-    let prev = progressByItemId[book.id]?.lastUpdate ?? 0
-    let lastUp = max(nowMs, prev + 1)
+    let lastUp = progressTimestamp(
+      key: book.id, position: resumeAt, keepsTimeWhenUnmoved: keepsTimeWhenUnmoved)
     return ABSUserMediaProgress(
       mediaProgressServerId: progressByItemId[book.id]?.mediaProgressServerId,
       libraryItemId: book.id,
@@ -9257,13 +9421,13 @@ final class AppModel: ObservableObject {
 
   private func progressForOptimisticPodcastEpisode(
     _ episode: ABSPodcastEpisodeListItem,
-    resumeAt: Double
+    resumeAt: Double,
+    keepsTimeWhenUnmoved: Bool = false
   ) -> ABSUserMediaProgress {
     let dur = max(episode.duration, resumeAt, 1)
     let progVal = dur > 0 ? min(1, max(0, resumeAt / dur)) : 0
-    let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-    let prev = progressByItemId[episode.progressLookupKey]?.lastUpdate ?? 0
-    let lastUp = max(nowMs, prev + 1)
+    let lastUp = progressTimestamp(
+      key: episode.progressLookupKey, position: resumeAt, keepsTimeWhenUnmoved: keepsTimeWhenUnmoved)
     return ABSUserMediaProgress(
       mediaProgressServerId: progressByItemId[episode.progressLookupKey]?.mediaProgressServerId,
       libraryItemId: episode.libraryItemId,
@@ -9389,10 +9553,11 @@ final class AppModel: ObservableObject {
   }
 
   func play(book: ABSBook, resumeAtOverride: Double? = nil, autoPlay: Bool = true) async {
+    if autoPlay { playlists.noteStarted(key: book.id) }
     let localInfo = resolvedLocalDownloadForPlayback(book: book)
     let local = localInfo?.root
     if offlineHomeUIActive, local == nil {
-      errorMessage = "Download this title to play it offline."
+      errorMessage = String(localized: "Download this title to play it offline.")
       return
     }
     guard let c = clientForOfflineLocalPlayback() else { return }
@@ -9452,11 +9617,12 @@ final class AppModel: ObservableObject {
         autoPlay: autoPlay,
         attemptServerPlaySession: mayUseServerNetwork && isNetworkReachable,
         // Explizites Sprungziel (Session-/Lesezeichen-Sprung, Umschalten auf Download) gewinnt —
-        // sonst nimmt der Player `max(Server-Position, Ziel)` und ein Sprung zurück verpufft.
+        // sonst nimmt der Player den neueren Stand von Gerät und Server und der Sprung verpufft.
         preferClientResumePosition: restartFromBeginning || resumeAtOverride != nil
       )
       UserDefaults.standard.set(resolved.id, forKey: Keys.lastPlayedItemId)
       if autoPlay {
+        upNext.remove(id: progressKey)
         if let ep = manifestEpisodeId, !ep.isEmpty {
           let showLine = resolved.displayAuthors.trimmingCharacters(in: .whitespacesAndNewlines)
           let episode = ABSPodcastEpisodeListItem(
@@ -9469,9 +9635,9 @@ final class AppModel: ObservableObject {
             duration: resolved.media.duration ?? 0,
             publishedAt: nil
           )
-          bumpOptimisticContinueListeningForPodcastEpisode(episode, resumeAt: resume)
+          bumpOptimisticContinueListeningForPodcastEpisode(episode, resumeAt: player.startPosition)
         } else {
-          bumpOptimisticContinueListeningForAudiobook(resolved, resumeAt: resume)
+          bumpOptimisticContinueListeningForAudiobook(resolved, resumeAt: player.startPosition)
         }
         presentNowPlayingSheetOnAutoPlayIfNeeded()
         if mayUseServerNetwork {
@@ -9488,10 +9654,11 @@ final class AppModel: ObservableObject {
     autoPlay: Bool = true,
     resumeAtOverride: Double? = nil
   ) async {
+    if autoPlay { playlists.noteStarted(key: episode.progressLookupKey) }
     let offlineKey = podcastEpisodeOfflineStorageId(episode)
     let local = localDownloadRoot(for: offlineKey)
     if offlineHomeUIActive, local == nil {
-      errorMessage = "Download this episode to play it offline."
+      errorMessage = String(localized: "Download this episode to play it offline.")
       return
     }
     guard let c = clientForOfflineLocalPlayback() else { return }
@@ -9522,12 +9689,13 @@ final class AppModel: ObservableObject {
         autoPlay: autoPlay,
         attemptServerPlaySession: mayUseServerNetwork && isNetworkReachable,
         // Explizites Sprungziel (Session-/Lesezeichen-Sprung, Umschalten auf Download) gewinnt —
-        // sonst nimmt der Player `max(Server-Position, Ziel)` und ein Sprung zurück verpufft.
+        // sonst nimmt der Player den neueren Stand von Gerät und Server und der Sprung verpufft.
         preferClientResumePosition: restartFromBeginning || resumeAtOverride != nil
       )
       UserDefaults.standard.set(stub.id, forKey: Keys.lastPlayedItemId)
       if autoPlay {
-        bumpOptimisticContinueListeningForPodcastEpisode(episode, resumeAt: resume)
+        upNext.remove(id: progressKey)
+        bumpOptimisticContinueListeningForPodcastEpisode(episode, resumeAt: player.startPosition)
         presentNowPlayingSheetOnAutoPlayIfNeeded()
         if mayUseServerNetwork {
           Task { await loadStartDashboard() }
@@ -9619,7 +9787,7 @@ final class AppModel: ObservableObject {
         listeningAchievementsSnapshot = snapshot
       }
       if listeningStats == nil, let stats = cached.stats {
-        listeningStats = stats
+        serverListeningStats = stats
         listeningStatsFetchedAt = cached.fetchedAt
       }
     }
@@ -9661,7 +9829,7 @@ final class AppModel: ObservableObject {
       let cachedResponse = await store.fetchListeningStatsResponse(),
       let cached = try? ABSListeningStatsResponse.decodeAPIPayload(cachedResponse.data)
     {
-      listeningStats = cached
+      serverListeningStats = cached
       listeningStatsFetchedAt = cachedResponse.fetchedAt
     }
 
@@ -9680,10 +9848,16 @@ final class AppModel: ObservableObject {
     // Anzeige noch den SwiftData-Store des neuen Accounts befüllen.
     let epoch = accountSessionEpoch
     let storeAtRequest = currentLocalLibraryStore()
+    let listeningKey = offlineListeningStorageKey()
+    let sentWhenRequested = Self.loadOfflineListeningLog(storageKey: listeningKey).sentSecondsById
     do {
       let result = try await c.listeningStats()
       guard epoch == accountSessionEpoch else { return }
-      listeningStats = result.stats
+      mutateOfflineListeningLog(storageKey: listeningKey, refreshesDisplay: false) {
+        $0.markCounted(sentWhenRequested: sentWhenRequested)
+        $0.prune()
+      }
+      serverListeningStats = result.stats
       listeningStatsFetchedAt = Date()
       if let store = storeAtRequest {
         do { try await store.replaceListeningStatsResponse(rawData: result.rawData) } catch {
@@ -9696,7 +9870,7 @@ final class AppModel: ObservableObject {
         let cachedResponse = await store.fetchListeningStatsResponse(),
         let cached = try? ABSListeningStatsResponse.decodeAPIPayload(cachedResponse.data)
       {
-        listeningStats = cached
+        serverListeningStats = cached
         listeningStatsFetchedAt = cachedResponse.fetchedAt
       }
       if listeningStats == nil {
@@ -9726,12 +9900,25 @@ final class AppModel: ObservableObject {
 
   /// Hörbuch bis zum Ende gehört: lokal fertig (Offline) bzw. inkl. Server-Sync.
   private func handleAudiobookPlaybackCompleted() async {
-    guard let bookId = player.activeBook?.id,
-      player.activePlaybackEpisodeId == nil
-    else { return }
+    guard let book = player.activeBook, player.activePlaybackEpisodeId == nil else { return }
+    let bookId = book.id
     await withPlaybackCompletionBackgroundTask {
+      let sleepTimer = player.sleepTimerSnapshot()
       await markFinished(bookId: bookId)
+      await continueListening(after: .book(book), sleepTimer: sleepTimer)
     }
+  }
+
+  /// Weiter mit Warteschlange, Playlist oder Automatik. Ein Kapitel-Sleep-Timer endet mit dem Titel,
+  /// ein Zeit-Timer läuft weiter.
+  private func continueListening(
+    after finished: UpcomingTitle, sleepTimer: PlaybackController.SleepTimerSnapshot?
+  ) async {
+    if sleepTimer?.chapterTarget != nil { return }
+    // Inzwischen etwas anderes gestartet: nicht dazwischenfunken.
+    guard player.activeBook == nil else { return }
+    guard await startUpcomingTitle(after: finished), let sleepTimer else { return }
+    player.restoreSleepTimer(sleepTimer)
   }
 
   /// Podcast-Folge bis zum Ende gehört: lokal fertig (Offline) bzw. inkl. Server-Sync.
@@ -9744,7 +9931,9 @@ final class AppModel: ObservableObject {
       return
     }
     await withPlaybackCompletionBackgroundTask {
+      let sleepTimer = player.sleepTimerSnapshot()
       await markPodcastEpisodeFinished(episode)
+      await continueListening(after: .episode(episode), sleepTimer: sleepTimer)
     }
   }
 
@@ -9933,7 +10122,7 @@ final class AppModel: ObservableObject {
     guard let c = client else { return }
     let epoch = accountSessionEpoch
     guard isNetworkReachable else {
-      errorMessage = "No network connection."
+      errorMessage = String(localized: "No network connection.")
       return
     }
     guard let row = progressByItemId[bookId] else { return }
@@ -10005,7 +10194,7 @@ final class AppModel: ObservableObject {
         } else {
           applyUserProgress(auth.user.mediaProgress)
         }
-        errorMessage = "Could not reset progress on the server."
+        errorMessage = String(localized: "Could not reset progress on the server.")
         suppressedContinueListeningKeys.remove(bookId)
         await persistProgressToLocalStoreNow()
         persistHomeShelvesSnapshot()
@@ -10101,7 +10290,7 @@ final class AppModel: ObservableObject {
     guard let c = client else { return }
     let epoch = accountSessionEpoch
     guard isNetworkReachable else {
-      errorMessage = "No network connection."
+      errorMessage = String(localized: "No network connection.")
       return
     }
     let key = episode.progressLookupKey
@@ -10170,7 +10359,7 @@ final class AppModel: ObservableObject {
         } else {
           applyUserProgress(auth.user.mediaProgress)
         }
-        errorMessage = "Could not reset progress on the server."
+        errorMessage = String(localized: "Could not reset progress on the server.")
         suppressedContinueListeningKeys.remove(key)
         await persistProgressToLocalStoreNow()
         persistHomeShelvesSnapshot()
@@ -10282,9 +10471,7 @@ final class AppModel: ObservableObject {
   /// Reset Progress: aufgelaufene Offline-Hörsekunden für diesen Key verwerfen — sonst legt
   /// `flushPendingOfflineListeningTime` beim nächsten Sync wieder eine Server-Session an.
   private func clearPendingOfflineListeningSeconds(progressKey: String) {
-    var map = loadPendingOfflineListeningSecondsMap()
-    guard map.removeValue(forKey: progressKey) != nil else { return }
-    savePendingOfflineListeningSecondsMap(map)
+    mutateOfflineListeningLog(storageKey: offlineListeningStorageKey()) { $0.remove(progressKey: progressKey) }
   }
 
   private func endDownloadBackgroundExecution() {
@@ -10314,7 +10501,10 @@ final class AppModel: ObservableObject {
         }
       }
     }
+    continuesAfterTitleEnd = true
     await body()
+    continuesAfterTitleEnd = false
+    if player.activeBook == nil { requestDismissNowPlayingSheet() }
     endPlaybackCompletionBackgroundExecution()
   }
 
@@ -10342,6 +10532,21 @@ final class AppModel: ObservableObject {
     let manEp = manifest.episodeId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     guard curEp == manEp else { return }
     guard PlaybackController.allLocalTracksPresentForOfflinePlayback(root: folder, book: stub) else { return }
+    if player.isAudiblyPlaying {
+      // Mitten im Hören nie neu laden: Das wäre als Aussetzer zu hören. Klappt die Übergabe nicht, läuft
+      // der Stream weiter, bis der Titel das nächste Mal geladen wird.
+      let bookId = player.activeBook?.id
+      for attempt in 0..<6 {
+        if attempt > 0 { try? await Task.sleep(for: .seconds(5)) }
+        guard player.activeBook?.id == bookId, (player.activePlaybackEpisodeId ?? "") == curEp,
+          downloadedItemIds.contains(storageId), !player.isPlaybackFromOfflineDownload
+        else { return }
+        // Inzwischen still (Pause): unten in Ruhe neu laden.
+        guard player.isAudiblyPlaying else { break }
+        if await player.handOverToLocalFiles(root: folder) { return }
+      }
+      if player.isAudiblyPlaying { return }
+    }
     let resume = player.globalPosition
     let auto = player.isPlaying
     // `playBook` → `tearDownPlayer` löscht den Sleep-Timer — über das Umschalten retten.
@@ -10358,7 +10563,8 @@ final class AppModel: ObservableObject {
           ? nil
           : podcastShowTranscriptionLanguage(for: manifest.libraryItemId),
         autoPlay: auto,
-        attemptServerPlaySession: mayUseServerNetwork && isNetworkReachable
+        attemptServerPlaySession: mayUseServerNetwork && isNetworkReachable,
+        preferClientResumePosition: true
       )
       if let sleepTimer { player.restoreSleepTimer(sleepTimer) }
     } catch {
@@ -10394,12 +10600,15 @@ final class AppModel: ObservableObject {
     refreshDownloadedShelfFromManifests()
   }
 
-  func startDownloadPodcastEpisode(_ episode: ABSPodcastEpisodeListItem) {
+  /// - Parameter automatic: Smart Download — nur im WLAN und ohne Meldungen.
+  func startDownloadPodcastEpisode(_ episode: ABSPodcastEpisodeListItem, automatic: Bool = false) {
     let book = episode.playbackStubBook(libraryId: selectedPodcastLibrary?.id)
     beginOfflineItemDownload(
       book: book,
       episodeId: episode.episodeId,
-      storageItemId: podcastEpisodeOfflineStorageId(episode)
+      storageItemId: podcastEpisodeOfflineStorageId(episode),
+      wifiOnly: automatic,
+      silent: automatic
     )
   }
 
@@ -10411,11 +10620,11 @@ final class AppModel: ObservableObject {
   @discardableResult
   func deleteFromServer(bookId: String, hardDelete: Bool = true) async -> Bool {
     guard isServerRoot else {
-      errorMessage = "Only the root user can delete books."
+      errorMessage = String(localized: "Only the root user can delete books.")
       return false
     }
     guard isNetworkReachable, let c = client else {
-      errorMessage = "No network connection."
+      errorMessage = String(localized: "No network connection.")
       return false
     }
     let id = bookId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -10460,17 +10669,23 @@ final class AppModel: ObservableObject {
     }
   }
 
-  func startDownload(book: ABSBook) {
-    beginOfflineItemDownload(book: book, episodeId: nil, storageItemId: book.id)
+  /// - Parameter automatic: Smart Download — nur im WLAN und ohne Meldungen.
+  func startDownload(book: ABSBook, automatic: Bool = false) {
+    beginOfflineItemDownload(
+      book: book, episodeId: nil, storageItemId: book.id, wifiOnly: automatic, silent: automatic)
   }
 
   /// Einheitlicher Download-Einstieg für Hörbücher und Podcast-Folgen (`DownloadManager` löst Tracks auf).
-  private func beginOfflineItemDownload(
+  /// - Parameter silent: ohne Meldungen (Smart Download, automatisches Fortsetzen).
+  func beginOfflineItemDownload(
     book: ABSBook,
     episodeId: String?,
-    storageItemId: String
+    storageItemId: String,
+    wifiOnly: Bool = false,
+    silent: Bool = false
   ) {
     guard let c = client else { return }
+    guard downloads.activeItemId != storageItemId, !downloads.queuedItemIds.contains(storageItemId) else { return }
     // Anzeige-Metadaten für den Download-Manager cachen — BEVOR der Download startet.
     // Das Manifest existiert erst nach Abschluss; Podcast-Folgen sind oft nicht im In-Memory-Katalog.
     let epId = episodeId?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -10480,6 +10695,9 @@ final class AppModel: ObservableObject {
       subtitle: book.displayAuthors,
       isPodcastEpisode: (epId?.isEmpty == false)
     )
+    let accountKey = activeAccountKey
+    noteDownloadStarted(
+      book: book, episodeId: episodeId, storageItemId: storageItemId, wifiOnly: wifiOnly)
     beginDownloadBackgroundExecution()
     let reuse = player.playSessionIdForReuseWhenDownloadingSameItem(
       libraryItemId: book.id,
@@ -10492,31 +10710,29 @@ final class AppModel: ObservableObject {
       episodeId: episodeId,
       storageItemId: storageItemId,
       reusePlaySessionId: reuse,
-      reusePlaySessionTracks: reuseTracks.isEmpty ? nil : reuseTracks
-    ) { [weak self] ok in
+      reusePlaySessionTracks: reuseTracks.isEmpty ? nil : reuseTracks,
+      wifiOnly: wifiOnly
+    ) { [weak self] outcome in
       Task { @MainActor [weak self] in
         guard let model = self else { return }
         // BG-Task erst beenden, wenn die komplette Queue leer ist (kein aktiver/wartender Download).
         if model.downloads.activeItemId == nil, model.downloads.queuedItemIds.isEmpty {
           model.endDownloadBackgroundExecution()
         }
+        // Inzwischen neu gestartet (Abbrechen → gleich wieder laden)? Dann gehört der Stand dem neuen Lauf.
+        guard model.downloads.activeItemId != storageItemId,
+          !model.downloads.queuedItemIds.contains(storageItemId)
+        else { return }
         // Cache-Eintrag aufräumen — nach Abschluss liefert das Manifest die Metadaten.
-        if ok || (!model.downloads.queuedItemIds.contains(storageItemId)
-          && model.downloads.activeItemId != storageItemId)
-        {
-          model.pendingDownloadCatalog.removeValue(forKey: storageItemId)
-        }
-        if ok {
+        model.pendingDownloadCatalog.removeValue(forKey: storageItemId)
+        model.noteDownloadEnded(storageItemId: storageItemId, outcome: outcome, silent: silent)
+        // Account gewechselt: Dateien gehören dem anderen Account, dessen Disk-Scan findet sie.
+        if case .finished = outcome, model.activeAccountKey == accountKey {
           model.downloadedItemIds.insert(storageItemId)
           model.persistDownloads()
           // Neuer Download → in die Transkript-Warteschlange (läuft sofort, falls die App offen ist).
           model.transcriptPrefetcher.scheduleIfNeeded()
           await model.applyLocalPlaybackIfDownloadMatchesCurrent(storageId: storageItemId)
-        } else if model.downloads.activeItemId != storageItemId,
-          !model.downloads.queuedItemIds.contains(storageItemId)
-        {
-          // Weder aktiv noch wartend → echter Fehler (kein Queue-bedingter Cancel).
-          model.errorMessage = "Download failed."
         }
       }
     }
@@ -10525,11 +10741,7 @@ final class AppModel: ObservableObject {
   func removeLocalDownload(bookId: String) {
     // Gezielter Cancel: entfernt das Item aus der Queue oder bricht nur es ab, falls aktiv.
     downloads.cancel(itemId: bookId)
-    // Abgebrochener aktiver Lauf ruft seine Completion nicht mehr auf — BG-Task hier beenden,
-    // wenn damit nichts mehr aktiv/wartend ist.
-    if downloads.activeItemId == nil, downloads.queuedItemIds.isEmpty {
-      endDownloadBackgroundExecution()
-    }
+    forgetUnfinishedDownload(storageItemId: bookId)
     downloads.deleteDownload(itemId: bookId)
     downloadedItemIds.remove(bookId)
     pendingDownloadCatalog.removeValue(forKey: bookId)
@@ -10545,7 +10757,7 @@ final class AppModel: ObservableObject {
   }
 
   func coverURL(for itemId: String, tier: CoverImageTier = .thumbnail) -> URL? {
-    guard let url = ABSAPIClient.normalizeServerURL(serverURL) else { return nil }
+    guard let url = activeServerURL else { return nil }
     return ABSAPIClient.itemCoverURL(baseURL: url, itemId: itemId, tier: tier)
   }
 
@@ -10602,7 +10814,7 @@ final class AppModel: ObservableObject {
 
   /// Autorenfoto (`GET /api/authors/:id/image`).
   func authorImageURL(authorId: String) -> URL? {
-    guard let url = ABSAPIClient.normalizeServerURL(serverURL) else { return nil }
+    guard let url = activeServerURL else { return nil }
     return url.appendingPathComponent("api/authors/\(authorId)/image")
   }
 
@@ -10648,6 +10860,7 @@ final class AppModel: ObservableObject {
     } else {
       player.clearSleepTimer()
       player.sleepTimerMode = .off
+      sleepAutomation.timerTurnedOffByUser()
     }
   }
 
@@ -10673,13 +10886,13 @@ final class AppModel: ObservableObject {
   /// Client-Validierung für Passwort-Änderung; `nil` = ok.
   func validateAccountPasswordChange(current: String, new: String, confirm: String) -> String? {
     if new != confirm {
-      return "New password and confirmation do not match."
+      return String(localized: "New password and confirmation do not match.")
     }
     if !new.isEmpty, current == new {
-      return "New password must be different from the current password."
+      return String(localized: "New password must be different from the current password.")
     }
     if !isServerRoot, new.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      return "Please enter a new password."
+      return String(localized: "Please enter a new password.")
     }
     return nil
   }
@@ -10687,7 +10900,7 @@ final class AppModel: ObservableObject {
   /// Passwort am Server ändern; bei Erfolg `nil`, sonst Fehlermeldung.
   func changeAccountPassword(current: String, new: String, confirm: String) async -> String? {
     guard mayUseServerNetwork, let c = client else {
-      return "Password change is not available in offline mode."
+      return String(localized: "Password change is not available in offline mode.")
     }
     if let validation = validateAccountPasswordChange(current: current, new: new, confirm: confirm) {
       return validation
@@ -10697,7 +10910,7 @@ final class AppModel: ObservableObject {
       return nil
     } catch let ABSAPIError.httpStatus(_, body) {
       let trimmed = body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      return trimmed.isEmpty ? "Could not change password." : trimmed
+      return trimmed.isEmpty ? String(localized: "Could not change password.") : trimmed
     } catch {
       return error.localizedDescription
     }
@@ -10728,11 +10941,11 @@ final class AppModel: ObservableObject {
     let ep = player.activePlaybackEpisodeId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let p: ABSUserMediaProgress
     if ep.isEmpty {
-      p = progressForOptimisticAudiobook(book, resumeAt: pos)
+      p = progressForOptimisticAudiobook(book, resumeAt: pos, keepsTimeWhenUnmoved: true)
     } else if let episode = podcastEpisodeForSmartDownloadFromActivePlayback() {
-      p = progressForOptimisticPodcastEpisode(episode, resumeAt: pos)
+      p = progressForOptimisticPodcastEpisode(episode, resumeAt: pos, keepsTimeWhenUnmoved: true)
     } else {
-      p = progressForOptimisticAudiobook(book, resumeAt: pos)
+      p = progressForOptimisticAudiobook(book, resumeAt: pos, keepsTimeWhenUnmoved: true)
     }
     progressByItemId[p.progressLookupKey] = p
     clearDiscardedProgressKey(p.progressLookupKey)
@@ -10821,134 +11034,6 @@ final class AppModel: ObservableObject {
     }
   }
 
-  /// Kumulierte Hörzeit ohne aktive Play-Session (lokale Dateien, vgl. Absorb `offline_listening_*`).
-  func addPendingOfflineListeningSeconds(progressKey: String, seconds: Int) {
-    addPendingOfflineListeningSeconds(
-      progressKey: progressKey, seconds: seconds, storageKey: pendingOfflineListeningStorageKey())
-  }
-
-  /// Mit vorab festgehaltenem Scope — für Aufrufer, die zwischen Erfassen und Schreiben `await`en.
-  private func addPendingOfflineListeningSeconds(progressKey: String, seconds: Int, storageKey: String) {
-    guard seconds > 0 else { return }
-    var map = loadPendingOfflineListeningSecondsMap(storageKey: storageKey)
-    map[progressKey, default: 0] += seconds
-    Self.savePendingOfflineListeningSecondsMap(map, storageKey: storageKey)
-  }
-
-  /// Offline-Hörsekunden je Server **und** Benutzer (wie `pendingBookmarkChanges`) — ein globaler Key
-  /// ging beim Account-Wechsel verloren bzw. wäre mit dem Client des nächsten Accounts gesendet worden.
-  private func pendingOfflineListeningStorageKey() -> String {
-    progressGuardStorageKey(base: Keys.pendingOfflineListeningSeconds)
-  }
-
-  private func loadPendingOfflineListeningSecondsMap() -> [String: Int] {
-    loadPendingOfflineListeningSecondsMap(storageKey: pendingOfflineListeningStorageKey())
-  }
-
-  private func loadPendingOfflineListeningSecondsMap(storageKey: String) -> [String: Int] {
-    var map = Self.decodePendingOfflineListeningSeconds(forKey: storageKey)
-    // Einmalige Migration: früherer globaler Key gehört zum damals aktiven Account — nur übernehmen,
-    // wenn der Scope vollständig (Server + User) feststeht, sonst landet er im falschen Bucket.
-    let legacyKey = Keys.pendingOfflineListeningSeconds
-    if storageKey != legacyKey, !progressGuardUserId().isEmpty,
-      UserDefaults.standard.object(forKey: legacyKey) != nil
-    {
-      for (k, v) in Self.decodePendingOfflineListeningSeconds(forKey: legacyKey) {
-        map[k, default: 0] += v
-      }
-      Self.savePendingOfflineListeningSecondsMap(map, storageKey: storageKey)
-      UserDefaults.standard.removeObject(forKey: legacyKey)
-    }
-    return map
-  }
-
-  private func savePendingOfflineListeningSecondsMap(_ map: [String: Int]) {
-    Self.savePendingOfflineListeningSecondsMap(map, storageKey: pendingOfflineListeningStorageKey())
-  }
-
-  private static func decodePendingOfflineListeningSeconds(forKey key: String) -> [String: Int] {
-    guard let data = UserDefaults.standard.data(forKey: key),
-      let map = try? ABSJSON.decoder().decode([String: Int].self, from: data)
-    else { return [:] }
-    return map
-  }
-
-  private static func savePendingOfflineListeningSecondsMap(_ map: [String: Int], storageKey: String) {
-    if map.isEmpty {
-      UserDefaults.standard.removeObject(forKey: storageKey)
-      return
-    }
-    if let data = try? ABSJSON.encoder().encode(map) {
-      UserDefaults.standard.set(data, forKey: storageKey)
-    }
-  }
-
-  /// Sendet gespeicherte Offline-Hörsekunden per kurzer Play-Session (Absorb `flushOfflineListeningTime`).
-  func flushPendingOfflineListeningTime() async {
-    guard !isFlushingPendingOfflineListeningTime else { return }
-    guard let c = client, isNetworkReachable, mayUseServerNetwork else { return }
-    // Scope vor dem ersten `await` festhalten — ein Account-Wechsel währenddessen darf weder
-    // in die Map des neuen Accounts schreiben noch dessen Fortschritt verwenden.
-    let storageKey = pendingOfflineListeningStorageKey()
-    let epoch = accountSessionEpoch
-    let snapshot = loadPendingOfflineListeningSecondsMap(storageKey: storageKey)
-    guard !snapshot.isEmpty else { return }
-    isFlushingPendingOfflineListeningTime = true
-    defer { isFlushingPendingOfflineListeningTime = false }
-
-    var sentSeconds: [String: Int] = [:]
-    for (key, seconds) in snapshot where seconds > 0 {
-      guard accountSessionEpoch == epoch, client === c else { break }
-      guard let p = progressByItemId[key] else {
-        sentSeconds[key] = seconds
-        continue
-      }
-      let pos = max(0, p.currentTime)
-      do {
-        let session = try await c.startPlaySession(
-          itemId: p.libraryItemId,
-          episodeId: p.episodeId,
-          deviceId: PlaybackController.stableDeviceId(),
-          appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
-        )
-        try await c.syncPlaySession(
-          sessionId: session.id,
-          timeListened: seconds,
-          currentTime: pos
-        )
-        try? await c.closePlaySession(sessionId: session.id)
-        sentSeconds[key] = seconds
-      } catch {
-        if Self.isTransientURLFailure(error) { break }
-      }
-    }
-    guard !sentSeconds.isEmpty else { return }
-    // Frisch laden: während der Requests können neue Sekunden hinzugekommen sein — nur das Gesendete abziehen.
-    var fresh = Self.decodePendingOfflineListeningSeconds(forKey: storageKey)
-    for (key, sent) in sentSeconds {
-      let remaining = (fresh[key] ?? 0) - sent
-      if remaining > 0 { fresh[key] = remaining } else { fresh.removeValue(forKey: key) }
-    }
-    Self.savePendingOfflineListeningSecondsMap(fresh, storageKey: storageKey)
-  }
-
-  private static func isTransientURLFailure(_ error: Error) -> Bool {
-    let ns = error as NSError
-    if ns.domain == NSURLErrorDomain {
-      switch ns.code {
-      case NSURLErrorNotConnectedToInternet,
-        NSURLErrorNetworkConnectionLost,
-        NSURLErrorCannotConnectToHost,
-        NSURLErrorTimedOut,
-        NSURLErrorDataNotAllowed:
-        return true
-      default:
-        break
-      }
-    }
-    return false
-  }
-
   /// Lokale Download-Wiedergabe: Fortschritt lokal, dann Session-Sync oder PATCH / Offline-Hörzeit.
   /// Titel und Werte kommen explizit aus dem Snapshot — beim Abriss ist der Player schon geleert.
   func syncLocalDownloadedPlaybackToServer(_ snapshot: PlaybackController.LocalPlaybackSyncSnapshot) async {
@@ -10961,60 +11046,55 @@ final class AppModel: ObservableObject {
     let ep: String? = epRaw.isEmpty ? nil : epRaw
     // Gleicher Trenner wie `ABSUserMediaProgress.progressLookupKey`.
     let progressKey = ep.map { "\(itemId)-\($0)" } ?? itemId
-    let timeListened = snapshot.timeListened
     let isStillActive =
       player.activeBook?.id.trimmingCharacters(in: .whitespacesAndNewlines) == itemId
       && (player.activePlaybackEpisodeId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") == epRaw
     if isStillActive {
       recordActivePlaybackProgressLocally(markPendingServerSync: true)
     }
-    // Scope vor dem ersten `await` festhalten — ein Account-Wechsel währenddessen darf die Sekunden
-    // nicht dem neuen Account gutschreiben.
-    let storageKey = pendingOfflineListeningStorageKey()
-    let epoch = accountSessionEpoch
-
-    guard mayUseServerNetwork, isNetworkReachable, let c = client else {
-      addPendingOfflineListeningSeconds(progressKey: progressKey, seconds: timeListened, storageKey: storageKey)
-      return
-    }
-
-    // Inzwischen läuft für denselben Titel eine Play-Session — die übernimmt Hörzeit und Position.
-    if isStillActive, player.isRemotePlaySessionActive { return }
-
     let dur = snapshot.duration > 0 ? snapshot.duration : (isStillActive ? player.totalDuration : 0)
-    guard dur > 0 else {
-      addPendingOfflineListeningSeconds(progressKey: progressKey, seconds: timeListened, storageKey: storageKey)
-      return
-    }
     let pos = max(0, snapshot.position)
-    let prog = min(1, max(0, pos / dur))
-    do {
-      try await c.patchProgress(
-        libraryItemId: itemId,
-        episodeId: ep,
-        patch: ABSProgressPatch(currentTime: pos, duration: dur, progress: prog, isFinished: nil)
-      )
-      // Pending-Keys sind je Account persistiert — nach einem Wechsel nicht im neuen Set löschen.
-      if epoch == accountSessionEpoch, storageKey == pendingOfflineListeningStorageKey() {
-        pendingLocalProgressSyncKeys.remove(progressKey)
+    // Erst merken, dann senden: Hörzeit geht auch dann nicht verloren, wenn der Server gleich ausfällt.
+    // Scope vor dem ersten `await` festhalten — ein Account-Wechsel darf sie nicht umbuchen.
+    let storageKey = offlineListeningStorageKey()
+    let epoch = accountSessionEpoch
+    logOfflineListening(
+      seconds: snapshot.timeListened, libraryItemId: itemId, episodeId: ep, position: pos, duration: dur,
+      storageKey: storageKey)
+
+    guard mayUseServerNetwork, isNetworkReachable, let c = client else { return }
+    // Inzwischen läuft für denselben Titel eine Play-Session — die übernimmt die Position.
+    if !(isStillActive && player.isRemotePlaySessionActive), dur > 0 {
+      do {
+        try await c.patchProgress(
+          libraryItemId: itemId,
+          episodeId: ep,
+          patch: ABSProgressPatch(
+            currentTime: pos, duration: dur, progress: min(1, max(0, pos / dur)), isFinished: nil)
+        )
+        // Pending-Keys sind je Account persistiert — nach einem Wechsel nicht im neuen Set löschen.
+        if epoch == accountSessionEpoch, storageKey == offlineListeningStorageKey() {
+          pendingLocalProgressSyncKeys.remove(progressKey)
+        }
+      } catch {
+        if PlaybackController.isTransientNetworkError(error) { verifyServerReachable() }
+        return
       }
-    } catch {
-      addPendingOfflineListeningSeconds(progressKey: progressKey, seconds: timeListened, storageKey: storageKey)
     }
+    // Während der Wiedergabe minutenweise, bei Pause oder Titelwechsel sofort.
+    let unsent = Self.loadOfflineListeningLog(storageKey: storageKey).unsentSeconds
+    if unsent >= 60 || !isStillActive || !player.isPlaying { await flushPendingOfflineListeningTime() }
   }
 
   /// Vor dem Leeren der Session (Logout, Account-Wechsel): Position und Rest-Hörzeit einer lokalen
   /// Wiedergabe ohne Play-Session noch im Scope des alten Accounts sichern. Der spätere Abriss des
   /// Players liefe erst nach dem Leeren von Client, `sessionUserId` und Fortschritt — die Sekunden
-  /// landeten sonst im falschen (bzw. globalen Legacy-) Bucket und würden einem anderen Account gutgeschrieben.
+  /// würden sonst einem anderen Account gutgeschrieben.
   private func parkLocalPlaybackBeforeSessionClear() {
     guard player.activeBook != nil, player.isPlaybackFromOfflineDownload, !player.isRemotePlaySessionActive
     else { return }
     recordActivePlaybackProgressLocally(markPendingServerSync: true)
-    let leftover = player.consumePendingListenSeconds()
-    if leftover > 0, let key = activePlaybackProgressLookupKey() {
-      addPendingOfflineListeningSeconds(progressKey: key, seconds: leftover)
-    }
+    logPendingPlayerListening()
   }
 
   func activePlaybackProgressLookupKey() -> String? {
@@ -11035,6 +11115,9 @@ final class AppModel: ObservableObject {
   ///   nächste `isNetworkReachable`-Wechsel (`pathMonitor.pathUpdateHandler`) automatisch erneut synct.
   @discardableResult
   func syncOfflineProgressToServer() async -> Bool {
+    guard !isSyncingOfflineProgress else { return false }
+    isSyncingOfflineProgress = true
+    defer { isSyncingOfflineProgress = false }
     guard mayUseServerNetwork, isNetworkReachable,
       ABSAPIClient.normalizeServerURL(serverURL) != nil,
       !token.isEmpty
@@ -11042,6 +11125,19 @@ final class AppModel: ObservableObject {
     ensureLocalProgressLoaded()
     restoreServerClientIfNeeded()
     guard let c = client else { return false }
+    // Stand des Servers, bevor die Hörzeit unten ihn verändert: Inzwischen kann ein anderes Gerät weiter sein.
+    var serverRows: [String: ABSUserMediaProgress] = [:]
+    var unknownKeys: Set<String> = []
+    let locallyFinishedBefore = localFinishedProgressKeys.filter { progressByItemId[$0]?.isFinished == true }
+    for key in pendingLocalProgressSyncKeys.union(locallyFinishedBefore) {
+      guard let p = progressByItemId[key] else { continue }
+      do {
+        serverRows[key] = try await c.fetchMediaProgress(libraryItemId: p.libraryItemId, episodeId: p.episodeId)
+      } catch {
+        unknownKeys.insert(key)
+      }
+      guard mayUseServerNetwork else { return false }
+    }
     await player.flushPendingPlaySessionSync()
     guard mayUseServerNetwork else { return false }
     await flushPendingOfflineListeningTime()
@@ -11058,6 +11154,21 @@ final class AppModel: ObservableObject {
       guard let p = progressByItemId[key] else {
         // Kein lokaler Stand mehr (z. B. verworfen) — nichts zu syncen, Key nicht ewig mitschleppen.
         pendingLocalProgressSyncKeys.remove(key)
+        continue
+      }
+      if unknownKeys.contains(key) {
+        hadFailure = true
+        continue
+      }
+      if let row = serverRows[key],
+        !ListeningPositionRule.mayOverwrite(
+          localUpdatedAt: p.lastUpdate, localPosition: p.currentTime, localFinished: p.isFinished,
+          server: serverListeningState(row))
+      {
+        pendingLocalProgressSyncKeys.remove(key)
+        clearLocallyFinishedProgressKey(key)
+        progressByItemId[key] = row
+        persistProgressRowToLocalStore(row)
         continue
       }
       if p.isFinished {
@@ -11081,7 +11192,8 @@ final class AppModel: ObservableObject {
               currentTime: pos,
               duration: dur > 0 ? dur : nil,
               progress: prog,
-              isFinished: false
+              isFinished: false,
+              lastUpdate: p.lastUpdate.map { min($0, Int64(Date().timeIntervalSince1970 * 1000)) }
             )
           )
           // Während des PATCH lokal weitergeschrieben? Dann bleibt der Key für den nächsten Sync stehen.
@@ -11245,7 +11357,8 @@ final class AppModel: ObservableObject {
   func serverWebURL(forLibraryItemId libraryItemId: String) -> URL? {
     let id = libraryItemId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !id.isEmpty, let base = ABSAPIClient.normalizeServerURL(serverURL) else { return nil }
-    return base.appendingPathComponent("item").appendingPathComponent(id)
+    return ServerAddressRouter.shared.publicURL(for: base)
+      .appendingPathComponent("item").appendingPathComponent(id)
   }
 
   func cacheAccountURL() -> URL? {
@@ -11469,7 +11582,7 @@ final class AppModel: ObservableObject {
     if selectedPodcastLibrary == nil || selectedPodcastLibrary?.id != libId {
       selectedPodcastLibrary =
         libraries.first(where: { $0.id == libId && $0.isPodcastLibrary })
-        ?? ABSLibrary(id: libId, name: "Podcasts", mediaType: "podcast", displayOrder: nil)
+        ?? ABSLibrary(id: libId, name: String(localized: "Podcasts"), mediaType: "podcast", displayOrder: nil)
     } else {
       enrichSelectedLibrariesFromCachedList()
     }
@@ -11497,7 +11610,7 @@ final class AppModel: ObservableObject {
       return
     }
     if selectedPodcastLibrary == nil || selectedPodcastLibrary?.id != libId {
-      selectedPodcastLibrary = ABSLibrary(id: libId, name: "Podcasts", mediaType: "podcast", displayOrder: nil)
+      selectedPodcastLibrary = ABSLibrary(id: libId, name: String(localized: "Podcasts"), mediaType: "podcast", displayOrder: nil)
       podcastEpisodes = []
       podcastLibraryPage = 0
       podcastLibraryTotal = 0
@@ -11561,6 +11674,8 @@ final class AppModel: ObservableObject {
   }
 
   func applyAuthorizeSession(_ auth: ABSLoginResponse, persistToDisk: Bool = true) {
+    // Server hat die Session akzeptiert.
+    resetSessionExpiry()
     applyAuthorizeUser(auth.user, persistToDisk: persistToDisk)
     if let settings = auth.serverSettings {
       serverSettings = settings
@@ -11582,7 +11697,7 @@ final class AppModel: ObservableObject {
 
   var sessionAccountTypeLabel: String {
     let t = sessionUserType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard !t.isEmpty else { return "User" }
+    guard !t.isEmpty else { return String(localized: "User") }
     return t.prefix(1).uppercased() + t.dropFirst()
   }
 
@@ -11599,6 +11714,10 @@ final class AppModel: ObservableObject {
   func applyAuthorizeUser(_ user: ABSUser, persistToDisk: Bool = true) {
     isServerRoot = user.isRoot
     isServerAdmin = user.isAdmin
+    canUpdateLibrary = user.canUpdate
+    canDeleteLibrary = user.canDelete
+    canUploadToLibrary = user.canUpload && user.canUpdate
+    if transcriptPrefetcher.sharing.wouldGainFromAnotherRun { transcriptPrefetcher.restart() }
     sessionUserId = user.id
     sessionUsername = user.username
     sessionUserType = user.type ?? "user"
@@ -11614,6 +11733,8 @@ final class AppModel: ObservableObject {
     schedulePendingBookmarkFlushIfNeeded()
     // Frühere fehlgeschlagene Resets: Discard-Keys die den Server-Stand lokal ausblenden reparieren.
     let progressSnapshot = user.mediaProgress
+    refreshDisplayedListeningStats()
+    Task { await self.flushPendingOfflineListeningTime() }
     Task { await self.repairStuckDiscardedProgressKeys(from: progressSnapshot) }
   }
 
@@ -11885,11 +12006,11 @@ final class AppModel: ObservableObject {
   ) async {
     guard isServerAdmin || isServerRoot, let c = client else { return }
     guard isNetworkReachable else {
-      errorMessage = "No network connection."
+      errorMessage = String(localized: "No network connection.")
       return
     }
     if m4bEncodeJobs.contains(where: { $0.id == book.id && $0.isActive }) {
-      errorMessage = "Conversion already in progress for this title."
+      errorMessage = String(localized: "Conversion already in progress for this title.")
       return
     }
     do {
@@ -11924,7 +12045,7 @@ final class AppModel: ObservableObject {
       try await c.cancelLibraryItemM4BEncode(libraryItemId: libraryItemId)
       updateM4BEncodeJob(id: libraryItemId) { job in
         job.status = .cancelled
-        job.message = "Cancelled"
+        job.message = String(localized: "Cancelled")
       }
       m4bEncodeProgressStore.clear(id: libraryItemId)
       stopM4BAdminSocketIfIdle()
@@ -11936,7 +12057,7 @@ final class AppModel: ObservableObject {
   func purgeServerItemsMediaCache() async {
     guard isServerAdmin || isServerRoot, let c = client else { return }
     guard isNetworkReachable else {
-      errorMessage = "No network connection."
+      errorMessage = String(localized: "No network connection.")
       return
     }
     do {
@@ -11981,9 +12102,9 @@ final class AppModel: ObservableObject {
     persistM4BEncodeJobs()
   }
 
-  private func ensureM4BAdminSocket() {
+  func ensureM4BAdminSocket() {
     guard isServerAdmin || isServerRoot else { return }
-    guard let base = ABSAPIClient.normalizeServerURL(serverURL) else { return }
+    guard let base = activeServerURL else { return }
     let tok = token.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !tok.isEmpty else { return }
     if !m4bSocketBound {
@@ -12024,7 +12145,7 @@ final class AppModel: ObservableObject {
       }
       updateM4BEncodeJob(id: libraryItemId) { job in
         job.status = failed ? .failed : .finished
-        job.message = failed ? (job.message ?? "Failed") : "Done"
+        job.message = failed ? (job.message ?? String(localized: "Failed")) : String(localized: "Done")
       }
       stopM4BAdminSocketIfIdle()
     case .connected, .disconnected:
@@ -12062,7 +12183,7 @@ final class AppModel: ObservableObject {
         m4bEncodeProgressStore.setPercent(id: jobId, percent: 100)
         updateM4BEncodeJob(id: jobId) { job in
           job.status = .finished
-          job.message = "Done"
+          job.message = String(localized: "Done")
         }
         stopM4BAdminSocketIfIdle()
         return
@@ -12073,7 +12194,7 @@ final class AppModel: ObservableObject {
       {
         updateM4BEncodeJob(id: jobId) { job in
           job.status = .failed
-          job.message = "Timed out waiting for conversion"
+          job.message = String(localized: "Timed out waiting for conversion")
         }
         m4bEncodeProgressStore.clear(id: jobId)
         stopM4BAdminSocketIfIdle()
@@ -12141,7 +12262,7 @@ final class AppModel: ObservableObject {
 
     guard mayUseServerNetwork, isNetworkReachable, let c = client, let account = cacheAccountURL() else {
       errorMessage =
-        "No server connection. Open the eBook once while online to cache it on this device."
+        String(localized: "No server connection. Open the eBook once while online to cache it on this device.")
       return
     }
 
@@ -12153,7 +12274,7 @@ final class AppModel: ObservableObject {
         }
       }
       guard let (ino, format) = resolved.readableAttachedEbook else {
-        errorMessage = "No eBook or PDF file is available for this audiobook."
+        errorMessage = String(localized: "No eBook or PDF file is available for this audiobook.")
         return
       }
       EbookLocalStore.rememberKnownFormat(format, libraryItemId: resolved.id)
@@ -12332,15 +12453,15 @@ final class AppModel: ObservableObject {
   /// Listen-Metadaten für eBooks (Prozent aus Server-Fortschritt).
   func ebookProgressMetadataLabel(libraryItemId: String) -> String? {
     guard let f = ebookDisplayProgressFraction(libraryItemId: libraryItemId), f < 0.995 else { return nil }
-    return "\(Int((f * 100).rounded()))% read"
+    return String(localized: "\(Int((f * 100).rounded()))% read")
   }
 
   /// Play-/Read-Button-Beschriftung aus Server-Fortschritt.
   func ebookOpenPillCaption(libraryItemId: String) -> String {
-    guard let f = ebookDisplayProgressFraction(libraryItemId: libraryItemId) else { return "Read" }
-    if f >= 0.995 { return "Finished" }
-    if f > 0.005 { return "Continue reading" }
-    return "Read"
+    guard let f = ebookDisplayProgressFraction(libraryItemId: libraryItemId) else { return String(localized: "Read") }
+    if f >= 0.995 { return String(localized: "Finished") }
+    if f > 0.005 { return String(localized: "Continue reading") }
+    return String(localized: "Read")
   }
 
   /// Resume beim Öffnen: Maximum aus Server (`/authorize`) und On-Device-Hilfs-Cache.
@@ -12795,7 +12916,8 @@ final class AppModel: ObservableObject {
       if existing.isFinished != incoming.isFinished { return finish(existing) }
       let localTs = existing.lastUpdate ?? 0
       let serverTs = incoming.lastUpdate ?? 0
-      if existing.currentTime + 1 >= incoming.currentTime || localTs >= serverTs {
+      // Der neuere Stand gilt, nicht der weiter fortgeschrittene.
+      if isActivelyPlayingProgress(existing) || localTs >= serverTs {
         return finish(existing)
       }
     }
@@ -13059,7 +13181,7 @@ final class AppModel: ObservableObject {
 
   /// Schutz-Keys für Fortschritt je Server **und** Benutzer — sonst greifen „Fertig“-/Reset-Marker von
   /// Nutzer A bei Nutzer B auf demselben Server.
-  private func progressGuardStorageKey(base: String) -> String {
+  func progressGuardStorageKey(base: String) -> String {
     guard let u = ABSAPIClient.normalizeServerURL(serverURL)?.absoluteString, !u.isEmpty else {
       return base
     }
@@ -13075,7 +13197,7 @@ final class AppModel: ObservableObject {
     return "\(base).\(u)"
   }
 
-  private func progressGuardUserId() -> String {
+  func progressGuardUserId() -> String {
     let live = sessionUserId.trimmingCharacters(in: .whitespacesAndNewlines)
     if !live.isEmpty { return live }
     return (UserDefaults.standard.string(forKey: Keys.sessionUserId) ?? "")
@@ -13208,7 +13330,7 @@ final class AppModel: ObservableObject {
     return isLocallyMarkedFinished(progressKey: k)
   }
 
-  private func isLocallyMarkedFinished(progressKey: String) -> Bool {
+  func isLocallyMarkedFinished(progressKey: String) -> Bool {
     let k = progressKey.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !k.isEmpty else { return false }
     if localFinishedProgressKeys.contains(k) { return true }
@@ -13282,6 +13404,35 @@ final class AppModel: ObservableObject {
       ebookLocation: existing?.ebookLocation
     )
     persistProgressToLocalStore()
+  }
+
+  /// Neuerer Stand von der Uhr: lokal übernehmen und für den Server vormerken.
+  func applyProgressFromOtherDevice(
+    libraryItemId: String, episodeId: String?, position: Double, duration: Double, updatedAt: Int64
+  ) {
+    ensureLocalProgressLoaded()
+    let episode = episodeId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let key = episode.isEmpty ? libraryItemId : "\(libraryItemId)-\(episode)"
+    let existing = progressByItemId[key]
+    let total = duration > 0 ? duration : existing?.duration ?? 0
+    let row = ABSUserMediaProgress(
+      mediaProgressServerId: existing?.mediaProgressServerId,
+      libraryItemId: libraryItemId,
+      episodeId: episode.isEmpty ? nil : episode,
+      duration: total,
+      progress: total > 0 ? min(1, max(0, position / total)) : 0,
+      currentTime: position,
+      isFinished: false,
+      lastUpdate: updatedAt,
+      ebookProgress: existing?.ebookProgress,
+      ebookLocation: existing?.ebookLocation
+    )
+    clearLocallyFinishedProgressKey(key)
+    clearDiscardedProgressKey(key)
+    progressByItemId[key] = row
+    pendingLocalProgressSyncKeys.insert(key)
+    persistProgressRowToLocalStore(row)
+    syncContinueListeningShelvesWithProgress()
   }
 
   private func refreshStartDashboardIfNeeded() async {
@@ -13417,7 +13568,7 @@ final class AppModel: ObservableObject {
   }
 
   /// SwiftData-`LocalProgress` in `progressByItemId` mergen — z. B. Offline-Home ohne vorherigen `/authorize`.
-  private var localProgressLoaded = false
+  var localProgressLoaded = false
 
   /// Schutz-Keys des aktiven Accounts laden, bevor lokaler Fortschritt gemergt wird.
   private func loadLocalProgressGuardKeys() {
@@ -13608,6 +13759,14 @@ final class AppModel: ObservableObject {
 
   func publishErrorUnlessBenignCancellation(_ error: Error, forceDisplay: Bool = false) {
     if Task.isCancelled || AbstandErrorFilter.isBenignCancellation(error) { return }
+    // 401: Das Anmelde-Sheet ersetzt den Alert; während der Prüfung die Meldung zurückhalten.
+    if case ABSAPIError.unauthorized = error {
+      if sessionReauthRequested { return }
+      if sessionProbeTask != nil {
+        deferredUnauthorizedMessage = error.localizedDescription
+        return
+      }
+    }
     // Kaltstart mit Cache: Hintergrund-Sync darf nicht stören — Pull-to-Refresh ausgenommen.
     if !forceDisplay, hasCachedBootstrapContent, AbstandErrorFilter.isTransientNetworkError(error) {
       return
@@ -13732,7 +13891,7 @@ final class AppModel: ObservableObject {
 
   func loadPodcastCharts(force: Bool = false) async {
     guard isNetworkReachable else {
-      errorMessage = "No network connection."
+      errorMessage = String(localized: "No network connection.")
       return
     }
     if podcastChartsLoading { return }
@@ -13803,18 +13962,18 @@ final class AppModel: ObservableObject {
   func subscribeToPodcastDirectoryHitReportingError(_ hit: ABSPodcastDirectorySearchHit) async -> String? {
     guard podcastSubscribeInProgressDirectoryHitId == nil else { return "" }
     guard let c = client, let lib = podcastCatalogLibrary, isNetworkReachable else {
-      return "No network connection."
+      return String(localized: "No network connection.")
     }
     let feed = (hit.feedUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     guard !feed.isEmpty else {
-      return "Missing RSS feed URL for this result."
+      return String(localized: "Missing RSS feed URL for this result.")
     }
     podcastSubscribeInProgressDirectoryHitId = hit.id
     defer { podcastSubscribeInProgressDirectoryHitId = nil }
     do {
       let folders = try await c.libraryFolders(libraryId: lib.id)
       guard let first = folders.first else {
-        return "No library folders found for this podcast library."
+        return String(localized: "No library folders found for this podcast library.")
       }
       let body = try buildPodcastSubscribeRequestBody(
         hit: hit, folderId: first.id, libraryId: lib.id, folderFullPath: first.fullPath)
@@ -13834,7 +13993,7 @@ final class AppModel: ObservableObject {
   func removePodcastShowFromLibrary(showLibraryItemId: String) async -> Bool {
     guard let c = client else { return false }
     guard isNetworkReachable else {
-      errorMessage = "No network connection."
+      errorMessage = String(localized: "No network connection.")
       return false
     }
     let sid = showLibraryItemId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -13912,7 +14071,7 @@ final class AppModel: ObservableObject {
     folderFullPath: String
   ) throws -> Data {
     let rawTitle = hit.title.trimmingCharacters(in: .whitespacesAndNewlines)
-    let title = rawTitle.isEmpty ? "Podcast" : rawTitle
+    let title = rawTitle.isEmpty ? String(localized: "Podcast") : rawTitle
     let segment = title.absSanitizedLibraryPathSegment()
     let folder = folderFullPath.trimmingCharacters(in: .whitespacesAndNewlines)
     let path: String =

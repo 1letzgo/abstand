@@ -62,6 +62,7 @@ struct ReadiumReaderView: View {
   @State private var readerActionInProgress = false
   @State private var confirmResetReadingPosition = false
   @State private var confirmMarkAsFinished = false
+  @State private var confirmMarkAsNotRead = false
   @State private var isScrubbingProgress = false
   @State private var scrubProgress: Double = 0
   /// Beim ersten Öffnen stehen die Leisten offen, mit einer Zeile, wie man sie aus- und einblendet.
@@ -175,15 +176,23 @@ struct ReadiumReaderView: View {
     } message: {
       Text("This removes your saved position for this book. You cannot undo this.")
     }
-    .alert("Mark as finished?", isPresented: $confirmMarkAsFinished) {
+    .alert("Mark as read?", isPresented: $confirmMarkAsFinished) {
       Button("Cancel", role: .cancel) {}
-      Button("Mark as finished") {
+      Button("Mark as read") {
         Task { await markAsFinishedReading() }
       }
     } message: {
       Text("Your reading progress will be saved as complete.")
     }
-    // Ganz außen, hinter allen `.alert`: Alert-Buttons (Reset position, Mark as finished, Fehler)
+    .alert("Mark as not read?", isPresented: $confirmMarkAsNotRead) {
+      Button("Cancel", role: .cancel) {}
+      Button("Mark as not read", role: .destructive) {
+        Task { await resetReadingPosition() }
+      }
+    } message: {
+      Text("This resets your saved eBook position. You cannot undo this.")
+    }
+    // Ganz außen, hinter allen `.alert`: Alert-Buttons (Reset position, Mark as read, Fehler)
     // erben den Tint der Ansicht, an der sie hängen — davor bliebe „Cancel" in der App-Akzentfarbe.
     .tint(readerChromeForeground)
   }
@@ -373,14 +382,18 @@ struct ReadiumReaderView: View {
 
         Menu {
           Button {
-            confirmMarkAsFinished = true
+            if isEbookMarkedFinished {
+              confirmMarkAsNotRead = true
+            } else {
+              confirmMarkAsFinished = true
+            }
           } label: {
             Label(
-              isEbookMarkedFinished ? "Finished reading" : "Mark as finished",
-              systemImage: isEbookMarkedFinished ? "checkmark.circle.fill" : "checkmark.circle"
+              isEbookMarkedFinished ? "Mark as not read" : "Mark as read",
+              systemImage: isEbookMarkedFinished ? "arrow.uturn.backward" : "checkmark.circle"
             )
           }
-          .disabled(readerActionInProgress || isEbookMarkedFinished)
+          .disabled(readerActionInProgress)
 
           Button(role: .destructive) {
             confirmResetReadingPosition = true
@@ -441,7 +454,7 @@ struct ReadiumReaderView: View {
       .accessibilityLabel("Reading progress")
       .accessibilityValue(
         isScrubbingProgress
-          ? "\(Int((scrubProgress * 100).rounded())) percent"
+          ? String(localized: "\(Int((scrubProgress * 100).rounded())) percent")
           : readProgressLabel
       )
 
@@ -461,7 +474,7 @@ struct ReadiumReaderView: View {
       total > 1
     {
       let page = min(total, max(1, Int((scrubProgress * Double(total)).rounded())))
-      return "Page \(page) of \(total) · \(pct)%"
+      return String(localized: "Page \(page) of \(total) · \(pct)%")
     }
     return "\(pct)%"
   }

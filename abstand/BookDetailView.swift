@@ -29,6 +29,7 @@ struct BookDetailView: View {
   @State private var linkedEntityDetailNav: BooksEntityDetailNav?
   /// Admin-Sheets (Match / Kapitel / Metadaten) — ein Item statt drei Bools.
   @State private var presentedAdminSheet: BookDetailAdminSheet?
+  @State private var addToListTarget: TitleListTarget?
   /// Memo für den synchronen Cover-Tint-Seed (sonst Disk-Read pro `body`, zweimal).
   @State private var coverTintMemo = CoverDominantTintSeedMemo()
   /// Listen-Stub aus `books`/`startBooks`/`searchBooks`/`downloadedShelfBooks`, einmal in `.task`
@@ -156,7 +157,7 @@ struct BookDetailView: View {
       }
     } message: {
       Text(
-        "\"\((detail ?? book).displayTitle)\" will be deleted on the server including its files. Local downloads will be removed. You cannot undo this."
+        String(localized: "\"\((detail ?? book).displayTitle)\" will be deleted on the server including its files. Local downloads will be removed. You cannot undo this.")
       )
     }
     .overlay {
@@ -198,6 +199,11 @@ struct BookDetailView: View {
     }
     .navigationDestination(item: $linkedEntityDetailNav) { nav in
       BooksEntityDetailView(nav: nav)
+    }
+    .sheet(item: $addToListTarget) { target in
+      AddToListSheet(target: target, store: model.playlists)
+        .environmentObject(model)
+        .themeAccentFromAppModel(model)
     }
     .sheet(item: $presentedAdminSheet, onDismiss: reloadDetailAfterEdit) { sheet in
       Group {
@@ -378,53 +384,67 @@ struct BookDetailView: View {
     }
     .tint(discardEnabled ? AppTheme.danger : model.appearancePalette.textSecondary)
 
-    // Match-Metadaten + Kapitel-Editor: Admin/Root. Löschen inkl. Datei: nur Root.
-    if model.isServerAdmin || model.isServerRoot {
-      Menu {
+    // Playlists: alle. Match-Metadaten + Kapitel-Editor: Admin/Root. Löschen inkl. Datei: nur Root.
+    Menu {
+      if d.isPlayableAudiobook {
+        UpNextMenuItems(item: UpNextItem(book: d))
+        Divider()
+      }
+      Group {
         Button {
-          presentedAdminSheet = .edit
+          guard let libraryId = d.libraryId ?? model.selectedBooksLibrary?.id else { return }
+          addToListTarget = TitleListTarget(
+            libraryId: libraryId, libraryItemId: d.id, episodeId: nil, title: d.displayTitle)
         } label: {
-          Label("Edit Metadata", systemImage: "pencil")
+          Label("Add to…", systemImage: "text.badge.plus")
         }
-        Button {
-          presentedAdminSheet = .match
-        } label: {
-          Label("Match Metadata", systemImage: "magnifyingglass")
-        }
-        Button {
-          presentedAdminSheet = .chapters
-        } label: {
-          Label("Edit Chapters", systemImage: "list.bullet.below.rectangle")
-        }
-        // M4B-Merge: Admin/Root, nur wenn noch kein einzelnes M4B — oberhalb von Delete.
-        if d.isM4BConversionCandidate {
-          let converting = model.m4bEncodeJobs.contains { $0.id == d.id && $0.isActive }
+        if model.isServerAdmin || model.isServerRoot {
           Divider()
           Button {
-            Task { await model.startM4BEncode(book: d) }
+            presentedAdminSheet = .edit
           } label: {
-            Label(
-              converting ? "Converting…" : "Convert",
-              systemImage: converting ? "hourglass" : "arrow.triangle.2.circlepath"
-            )
+            Label("Edit metadata", systemImage: "pencil")
           }
-          .disabled(converting || !model.isNetworkReachable)
-        }
-        if model.isServerRoot {
-          Divider()
-          Button(role: .destructive) {
-            confirmDeleteBook = true
+          Button {
+            presentedAdminSheet = .match
           } label: {
-            Label("Delete book", systemImage: "trash")
+            Label("Match metadata", systemImage: "magnifyingglass")
+          }
+          Button {
+            presentedAdminSheet = .chapters
+          } label: {
+            Label("Edit chapters", systemImage: "list.bullet.below.rectangle")
+          }
+          // M4B-Merge: Admin/Root, nur wenn noch kein einzelnes M4B — oberhalb von Delete.
+          if d.isM4BConversionCandidate {
+            let converting = model.m4bEncodeJobs.contains { $0.id == d.id && $0.isActive }
+            Divider()
+            Button {
+              Task { await model.startM4BEncode(book: d) }
+            } label: {
+              Label(
+                converting ? "Converting…" : "Convert",
+                systemImage: converting ? "hourglass" : "arrow.triangle.2.circlepath"
+              )
+            }
+            .disabled(converting || !model.isNetworkReachable)
+          }
+          if model.isServerRoot {
+            Divider()
+            Button(role: .destructive) {
+              confirmDeleteBook = true
+            } label: {
+              Label("Delete book", systemImage: "trash")
+            }
           }
         }
-      } label: {
-        Image(systemName: "ellipsis.circle")
-          .foregroundStyle(model.appearancePalette.textPrimary)
       }
-      .accessibilityLabel(String(localized: "More actions", comment: "Accessibility"))
       .disabled(!model.isNetworkReachable)
+    } label: {
+      Image(systemName: "ellipsis.circle")
+        .foregroundStyle(model.appearancePalette.textPrimary)
     }
+    .accessibilityLabel(String(localized: "More actions", comment: "Accessibility"))
   }
 
   private func resolvedEbookFormat(for book: ABSBook) -> ABSEbookFormat? {
@@ -538,7 +558,7 @@ struct BookDetailView: View {
         DetailHeroMediaAction(
           id: "play",
           markSystemImage: isListenFinished ? "arrow.uturn.backward" : "checkmark",
-          markAccessibilityLabel: isListenFinished ? "Mark as not finished" : "Mark as finished",
+          markAccessibilityLabel: isListenFinished ? String(localized: "Mark as not finished") : String(localized: "Mark as finished"),
           markEnabled: true,
           onMark: {
             if isListenFinished {
@@ -575,7 +595,7 @@ struct BookDetailView: View {
         DetailHeroMediaAction(
           id: "read",
           markSystemImage: isEbookReadFinished ? "arrow.uturn.backward" : "checkmark",
-          markAccessibilityLabel: isEbookReadFinished ? "Mark as not read" : "Mark as read",
+          markAccessibilityLabel: isEbookReadFinished ? String(localized: "Mark as not read") : String(localized: "Mark as read"),
           markEnabled: !model.isPreparingEbook && resolvedEbookFormat(for: d) != nil,
           onMark: {
             if isEbookReadFinished {
@@ -624,7 +644,7 @@ struct BookDetailView: View {
       VStack(alignment: .leading, spacing: DetailMetaLayoutMetrics.sectionCardSpacing) {
         if let aboutText {
           DetailDetailSectionCard {
-            DetailMetaField(title: "Description") {
+            DetailMetaField(title: String(localized: "Description")) {
               DetailMetaExpandableTextBlock(text: aboutText, isExpanded: $descriptionExpanded)
             }
           }
@@ -632,7 +652,7 @@ struct BookDetailView: View {
 
         if d.isPlayableAudiobook, hasPeople {
           DetailDetailSectionCard {
-            DetailMetaField(title: narrators.count == 1 ? "Narrator" : "Narrators") {
+            DetailMetaField(title: narrators.count == 1 ? String(localized: "Narrator") : String(localized: "Narrators")) {
               VStack(alignment: .leading, spacing: DetailMetaLayoutMetrics.linkRowSpacing) {
                 ForEach(narrators, id: \.self) { narrator in
                   DetailMetaLink(title: narrator) {
@@ -650,7 +670,7 @@ struct BookDetailView: View {
 
         if hasSeries {
           DetailDetailSectionCard {
-            DetailMetaField(title: "Series") {
+            DetailMetaField(title: String(localized: "Series")) {
               detailSeriesContent(book: d, metadata: m)
             }
           }
@@ -658,7 +678,7 @@ struct BookDetailView: View {
 
         if let publishedLine = publishedDisplayLine(publisher: publisher, year: year) {
           DetailDetailSectionCard {
-            DetailMetaField(title: "Published") {
+            DetailMetaField(title: String(localized: "Published")) {
               DetailMetaTextBlock(text: publishedLine)
             }
           }
@@ -666,7 +686,7 @@ struct BookDetailView: View {
 
         if !genres.isEmpty {
           DetailDetailSectionCard {
-            DetailMetaField(title: "Genres") {
+            DetailMetaField(title: String(localized: "Genres")) {
               detailGenresLinks(genres, book: d)
             }
           }
@@ -674,7 +694,7 @@ struct BookDetailView: View {
 
         if !tags.isEmpty {
           DetailDetailSectionCard {
-            DetailMetaField(title: "Tags") {
+            DetailMetaField(title: String(localized: "Tags")) {
               detailTagsLinks(tags, book: d)
             }
           }
@@ -693,8 +713,8 @@ struct BookDetailView: View {
             expanded: $sessionsExpanded,
             sessions: listeningSessions,
             isNetworkReachable: model.isNetworkReachable,
-            emptyOnlineText: "No listening sessions recorded for this book yet.",
-            emptyOfflineText: "No listening history cached yet.",
+            emptyOnlineText: String(localized: "No listening sessions recorded for this book yet."),
+            emptyOfflineText: String(localized: "No listening history cached yet."),
             onJumpToSessionStart: { session in
               Task { await model.play(book: d, resumeAtOverride: session.startTime, autoPlay: true) }
             }
@@ -815,7 +835,7 @@ struct BookDetailView: View {
     if chapters.isEmpty {
       EmptyView()
     } else {
-      DetailMetaDisclosure(title: "Chapters", isExpanded: $chaptersExpanded) {
+      DetailMetaDisclosure(title: String(localized: "Chapters"), isExpanded: $chaptersExpanded) {
         VStack(alignment: .leading, spacing: 0) {
           ForEach(Array(chapters.enumerated()), id: \.element.id) { idx, ch in
             bookChapterRow(chapter: ch, book: book)

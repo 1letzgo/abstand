@@ -16,9 +16,9 @@ enum EpubReaderTheme: String, CaseIterable {
 
   var displayName: String {
     switch self {
-    case .light: return "Light"
-    case .sepia: return "Sepia"
-    case .dark: return "Dark"
+    case .light: return String(localized: "Light")
+    case .sepia: return String(localized: "Sepia")
+    case .dark: return String(localized: "Dark")
     }
   }
 }
@@ -521,8 +521,8 @@ struct EbookPageDisplayInfo {
   }
 
   var metadataLabel: String {
-    if let current, current > 0 { return "Page \(current) of \(total)" }
-    return "\(total) pages"
+    if let current, current > 0 { return String(localized: "Page \(current) of \(total)") }
+    return String(localized: "\(total) pages")
   }
 }
 

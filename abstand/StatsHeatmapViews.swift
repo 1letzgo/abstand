@@ -29,7 +29,7 @@ struct ListeningMonthHeatmapCard: View {
   @EnvironmentObject private var model: AppModel
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   let stats: ABSListeningStatsResponse
-  var locale: Locale = Locale(identifier: "en_US")
+  var locale: Locale = .current
   var calendar: Calendar = .current
 
   private var accent: Color { model.appearanceAccentColor }
@@ -289,7 +289,7 @@ struct ListeningMonthHeatmapCard: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
       } else {
         dayContent
-          .accessibilityLabel(cell?.accessibilityLabel ?? "No data")
+          .accessibilityLabel(cell?.accessibilityLabel ?? String(localized: "No data"))
       }
     }
   }
@@ -337,17 +337,17 @@ struct ListeningMonthHeatmapCard: View {
       title: String(localized: "Listening time", comment: "Stats timeline metric card title"),
       value: listeningTimeLabel(seconds: heatmap.totalSecondsInMonth),
       accessibility:
-        "\(heatmap.monthTitle), \(heatmap.daysListenedInMonth) days, \(listeningTimeLabel(seconds: heatmap.totalSecondsInMonth))"
+        String(localized: "\(heatmap.monthTitle), \(heatmap.daysListenedInMonth) days, \(listeningTimeLabel(seconds: heatmap.totalSecondsInMonth))")
     )
   }
 
   private func selectedDayMetricTitle(key: String) -> String {
     guard let date = ABSListeningStatsResponse.parseDayKey(key, calendar: calendar) else { return key }
-    return HeatmapDateFormatterCache.formatter(locale: locale, format: "EEE, MMM d").string(from: date)
+    return HeatmapDateFormatterCache.formatter(locale: locale, format: "EEEMMMd").string(from: date)
   }
 
   private func listeningTimeLabel(seconds: Int) -> String {
-    seconds > 0 ? formatPlaybackDurationShortHuman(Double(seconds)) : "No listening"
+    seconds > 0 ? formatPlaybackDurationShortHuman(Double(seconds)) : String(localized: "No listening")
   }
 
   private func selectedDayAccessibilityLabel(key: String, seconds: Int) -> String {
@@ -414,7 +414,7 @@ private enum HeatmapDateFormatterCache {
     f.locale = locale
     f.timeZone = .autoupdatingCurrent
     if let format {
-      f.dateFormat = format
+      f.setLocalizedDateFormatFromTemplate(format)
     } else {
       f.dateStyle = .medium
       f.timeStyle = .none

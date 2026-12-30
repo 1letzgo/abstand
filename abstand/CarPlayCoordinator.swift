@@ -3,7 +3,7 @@ import Combine
 import Foundation
 import UIKit
 
-/// CarPlay-Oberfläche (Audio-Kategorie): Tab-Leiste mit „Continue listening“ und „Downloads“,
+/// CarPlay-Oberfläche (Audio-Kategorie): Tab-Leiste mit „Continue listening“, „Library“ (`CarPlayLibrary.swift`) und „Downloads“,
 /// Wiedergabe über `PlaybackController`, Transportsteuerung über Now Playing / Remote Commands.
 ///
 /// Die Templates werden vollständig neu gebaut, wenn sich Regale, Downloads, Login oder der
@@ -16,8 +16,8 @@ final class CarPlayCoordinator: NSObject {
   private static let defaultMaximumItemCount = 48
   private static let defaultMaximumSectionCount = 8
 
-  private weak var appModel: AppModel?
-  private weak var interfaceController: CPInterfaceController?
+  private(set) weak var appModel: AppModel?
+  private(set) weak var interfaceController: CPInterfaceController?
   private var cancellables = Set<AnyCancellable>()
   private var connectTask: Task<Void, Never>?
   private var artworkTasks: [String: Task<Void, Never>] = [:]
@@ -27,8 +27,13 @@ final class CarPlayCoordinator: NSObject {
   private var artworkTaskGenerations: [String: UInt64] = [:]
   private var artworkGenerationCounter: UInt64 = 0
   /// Wiederverwendete Listen-Templates — sonst springt die Tab-Auswahl bei jedem Refresh zurück.
-  private let continueTemplate = CPListTemplate(title: "Continue", sections: [])
-  private let downloadsTemplate = CPListTemplate(title: "Downloads", sections: [])
+  private let continueTemplate = CPListTemplate(title: String(localized: "Continue"), sections: [])
+  private let downloadsTemplate = CPListTemplate(title: String(localized: "Downloads"), sections: [])
+  let libraryTemplate = CPListTemplate(title: String(localized: "Library"), sections: [])
+  /// Stand, zu dem `libraryTemplate` gebaut ist.
+  var librarySignature: String?
+  /// Zähler der geöffneten Listen: nur der letzte Tipp darf eine Liste zeigen.
+  var libraryRequest = 0
   private var tabBarTemplate: CPTabBarTemplate?
   /// Kurzes Bestätigen nach „Lesezeichen setzen“ (gefülltes Symbol), dann wieder normal.
   private var bookmarkConfirmTask: Task<Void, Never>?
@@ -57,6 +62,21 @@ final class CarPlayCoordinator: NSObject {
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in self?.refreshTemplatesIfConnected() }
       .store(in: &cancellables)
+
+    // Alles, was den Tab „Library“ verändert: gewählte Bibliotheken, Netz und Offline-Modus.
+    Publishers.MergeMany(
+      appModel.$selectedBooksLibrary.map { _ in () }.eraseToAnyPublisher(),
+      appModel.$selectedPodcastLibrary.map { _ in () }.eraseToAnyPublisher(),
+      appModel.$isNetworkReachable.map { _ in () }.eraseToAnyPublisher(),
+      appModel.$offlineHomeMode.map { _ in () }.eraseToAnyPublisher(),
+      appModel.$offlineHomeModeAuto.map { _ in () }.eraseToAnyPublisher()
+    )
+    .receive(on: RunLoop.main)
+    .sink { [weak self] _ in
+      guard let self, self.tabBarTemplate != nil else { return }
+      self.updateLibraryTemplate()
+    }
+    .store(in: &cancellables)
 
     appModel.player.$activeBook
       .map(\.?.id)
@@ -108,6 +128,7 @@ final class CarPlayCoordinator: NSObject {
     artworkTaskGenerations.removeAll()
     artworkPendingItems.removeAll()
     tabBarTemplate = nil
+    libraryRequest += 1
     self.interfaceController = nil
   }
 
@@ -116,7 +137,7 @@ final class CarPlayCoordinator: NSObject {
   private func setRootTemplate() {
     guard let interfaceController else { return }
     updateListTemplates()
-    let tabs = CPTabBarTemplate(templates: [continueTemplate, downloadsTemplate])
+    let tabs = CPTabBarTemplate(templates: [continueTemplate, libraryTemplate, downloadsTemplate])
     tabBarTemplate = tabs
     // `CPTabBarTemplate` darf ausschließlich Root sein — nie pushen oder präsentieren.
     interfaceController.setRootTemplate(tabs, animated: true, completion: nil)
@@ -130,12 +151,27 @@ final class CarPlayCoordinator: NSObject {
       return
     }
     updateListTemplates()
+    updatePushedRows()
+  }
+
+  /// Geöffnete Bibliothekslisten behalten ihre Zeilen, nur Markierung und Fortschritt ziehen nach.
+  private func updatePushedRows() {
+    guard let interfaceController, let model = appModel else { return }
+    for case let template as CPListTemplate in interfaceController.templates {
+      for case let item as CPListItem in template.sections.flatMap(\.items) {
+        guard let key = item.userInfo as? String else { continue }
+        applyPlaybackState(to: item, progressKey: key, model: model)
+      }
+    }
   }
 
   private func updateListTemplates() {
-    continueTemplate.tabTitle = "Continue"
+    libraryTemplate.tabTitle = String(localized: "Library")
+    libraryTemplate.tabImage = UIImage(systemName: "books.vertical.fill")
+    updateLibraryTemplate()
+    continueTemplate.tabTitle = String(localized: "Continue")
     continueTemplate.tabImage = UIImage(systemName: "play.circle.fill")
-    downloadsTemplate.tabTitle = "Downloads"
+    downloadsTemplate.tabTitle = String(localized: "Downloads")
     downloadsTemplate.tabImage = UIImage(systemName: "arrow.down.circle.fill")
 
     continueTemplate.updateSections(clamped(continueSections()))
@@ -159,13 +195,13 @@ final class CarPlayCoordinator: NSObject {
 
   private func continueSections() -> [CPListSection] {
     guard let model = appModel else {
-      return [messageSection("Open abstand on your iPhone.")]
+      return [messageSection(String(localized: "Open abstand on your iPhone."))]
     }
     guard model.isLoggedIn else {
-      return [messageSection("Sign in on your iPhone to use abstand in the car.")]
+      return [messageSection(String(localized: "Sign in on your iPhone to use abstand in the car."))]
     }
     guard let shelf = continueListeningShelf(in: model.startShelves) else {
-      return [messageSection("Nothing in progress. Start listening on your iPhone.")]
+      return [messageSection(String(localized: "Nothing in progress. Start listening on your iPhone."))]
     }
     let rows = ABSStartShelfMergedRow.merged(
       books: shelf.books,
@@ -174,22 +210,22 @@ final class CarPlayCoordinator: NSObject {
     )
     let items = rows.map { listItem(for: $0, model: model) }
     guard !items.isEmpty else {
-      return [messageSection("Nothing in progress. Start listening on your iPhone.")]
+      return [messageSection(String(localized: "Nothing in progress. Start listening on your iPhone."))]
     }
-    return [CPListSection(items: items, header: "Continue listening", sectionIndexTitle: nil)]
+    return [CPListSection(items: items, header: String(localized: "Continue listening"), sectionIndexTitle: nil)]
   }
 
   private func downloadsSections() -> [CPListSection] {
     guard let model = appModel, model.isLoggedIn else { return [] }
     let rows = model.downloadedRowsForCarPlay()
     guard !rows.isEmpty else {
-      return [messageSection("No downloads yet. Download on your iPhone to listen offline.")]
+      return [messageSection(String(localized: "No downloads yet. Download on your iPhone to listen offline."))]
     }
     let items = rows.map { listItem(for: $0, model: model) }
-    return [CPListSection(items: items, header: "Downloaded", sectionIndexTitle: nil)]
+    return [CPListSection(items: items, header: String(localized: "Downloaded"), sectionIndexTitle: nil)]
   }
 
-  private func messageSection(_ message: String) -> CPListSection {
+  func messageSection(_ message: String) -> CPListSection {
     let item = CPListItem(text: message, detailText: nil)
     item.isEnabled = false
     return CPListSection(items: [item])
@@ -201,7 +237,7 @@ final class CarPlayCoordinator: NSObject {
     }
   }
 
-  private func listItem(for row: ABSStartShelfMergedRow, model: AppModel) -> CPListItem {
+  func listItem(for row: ABSStartShelfMergedRow, model: AppModel) -> CPListItem {
     switch row {
     case .book(let book):
       return makeItem(
@@ -225,7 +261,7 @@ final class CarPlayCoordinator: NSObject {
     }
   }
 
-  private func makeItem(
+  func makeItem(
     title: String,
     detail: String,
     progressKey: String,
@@ -234,11 +270,8 @@ final class CarPlayCoordinator: NSObject {
     play: @escaping () async -> Void
   ) -> CPListItem {
     let item = CPListItem(text: title, detailText: detail)
-    if let progress = model.progressByItemId[progressKey], progress.duration > 0 {
-      item.playbackProgress = CGFloat(min(1, max(0, progress.progress)))
-    }
-    // Über den Fortschritts-Key vergleichen — die Show-ID allein markierte jede Folge der Show.
-    item.isPlaying = model.player.isPlaying && model.activePlaybackProgressLookupKey() == progressKey
+    item.userInfo = progressKey
+    applyPlaybackState(to: item, progressKey: progressKey, model: model)
     item.handler = { [weak self] _, completion in
       Task { @MainActor in
         // Completion in jedem Pfad — sonst bleibt die Zeile im Ladezustand hängen.
@@ -253,8 +286,16 @@ final class CarPlayCoordinator: NSObject {
     return item
   }
 
+  private func applyPlaybackState(to item: CPListItem, progressKey: String, model: AppModel) {
+    if let progress = model.progressByItemId[progressKey], progress.duration > 0 {
+      item.playbackProgress = CGFloat(min(1, max(0, progress.progress)))
+    }
+    // Über den Fortschritts-Key vergleichen — die Show-ID allein markierte jede Folge der Show.
+    item.isPlaying = model.player.isPlaying && model.activePlaybackProgressLookupKey() == progressKey
+  }
+
   /// Cover asynchron nachladen und in die Zeile hängen (CarPlay skaliert selbst nicht herunter).
-  private func loadArtwork(for item: CPListItem, itemId: String, model: AppModel) {
+  func loadArtwork(for item: CPListItem, itemId: String, model: AppModel) {
     guard let url = model.coverURL(for: itemId) else { return }
     let key = CoverImageCache.cacheKey(
       scopeId: itemId, revision: model.coverImageCacheRevision(forBookId: itemId))
@@ -365,7 +406,7 @@ final class CarPlayCoordinator: NSObject {
     }
   }
 
-  private func presentCarPlayNotice(_ message: String) {
+  func presentCarPlayNotice(_ message: String) {
     guard let interfaceController, interfaceController.presentedTemplate == nil else { return }
     let ok = CPAlertAction(title: String(localized: "OK"), style: .cancel) { [weak interfaceController] _ in
       interfaceController?.dismissTemplate(animated: true, completion: nil)

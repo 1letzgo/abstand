@@ -132,6 +132,61 @@ enum PlayerTeleprompterMetrics {
   }
 }
 
+/// Freies Blättern im Teleprompter: `line` ist die Zeile (mit Bruchteil) in der Mitte. Solange das
+/// gilt, folgt der Text nicht der Wiedergabe.
+struct PlayerTeleprompterBrowse: Equatable {
+  enum Motion: Equatable {
+    case resting
+    /// Auslaufen nach dem Loslassen (Zeilen pro Sekunde).
+    case coasting(since: Date, velocity: Double)
+    /// Zurück zur Wiedergabe gleiten.
+    case returning(since: Date)
+  }
+
+  var line: Double
+  var motion: Motion = .resting
+
+  /// Abklingzeit des Auslaufens — wie bei den Listen des Systems.
+  static let coastTimeConstant: Double = 0.325
+  static let returnDuration: Double = 0.35
+  /// So lange nach der letzten Berührung bleibt der Text stehen, dann folgt er wieder.
+  static let idleSeconds: Double = 10
+
+  var isMoving: Bool { motion != .resting }
+
+  /// Dauer, bis vom Auslaufen nur noch ein Hundertstel einer Zeile übrig ist.
+  static func coastDuration(velocity: Double) -> Double {
+    coastTimeConstant * log(max(1, abs(velocity) * coastTimeConstant / 0.01))
+  }
+
+  /// Läuft der Text noch sichtbar aus? Das kaum merkliche Ende zählt nicht, sonst verschluckt es
+  /// ein Antippen.
+  func isCoastingVisibly(at date: Date) -> Bool {
+    guard case .coasting(let since, let velocity) = motion else { return false }
+    let t = max(0, date.timeIntervalSince(since))
+    return abs(velocity) * exp(-t / Self.coastTimeConstant) > 2
+  }
+
+  /// Zeile in der Mitte zum Zeitpunkt `date`; `live` = Zeile der Wiedergabe.
+  func position(at date: Date, live: Double, lineCount: Int) -> Double {
+    switch motion {
+    case .resting:
+      return Self.clamped(line, lineCount: lineCount)
+    case .coasting(let since, let velocity):
+      let t = max(0, date.timeIntervalSince(since))
+      let travel = velocity * Self.coastTimeConstant * (1 - exp(-t / Self.coastTimeConstant))
+      return Self.clamped(line + travel, lineCount: lineCount)
+    case .returning(let since):
+      let x = min(1, max(0, date.timeIntervalSince(since) / Self.returnDuration))
+      return line + (live - line) * x * x * (3 - 2 * x)
+    }
+  }
+
+  static func clamped(_ line: Double, lineCount: Int) -> Double {
+    min(Double(max(0, lineCount - 1)), max(0, line))
+  }
+}
+
 // MARK: - View
 
 struct PlayerLiveTranscriptPanelView: View {
@@ -143,6 +198,17 @@ struct PlayerLiveTranscriptPanelView: View {
   var viewportSize: CGSize?
   /// Gespeicherte Nutzer-Schriftgröße (nil = Auto-Fit bzw. noch kein Override).
   var userFontSize: CGFloat?
+
+  /// Nutzer blättert frei; `nil` = der Text folgt der Wiedergabe.
+  @State private var browse: PlayerTeleprompterBrowse?
+  /// Zeile in der Mitte zu Beginn der laufenden Ziehbewegung.
+  @State private var dragStartLine: Double?
+  @GestureState private var isDragging = false
+  /// Zeit der Zeile in der Mitte — hält die Stelle, wenn sich der Zeilenumbruch ändert.
+  @State private var browseAnchorTime: Double?
+  @State private var browseTask: Task<Void, Never>?
+  /// In der Pause steht der Bildtakt still; ein Sprung zeichnet trotzdem neu.
+  @State private var seekRevision = 0
 
   private var livePlaybackTime: Double { player.liveGlobalPlaybackPosition }
 
@@ -160,10 +226,14 @@ struct PlayerLiveTranscriptPanelView: View {
 
   var body: some View {
     let _ = themeRevision
+    let _ = seekRevision
     return ZStack {
       if showsTeleprompterContent {
         // Pro Frame direkt die Player-Zeit — keine eigene Uhr, keine Extrapolation (Nachhängen).
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: false)) { _ in
+        // In der Pause bewegt sich nichts, dann ruht auch der Bildtakt.
+        TimelineView(
+          .animation(minimumInterval: 1.0 / 60.0, paused: !player.isPlaying && browse?.isMoving != true)
+        ) { _ in
           let displayTime = livePlaybackTime
           GeometryReader { geo in
             let layout = teleprompterLayout
@@ -179,6 +249,11 @@ struct PlayerLiveTranscriptPanelView: View {
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .clipped()
+        // Nur der sichtbare Ausschnitt nimmt Berührungen an, nicht die abgeschnittenen Zeilen.
+        .contentShape(Rectangle())
+        .simultaneousGesture(browseGesture)
+        .accessibilityScrollAction(scrollForAccessibility)
+        .background(SwipeToCloseExclusionArea())
         .background {
           GeometryReader { geo in
             Color.clear
@@ -195,39 +270,40 @@ struct PlayerLiveTranscriptPanelView: View {
       }
 
       if showsErrorOverlay, let error = transcription.errorMessage {
-        teleprompterErrorOverlay(message: error)
+        teleprompterErrorOverlay(message: error, retry: restartSession)
       }
 
-      if let notice = transcription.localeFallbackNotice {
-        Text(notice)
-          .font(.caption)
-          .foregroundStyle(model.appearancePalette.textSecondary)
-          .lineLimit(2)
-          .padding(AppTheme.Layout.withinSectionSpacing)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(model.appearancePalette.card.opacity(0.9))
+      if showsStalledOverlay {
+        teleprompterErrorOverlay(
+          message: PlayerLiveTranscriptionError.transcriptionProgressStalled.localizedDescription,
+          retry: transcription.retryCurrentSpot)
+      }
+
+      if showsTeleprompterContent, let browse, !isReturning(browse) {
+        backToPlaybackButton
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+          .transition(.opacity)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .sensoryFeedback(.selection, trigger: transcription.wordLookupSelection?.word.id) { _, new in new != nil }
     .onAppear {
-      alignTeleprompterToLivePlayback()
+      player.syncGlobalPositionFromPlayer()
       syncTeleprompterLayout()
     }
+    .onDisappear { endBrowsing() }
     .onChange(of: transcription.isTeleprompterModeActive) { _, active in
-      if active {
-        alignTeleprompterToLivePlayback()
-        syncTeleprompterLayout()
-      }
+      endBrowsing()
+      if active { syncTeleprompterLayout() }
     }
-    .onChange(of: transcription.isTeleprompterReady) { _, ready in
-      if ready {
-        alignTeleprompterToLivePlayback()
-      }
+    .onReceive(player.seekDidOccur) { seekRevision &+= 1 }
+    .onChange(of: transcription.linesRevision) { _, _ in keepBrowsedSpot() }
+    .onChange(of: isDragging) { _, dragging in
+      // Auch wenn das System die Bewegung abbricht (dann kommt kein `onEnded`).
+      if !dragging { dragStartLine = nil }
     }
-    .onChange(of: transcription.isEnabled) { _, enabled in
-      if enabled {
-        alignTeleprompterToLivePlayback()
-      }
+    .onChange(of: player.isPlaying) { _, playing in
+      if playing, let browse, !browse.isMoving, !isDragging { scheduleReturn() }
     }
     .onChange(of: viewportSize) { _, _ in
       syncTeleprompterLayout()
@@ -251,41 +327,50 @@ struct PlayerLiveTranscriptPanelView: View {
     }
   }
 
+  /// Fehlt der Text an der Abspielstelle, wird der alte ausgeblendet statt weiter so zu tun, als
+  /// gehöre er zum Ton. Wer gerade blättert, liest ungestört weiter.
   private var showsTeleprompterContent: Bool {
-    !transcription.transcriptLines.isEmpty
+    !transcription.transcriptLines.isEmpty && (transcription.spotState == .ready || browse != nil)
   }
 
   private var showsLoadingOverlay: Bool {
     transcription.isTeleprompterModeActive
-      && !transcription.isTeleprompterReady
-      && transcription.transcriptLines.isEmpty
+      && !showsTeleprompterContent
+      && !showsStalledOverlay
+      && transcription.errorMessage == nil
+  }
+
+  private var showsStalledOverlay: Bool {
+    transcription.isTeleprompterModeActive
+      && !showsTeleprompterContent
+      && transcription.spotState == .unavailable
       && transcription.errorMessage == nil
   }
 
   private var showsErrorOverlay: Bool {
     // Auch nach automatischem Modus-Ende kurz sichtbar bleiben, damit „Try again“ erreichbar ist.
-    (transcription.isTeleprompterModeActive || transcription.errorMessage != nil)
-      && !showsTeleprompterContent
-      && transcription.errorMessage != nil
+    !showsTeleprompterContent && transcription.errorMessage != nil
   }
 
   private var teleprompterLoadingOverlay: some View {
     AbstandLabeledLoadingState(text: loadingHintText)
   }
 
-  private func teleprompterErrorOverlay(message: String) -> some View {
+  private func restartSession() {
+    Task { @MainActor in
+      await transcription.disable()
+      await transcription.startTeleprompterMode(player: player)
+    }
+  }
+
+  private func teleprompterErrorOverlay(message: String, retry: @escaping () -> Void) -> some View {
     VStack(spacing: AppTheme.Layout.screenPadding) {
       Text(message)
         .font(.subheadline)
         .foregroundStyle(AppTheme.danger)
         .multilineTextAlignment(.center)
-      Button(String(localized: "Try again", comment: "Live transcript retry")) {
-        Task { @MainActor in
-          await transcription.disable()
-          await transcription.startTeleprompterMode(player: player)
-        }
-      }
-      .buttonStyle(AbstandProminentButtonStyle())
+      Button(String(localized: "Try again", comment: "Live transcript retry"), action: retry)
+        .buttonStyle(AbstandProminentButtonStyle())
     }
     .padding(.horizontal, AppTheme.Layout.overlayPadding)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -301,15 +386,156 @@ struct PlayerLiveTranscriptPanelView: View {
     return String(localized: "Transcribing audio…", comment: "Live transcript placeholder")
   }
 
-  /// Teleprompter an Live-Wiedergabe ausrichten.
-  private func alignTeleprompterToLivePlayback() {
-    player.syncGlobalPositionFromPlayer()
-    transcription.syncTeleprompterToPlayback(at: player.liveGlobalPlaybackPosition)
+  // MARK: Blättern
+
+  private var browseGesture: some Gesture {
+    DragGesture(minimumDistance: 8)
+      .updating($isDragging) { _, dragging, _ in dragging = true }
+      .onChanged { value in
+        let start = dragStartLine ?? centeredLine()
+        if dragStartLine == nil {
+          dragStartLine = start
+          browseTask?.cancel()
+        }
+        rest(at: start - value.translation.height / teleprompterLayout.rowStride)
+      }
+      .onEnded { value in
+        dragStartLine = nil
+        coast(velocity: -value.velocity.height / teleprompterLayout.rowStride)
+      }
+  }
+
+  /// Zeile, die gerade in der Mitte steht.
+  private func centeredLine() -> Double {
+    let live = transcription.fractionalActiveLinePosition(at: livePlaybackTime)
+    let count = transcription.transcriptLines.count
+    return browse?.position(at: Date(), live: live, lineCount: count)
+      ?? PlayerTeleprompterBrowse.clamped(live, lineCount: count)
+  }
+
+  private func rest(at line: Double) {
+    let lines = transcription.transcriptLines
+    guard !lines.isEmpty else { return }
+    let clamped = PlayerTeleprompterBrowse.clamped(line, lineCount: lines.count)
+    browse = PlayerTeleprompterBrowse(line: clamped)
+    browseAnchorTime = lines[Int(clamped)].globalStart
+  }
+
+  private func coast(velocity: Double) {
+    guard browse != nil else { return }
+    guard abs(velocity) > 1 else {
+      scheduleReturn()
+      return
+    }
+    browse?.motion = .coasting(since: Date(), velocity: velocity)
+    browseTask?.cancel()
+    browseTask = Task { @MainActor in
+      try? await Task.sleep(for: .seconds(PlayerTeleprompterBrowse.coastDuration(velocity: velocity)))
+      guard !Task.isCancelled else { return }
+      rest(at: centeredLine())
+      scheduleReturn()
+    }
+  }
+
+  /// Beim Hören kehrt der Text nach einer Weile von selbst zurück, in der Pause bleibt er stehen.
+  private func scheduleReturn() {
+    browseTask?.cancel()
+    browseTask = Task { @MainActor in
+      try? await Task.sleep(for: .seconds(PlayerTeleprompterBrowse.idleSeconds))
+      guard !Task.isCancelled, player.isPlaying else { return }
+      returnToPlayback()
+    }
+  }
+
+  private func returnToPlayback() {
+    guard browse != nil else { return }
+    browse = PlayerTeleprompterBrowse(line: centeredLine(), motion: .returning(since: Date()))
+    browseTask?.cancel()
+    browseTask = Task { @MainActor in
+      try? await Task.sleep(for: .seconds(PlayerTeleprompterBrowse.returnDuration))
+      guard !Task.isCancelled else { return }
+      browse = nil
+      browseAnchorTime = nil
+    }
+  }
+
+  private func endBrowsing() {
+    browseTask?.cancel()
+    browseTask = nil
+    browse = nil
+    browseAnchorTime = nil
+    dragStartLine = nil
+  }
+
+  private func isReturning(_ browse: PlayerTeleprompterBrowse) -> Bool {
+    if case .returning = browse.motion { return true }
+    return false
+  }
+
+  /// Zeilen haben sich geändert (neuer Text davor, andere Schriftgröße, nächster Track): dieselbe
+  /// Textstelle in der Mitte halten.
+  private func keepBrowsedSpot() {
+    guard let browse, !isReturning(browse), let anchor = browseAnchorTime else { return }
+    let lines = transcription.transcriptLines
+    guard let first = lines.first, let last = lines.last,
+      anchor >= first.globalStart, anchor <= last.globalEnd
+    else {
+      endBrowsing()
+      return
+    }
+    let shift = Double(transcription.activeLineIndex(at: anchor)) - floor(browse.line)
+    guard shift != 0 else { return }
+    self.browse?.line += shift
+    if let start = dragStartLine { dragStartLine = start + shift }
+  }
+
+  private func jump(to word: PlayerTranscriptWord) {
+    guard !isDragging else { return }
+    // Antippen hält erst den auslaufenden Text an, wie in jeder Liste.
+    if let browse, browse.isCoastingVisibly(at: Date()) {
+      rest(at: centeredLine())
+      scheduleReturn()
+      return
+    }
+    if browse == nil {
+      // Vom Ausgangspunkt aus zur neuen Stelle gleiten statt zu springen.
+      rest(at: centeredLine())
+    }
+    // Eine Winzigkeit in das Wort hinein: Der Player rundet ab und stünde sonst noch auf dem vorigen.
+    player.seek(global: word.globalStart + 0.01)
+    returnToPlayback()
+  }
+
+  private func scrollForAccessibility(_ edge: Edge) {
+    let page = Double(PlayerTeleprompterMetrics.collapsedVisibleLineCount - 1)
+    switch edge {
+    case .top: rest(at: centeredLine() - page)
+    case .bottom: rest(at: centeredLine() + page)
+    default: return
+    }
+    scheduleReturn()
+  }
+
+  private var backToPlaybackButton: some View {
+    Button(action: returnToPlayback) {
+      Label(
+        String(localized: "Current position", comment: "Teleprompter: return to the spoken line"),
+        systemImage: "arrow.uturn.backward")
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(model.appearancePalette.textPrimary)
+        .padding(.horizontal, AppTheme.Layout.screenPadding)
+        .frame(minHeight: 44)
+        .background(model.appearancePalette.card, in: Capsule())
+        .overlay { Capsule().strokeBorder(model.appearancePalette.textSecondary.opacity(0.42)) }
+        .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
   }
 
   private func teleprompterStack(at time: Double) -> some View {
     let lines = transcription.transcriptLines
-    let fractionalLine = transcription.fractionalActiveLinePosition(at: time)
+    let liveLine = transcription.fractionalActiveLinePosition(at: time)
+    let fractionalLine = browse?.position(at: Date(), live: liveLine, lineCount: lines.count) ?? liveLine
     let centerIdx = Int(floor(fractionalLine))
     let progress = fractionalLine - floor(fractionalLine)
     let layout = teleprompterLayout
@@ -325,9 +551,11 @@ struct PlayerLiveTranscriptPanelView: View {
     let spokenThroughStart = wordHit?.word.globalStart ?? -Double.infinity
 
     return VStack(alignment: .leading, spacing: layout.lineSpacing) {
-      ForEach(-layout.linesBeforeCenter...layout.linesBeforeCenter, id: \.self) { delta in
-        let lineIndex = centerIdx + delta
-
+      // Kennung ist die Zeile selbst, nicht ihr Platz auf dem Bildschirm: Sonst tauscht jeder
+      // Zeilenwechsel die Wörter unter dem Finger aus und langes Drücken bricht beim Mitlaufen ab.
+      ForEach(
+        (centerIdx - layout.linesBeforeCenter)...(centerIdx + layout.linesBeforeCenter), id: \.self
+      ) { lineIndex in
         Group {
           if lineIndex >= 0, lineIndex < lines.count {
             lineText(
@@ -337,8 +565,7 @@ struct PlayerLiveTranscriptPanelView: View {
                 : (paragraphs.indices.contains(lineIndex) && paragraphs[lineIndex] == activeParagraph
                   ? .activeParagraph : .inactive),
               layout: layout,
-              lookupSelection: transcription.wordLookupSelection,
-              onWordTap: selectWordForLookup
+              lookupSelection: transcription.wordLookupSelection
             )
           } else {
             Text(" ")
@@ -355,7 +582,7 @@ struct PlayerLiveTranscriptPanelView: View {
   }
 
   private func selectWordForLookup(_ word: PlayerTranscriptWord) {
-    guard !word.isWhitespaceOnly else { return }
+    guard !word.isWhitespaceOnly, !isDragging else { return }
     let term = PlayerTranscriptWordLookup.normalizedTerm(from: word.text)
     guard !term.isEmpty else { return }
     transcription.wordLookupSelection = PlayerTranscriptWordLookupSelection(
@@ -370,8 +597,7 @@ struct PlayerLiveTranscriptPanelView: View {
     _ line: PlayerTranscriptLine,
     emphasis: TeleprompterLineEmphasis,
     layout: PlayerTeleprompterLayout,
-    lookupSelection: PlayerTranscriptWordLookupSelection?,
-    onWordTap: @escaping (PlayerTranscriptWord) -> Void
+    lookupSelection: PlayerTranscriptWordLookupSelection?
   ) -> some View {
     HStack(spacing: 0) {
       ForEach(line.words) { word in
@@ -381,19 +607,24 @@ struct PlayerLiveTranscriptPanelView: View {
             .font(layout.transcriptFont)
             .foregroundStyle(.clear)
         } else {
-          Button {
-            onWordTap(word)
-          } label: {
-            Text(word.text)
-              .font(layout.transcriptFont)
-              .foregroundStyle(wordColor(word, emphasis: emphasis, isSelected: isSelected))
-              .underline(isSelected, color: AppTheme.accent)
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel(word.text)
-          .accessibilityHint(
-            String(localized: "Look up or translate this word", comment: "Teleprompter word tap")
-          )
+          Text(word.text)
+            .font(layout.transcriptFont)
+            .foregroundStyle(wordColor(word, emphasis: emphasis, isSelected: isSelected))
+            .underline(isSelected, color: AppTheme.accent)
+            // Auch der Abstand zwischen den Zeilen trifft das nächste Wort.
+            .contentShape(Rectangle().inset(by: -layout.lineSpacing / 2))
+            .onTapGesture { jump(to: word) }
+            // Der Text läuft unter dem ruhenden Finger weiter — das zählt sonst als Bewegung.
+            .onLongPressGesture(minimumDuration: 0.4, maximumDistance: layout.rowStride * 2) {
+              selectWordForLookup(word)
+            }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint(
+              String(localized: "Plays from this word", comment: "Teleprompter word tap"))
+            .accessibilityAction { jump(to: word) }
+            .accessibilityAction(
+              named: Text(String(localized: "Look up or translate this word", comment: "Teleprompter word action"))
+            ) { selectWordForLookup(word) }
         }
       }
     }

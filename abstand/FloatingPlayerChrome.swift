@@ -29,7 +29,7 @@ private func floatingBarPrimaryLine(
   let line = playerDashTitleLine(for: book, secondaryLine: episodeShowTitle)
     .trimmingCharacters(in: .whitespacesAndNewlines)
   if !line.isEmpty, line != "—", line != "…" { return line }
-  if connecting { return "Loading…" }
+  if connecting { return String(localized: "Loading…") }
   return ""
 }
 
@@ -131,7 +131,7 @@ struct TabAccessoryMiniPlayerSnapshot: Equatable {
         coverToken: model.token,
         coverCacheAccount: model.coverImageCacheAccountDirectory(),
         primaryLine: primaryLine,
-        subtitleText: connecting ? "Loading…" : caption,
+        subtitleText: connecting ? String(localized: "Loading…") : caption,
         remainingMinuteBucket: connecting ? nil : Int(remainingSeconds / 60),
         showsRestoringCover: connecting,
         showsConnectionLoading: false,
@@ -148,7 +148,7 @@ struct TabAccessoryMiniPlayerSnapshot: Equatable {
         coverURL: nil,
         coverToken: model.token,
         coverCacheAccount: model.coverImageCacheAccountDirectory(),
-        primaryLine: "Loading…",
+        primaryLine: String(localized: "Loading…"),
         subtitleText: nil,
         remainingMinuteBucket: nil,
         showsRestoringCover: true,
@@ -264,7 +264,7 @@ final class FloatingPlayerChromeController: ObservableObject {
     let hasLoadedTitle =
       next.activeBookId != nil
       && !title.isEmpty
-      && title != "Loading…"
+      && title != String(localized: "Loading…")
       && !next.showsConnectionLoading
     // Mini-Player bleibt auch offline sichtbar — normale Tab-Struktur mit Downloads-Filter.
     let visible = hasLoadedTitle

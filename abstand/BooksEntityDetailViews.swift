@@ -52,6 +52,14 @@ struct BooksEntityDetailView: View {
   let nav: BooksEntityDetailNav
   @State private var headerTintColor: Color = AppTheme.background
   @State private var headerCoverImageForTint: UIImage?
+  @Environment(\.dismiss) private var dismiss
+  @State private var collectionEditTarget: TitleListEditTarget?
+  @State private var confirmDeleteCollection = false
+  @State private var collectionTitle: String?
+  @State private var collectionError: String?
+  @State private var downloadPrompt: BulkDownloadPrompt?
+  /// Vollständige Reihe, solange die Seite selbst erst einen Teil geladen hat.
+  @State private var fullSeriesBooks: [ABSBook] = []
 
   /// Kein Cover, kein Cover-Tint — nur Standard-Hintergrund (Palette).
   private var usesPlainDetailBackground: Bool {
@@ -89,7 +97,7 @@ struct BooksEntityDetailView: View {
       n = nav.numBooks
     }
     guard let n, n > 0 else { return nil }
-    return n == 1 ? "1 book" : "\(n) books"
+    return n == 1 ? String(localized: "1 book") : String(localized: "\(n) books")
   }
 
   var body: some View {
@@ -110,6 +118,43 @@ struct BooksEntityDetailView: View {
     .abstandDetailScrollBackground(detailScrollBackgroundColor)
     .navigationTitle("")
     .toolbarTitleDisplayMode(.inline)
+    .toolbar {
+      if nav.kind == .collection || nav.kind == .series {
+        ToolbarItem(placement: .topBarTrailing) { titleListMenu }
+      }
+    }
+    .sheet(item: $collectionEditTarget) { target in
+      TitleListEditSheet(target: target, store: model.playlists) { name in
+        collectionTitle = name
+        Task { await model.reloadEntityDetail(for: nav, reset: true) }
+      }
+      .environmentObject(model)
+      .themeAccentFromAppModel(model)
+    }
+    .alert("Delete collection?", isPresented: $confirmDeleteCollection) {
+      Button("Cancel", role: .cancel) {}
+      Button("Delete collection", role: .destructive) {
+        Task {
+          do {
+            try await model.playlists.deleteCollection(id: nav.entityId)
+            dismiss()
+          } catch {
+            collectionError = error.localizedDescription
+          }
+        }
+      }
+    } message: {
+      Text("The collection is removed for everyone on this server. The books stay.")
+    }
+    .titleListErrorAlert($collectionError)
+    .bulkDownloadAlert($downloadPrompt)
+    .task(id: missingSeriesKey) {
+      guard missingSeriesKey != nil,
+        let libraryId = nav.libraryId ?? model.booksCatalogLibrary?.id,
+        let books = try? await model.booksInSeries(id: nav.entityId, libraryId: libraryId)
+      else { return }
+      fullSeriesBooks = books
+    }
     .task(id: nav.id) {
       if !model.entityDetailMatches(nav) {
         model.prepareEntityDetail(for: nav)
@@ -137,6 +182,67 @@ struct BooksEntityDetailView: View {
     }
   }
 
+  /// Gesetzt, wenn von einer langen Reihe noch Seiten fehlen.
+  private var missingSeriesKey: String? {
+    guard nav.kind == .series, entityDetailIsCurrent, !model.entityDetailBooks.isEmpty,
+      model.entityDetailBooks.count < model.entityDetailTotal, model.mayUseServerNetwork
+    else { return nil }
+    return "\(nav.id)|\(model.entityDetailTotal)"
+  }
+
+  private var bulkTitles: [UpcomingTitle] {
+    guard entityDetailIsCurrent else { return [] }
+    let books = missingSeriesKey == nil ? model.entityDetailBooks : fullSeriesBooks
+    return books.filter(\.isPlayableAudiobook).map(UpcomingTitle.book)
+  }
+
+  /// Leer wäre das Menü ein Knopf ohne Wirkung.
+  private var titleListMenuIsEmpty: Bool {
+    let mayEdit = nav.kind == .collection && (model.canUpdateLibrary || model.canDeleteLibrary)
+    return bulkTitles.isEmpty && !mayEdit
+  }
+
+  private var titleListMenu: some View {
+    Menu {
+      BulkTitleMenuItems(titles: bulkTitles, prompt: $downloadPrompt)
+      if nav.kind == .collection {
+        Section { collectionEditItems }
+          .disabled(!model.isNetworkReachable)
+      }
+    } label: {
+      Image(systemName: "ellipsis.circle")
+        .foregroundStyle(model.appearancePalette.textPrimary)
+    }
+    .accessibilityLabel(String(localized: "More actions", comment: "Accessibility"))
+    .disabled(titleListMenuIsEmpty)
+  }
+
+  @ViewBuilder
+  private var collectionEditItems: some View {
+    if model.canUpdateLibrary {
+      Button {
+        guard let libraryId = nav.libraryId ?? model.selectedBooksLibrary?.id else { return }
+        Task {
+          do {
+            collectionEditTarget = try await model.playlists.collectionEditTarget(
+              id: nav.entityId, fallbackLibraryId: libraryId)
+          } catch {
+            collectionError = error.localizedDescription
+          }
+        }
+      } label: {
+        Label("Edit", systemImage: "pencil")
+      }
+    }
+    if model.canDeleteLibrary {
+      Button(role: .destructive) {
+        confirmDeleteCollection = true
+      } label: {
+        Label("Delete collection", systemImage: "trash")
+      }
+    }
+  }
+
   private func applyHeaderTintFromStoredImage() {
     guard !usesPlainDetailBackground else {
       headerTintColor = model.appearancePalette.background
@@ -159,7 +265,7 @@ struct BooksEntityDetailView: View {
         }
       }
       VStack(alignment: .leading, spacing: AppTheme.Layout.compactSpacing) {
-        Text(nav.title)
+        Text(collectionTitle ?? nav.title)
           .font(.title2.weight(.bold))
           .foregroundStyle(model.appearancePalette.textPrimary)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -299,7 +405,7 @@ struct BooksEntityDetailView: View {
       )
     } else {
       entityDetailMetaRow(
-        "Description",
+        String(localized: "Description"),
         absPlainText(fromHTML: model.entityDetailDescription).nilIfEmpty ?? "—")
     }
   }
@@ -322,7 +428,7 @@ struct BooksEntityDetailView: View {
     if !entityDetailIsCurrent || (model.entityDetailLoading && isEmpty) {
       AbstandLoadingSpinner()
     } else if isEmpty {
-      AbstandSectionEmptyState(text: "No books found.")
+      AbstandSectionEmptyState(text: String(localized: "No books found."))
     } else {
       VStack(alignment: .leading, spacing: AppTheme.Layout.sectionSpacing) {
         ForEach(seriesSections) { section in
@@ -333,7 +439,7 @@ struct BooksEntityDetailView: View {
         }
         if !standalone.isEmpty {
           VStack(alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
-            entityDetailSectionHeading(seriesSections.isEmpty ? "Books" : "Other books")
+            entityDetailSectionHeading(seriesSections.isEmpty ? String(localized: "Books") : String(localized: "Other books"))
             authorDetailBooksList(books: standalone)
           }
         }
@@ -344,11 +450,11 @@ struct BooksEntityDetailView: View {
   @ViewBuilder
   private var flatEntityDetailBooksSection: some View {
     VStack(alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
-      entityDetailSectionHeading("Books")
+      entityDetailSectionHeading(String(localized: "Books"))
       if !entityDetailIsCurrent || (model.entityDetailLoading && model.entityDetailBooks.isEmpty) {
         AbstandLoadingSpinner()
       } else if model.entityDetailBooks.isEmpty {
-        AbstandSectionEmptyState(text: "No books found.")
+        AbstandSectionEmptyState(text: String(localized: "No books found."))
       } else {
         LibraryBookCardsFlow {
           ForEach(model.entityDetailBooks) { book in

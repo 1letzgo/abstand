@@ -31,7 +31,7 @@ struct BookmarksDisclosure: View {
 
   var body: some View {
     let _ = themeRevision
-    return DetailMetaDisclosure(title: "Bookmarks", isExpanded: $expanded) {
+    return DetailMetaDisclosure(title: String(localized: "Bookmarks"), isExpanded: $expanded) {
       AudiobookBookmarkListView(libraryItemId: libraryItemId, onJump: onJump)
     }
     .tint(model.appearanceAccentColor)
@@ -255,7 +255,7 @@ private struct PlayerBookmarkAddCoverControlChrome: View, Equatable {
       systemName: "bookmark",
       isActive: false,
       compact: compact,
-      accessibilityLabel: "Add bookmark at current position",
+      accessibilityLabel: String(localized: "Add bookmark at current position"),
       action: { showAddSheet = true }
     )
     .contextMenu {

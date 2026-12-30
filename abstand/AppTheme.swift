@@ -678,7 +678,7 @@ extension View {
   }
 
   /// System-Scrollmaterial ausblenden, App-Hintergrund (Dark #353535) — für `ScrollView` und `List`.
-  func abstandScrollScreenBackground(ignoreSafeArea: Bool = false) -> some View {
+  func abstandScrollScreenBackground(ignoreSafeArea: Bool = true) -> some View {
     modifier(AbstandScrollBackgroundModifier(ignoreSafeArea: ignoreSafeArea))
   }
 
@@ -694,7 +694,7 @@ extension View {
 
   /// Home-Tab: Großtitel + sichtbare Nav-Bar (wie Library/Podcasts).
   func abstandHomeTabNavigationTitle() -> some View {
-    abstandTabLargeTitle(AppModel.MainTab.start.rawValue)
+    abstandTabLargeTitle(AppModel.MainTab.start.title)
       .toolbar(.visible, for: .navigationBar)
       .toolbarVisibility(.visible, for: .navigationBar)
       .toolbarVisibility(.visible, for: .automatic)
@@ -1341,14 +1341,14 @@ func formatPlaybackTime(_ seconds: Double) -> String {
 
 /// Compact duration for pills and stats (e.g. „2 hrs 15 min“).
 func formatPlaybackDurationShortHuman(_ seconds: Double) -> String {
-  guard seconds.isFinite, seconds >= 0 else { return "< 1 min" }
+  guard seconds.isFinite, seconds >= 0 else { return String(localized: "< 1 min") }
   let s = Int(seconds.rounded())
   let h = s / 3600
   let m = (s % 3600) / 60
-  if h == 0, m == 0 { return "< 1 min" }
+  if h == 0, m == 0 { return String(localized: "< 1 min") }
   var parts: [String] = []
-  if h > 0 { parts.append(h == 1 ? "1 hr" : "\(h) hrs") }
-  if m > 0 { parts.append(m == 1 ? "1 min" : "\(m) min") }
+  if h > 0 { parts.append(h == 1 ? String(localized: "1 hr") : String(localized: "\(h) hrs")) }
+  if m > 0 { parts.append(m == 1 ? String(localized: "1 min") : String(localized: "\(m) min")) }
   return parts.joined(separator: " ")
 }
 

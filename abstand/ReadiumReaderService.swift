@@ -11,9 +11,9 @@ enum ReadiumReaderError: LocalizedError {
 
   var errorDescription: String? {
     switch self {
-    case .invalidFileURL: return "The eBook file could not be opened."
+    case .invalidFileURL: return String(localized: "The eBook file could not be opened.")
     case let .openFailed(msg): return msg
-    case .formatNotSupported: return "This file format is not supported."
+    case .formatNotSupported: return String(localized: "This file format is not supported.")
     }
   }
 }
@@ -568,12 +568,12 @@ enum ReadiumReaderProgressInfo {
     switch format {
     case .epub:
       if let bookPages {
-        return "Page \(bookPages.current) of \(bookPages.total) · \(bookPages.percent)%"
+        return String(localized: "Page \(bookPages.current) of \(bookPages.total) · \(bookPages.percent)%")
       }
       return "\(pct)%"
     case .pdf:
       if let position = locator.locations.position, let total = positionCount, total > 0 {
-        return "Page \(position) of \(total)"
+        return String(localized: "Page \(position) of \(total)")
       }
       return "\(pct) %"
     }

@@ -6,6 +6,7 @@ import UIKit
 /// Eigener View-Typ — stabile Identität; Nav-Bar + Offline-Button überleben Bootstrap-Schritte.
 struct HomeTabRootView: View {
   @EnvironmentObject private var model: AppModel
+  @State private var showsUpNext = false
 
   var body: some View {
     NavigationStack {
@@ -16,7 +17,12 @@ struct HomeTabRootView: View {
       .abstandTabScreenChrome()
       .abstandHomeTabNavigationTitle()
       .toolbar {
-        HomeGoOfflineToolbarContent()
+        HomeGoOfflineToolbarContent(upNext: model.upNext, showsUpNext: $showsUpNext)
+      }
+      .sheet(isPresented: $showsUpNext) {
+        UpNextSheet()
+          .environmentObject(model)
+          .themeAccentFromAppModel(model)
       }
       .task(id: "\(model.sessionUserId)-\(model.isAppBootstrapInProgress)") {
         guard !model.isAppBootstrapInProgress else { return }
@@ -29,9 +35,23 @@ struct HomeTabRootView: View {
 
 /// Nav-Bar-Trailing — statischer Offline-Schalter, rechts daneben der Zugang zu Settings
 /// (Settings ist kein eigener Tab mehr, sondern wird auf den Home-Stack gepusht).
+/// Die Warteschlange steht nur dabei, wenn etwas darin wartet.
 struct HomeGoOfflineToolbarContent: ToolbarContent {
+  @ObservedObject var upNext: UpNextStore
+  @Binding var showsUpNext: Bool
+
   var body: some ToolbarContent {
     ToolbarItemGroup(placement: .topBarTrailing) {
+      if !upNext.items.isEmpty {
+        Button {
+          showsUpNext = true
+        } label: {
+          Label("Up next", systemImage: "text.line.first.and.arrowtriangle.forward")
+            .labelStyle(.iconOnly)
+        }
+        .accessibilityValue(Text("\(upNext.items.count) titles"))
+        .accessibilityIdentifier("home-up-next-toolbar-button")
+      }
       HomeGoOfflineToolbarButton()
       HomeSettingsToolbarButton()
     }
@@ -80,7 +100,7 @@ struct HomeGoOfflineToolbarButton: View {
   }
 
   private var buttonTitle: String {
-    model.offlineHomeUIActive ? "Go online" : "Go offline"
+    model.offlineHomeUIActive ? String(localized: "Go online") : String(localized: "Go offline")
   }
 
   private var buttonIcon: String {
@@ -184,6 +204,7 @@ struct StartDashboardView: View {
     let listeningSummary = homeListeningSummary
     if !hasVisibleShelf {
       VStack(alignment: .leading, spacing: AppTheme.Layout.homeSectionSpacing) {
+        if let notice = model.homeServerNotice { HomeServerNoticeBanner(notice: notice) }
         if let listeningSummary {
           HomeListeningSummaryCard(summary: listeningSummary).equatable()
         }
@@ -192,6 +213,7 @@ struct StartDashboardView: View {
     } else {
       // Reihenfolge wie Appearance → Home; „Your Listening“ nimmt als eigene Zeile daran teil.
       VStack(alignment: .leading, spacing: AppTheme.Layout.homeSectionSpacing) {
+        if let notice = model.homeServerNotice { HomeServerNoticeBanner(notice: notice) }
         ForEach(enabledHomeCategories, id: \.self) { category in
           if category == ABSStartShelfLocalization.homeListeningSummaryCategory {
             if let listeningSummary {
@@ -220,13 +242,17 @@ struct StartDashboardView: View {
     guard isListeningSummaryEnabled else { return nil }
     let snapshot = model.listeningAchievementsSnapshot
     guard snapshot.savedAt != nil, !snapshot.achievements.isEmpty else { return nil }
-    return HomeListeningSummary(snapshot: snapshot, stats: model.listeningStats)
+    return HomeListeningSummary(
+      snapshot: snapshot, stats: model.listeningStats,
+      unsentSeconds: model.showsUnsentListeningHint ? model.unsentListeningSeconds : 0)
   }
 
-  /// Layout-Schlüssel der Stats-Karte: sichtbar / mit Wochenwerten.
+  /// Layout-Schlüssel der Stats-Karte (sichtbar / mit Wochenwerten / mit Hinweis) und des Server-Hinweises.
   private var homeListeningSummaryLayoutKey: String {
-    guard let summary = homeListeningSummary else { return "none" }
-    return summary.weekDaySeconds == nil ? "snapshot" : "week"
+    let notice = model.homeServerNotice.map { "\($0)" } ?? "-"
+    guard let summary = homeListeningSummary else { return "none|\(notice)" }
+    let week = summary.weekDaySeconds == nil ? "snapshot" : "week"
+    return "\(week)|\(summary.unsentMinutes != nil)|\(notice)"
   }
 
   private func startDashboardShelfHasVisibleContent(_ shelf: ABSStartShelfSection) -> Bool {
@@ -294,9 +320,9 @@ struct StartDashboardView: View {
     }()
     let description: String = {
       guard model.offlineHomeUIActive else {
-        return "Content for this shelf appears when your server provides it."
+        return String(localized: "Content for this shelf appears when your server provides it.")
       }
-      return "Titles you're currently playing will appear here once downloaded."
+      return String(localized: "Titles you're currently playing will appear here once downloaded.")
     }()
     return ContentUnavailableView(
       label,
@@ -347,12 +373,15 @@ struct HomeListeningSummary: Equatable {
   /// Hörzeit je Tag der vier Wochen vor der laufenden (älteste zuerst, je 7 Werte in Wochentags-Reihenfolge
   /// wie `weekDaySeconds`); `nil` ohne Tageswerte. Bewusst ohne laufende Woche — die zeigen die Balken.
   let previousWeeksDaySeconds: [[Int]]?
+  /// Gehörte Minuten, die noch auf die Übertragung zum Server warten; `nil` = alles übertragen.
+  let unsentMinutes: Int?
 
   /// Hörzeit der laufenden Woche; `nil` ohne Tageswerte.
   var weekSeconds: Int? { weekDaySeconds?.reduce(0, +) }
 
   @MainActor
-  init(snapshot: ListeningAchievementsSnapshot, stats: ABSListeningStatsResponse?) {
+  init(snapshot: ListeningAchievementsSnapshot, stats: ABSListeningStatsResponse?, unsentSeconds: Int = 0) {
+    unsentMinutes = unsentSeconds >= 60 ? unsentSeconds / 60 : nil
     streakDays = snapshot.achievements.first { $0.kind == .currentStreak }?.currentValue ?? 0
     finishedBooks = snapshot.achievements.first { $0.kind == .finishedBooks }?.currentValue
     totalListeningHours = snapshot.achievements.first { $0.kind == .listeningTimeHours }?.currentValue
@@ -368,10 +397,9 @@ struct HomeListeningSummary: Equatable {
     } else {
       previousWeeksDaySeconds = nil
     }
-    // UI-Texte englisch, Wochenanfang aber nach Nutzer-Kalender.
-    var english = Calendar(identifier: .gregorian)
-    english.locale = Locale(identifier: "en_US")
-    let symbols = english.veryShortStandaloneWeekdaySymbols
+    var gregorian = Calendar(identifier: .gregorian)
+    gregorian.locale = .current
+    let symbols = gregorian.veryShortStandaloneWeekdaySymbols
     let start = max(0, calendar.firstWeekday - 1) % max(symbols.count, 1)
     weekdaySymbols = Array(symbols[start...] + symbols[..<start])
   }
@@ -424,7 +452,7 @@ private struct HomeListeningSummaryCard: View, Equatable {
     let palette = AppTheme.palette
     // Überschrift über der Karte wie bei den übrigen Home-Sektionen; erscheint nur zusammen mit ihr.
     VStack(alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
-      TabContentSectionTitle(title: "Your Listening")
+      TabContentSectionTitle(title: String(localized: "Your listening"))
       // Die ganze Karte ist ein Tap-Ziel (Stats-Seite) und ein zusammengefasstes Accessibility-Element.
       NavigationLink {
         ListeningStatsScreen()
@@ -454,6 +482,16 @@ private struct HomeListeningSummaryCard: View, Equatable {
             .frame(height: AppTheme.Layout.hairlineWidth)
         }
         footer(palette: palette)
+        if let minutes = summary.unsentMinutes {
+          Label {
+            Text("\(minutes) min not yet sent to the server")
+          } icon: {
+            Image(systemName: "icloud.and.arrow.up")
+          }
+          .font(.caption)
+          .foregroundStyle(palette.textSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+        }
       }
     }
   }
@@ -486,18 +524,18 @@ private struct HomeListeningSummaryCard: View, Equatable {
     layout {
       if let week = summary.weekSeconds {
         valueBlock(
-          ListeningAchievementKind.formatMarathonDaySeconds(week), "this week",
+          ListeningAchievementKind.formatMarathonDaySeconds(week), String(localized: "this week"),
           font: .title2.weight(.bold).monospacedDigit(), alignment: .leading, palette: palette)
         if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
         if let total = totalText {
           valueBlock(
-            total, "total",
+            total, String(localized: "total"),
             font: .headline.monospacedDigit(),
             alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, palette: palette)
         }
       } else if let total = totalText {
         valueBlock(
-          total, "total listening",
+          total, String(localized: "total listening"),
           font: .title2.weight(.bold).monospacedDigit(), alignment: .leading, palette: palette)
       }
     }
@@ -601,11 +639,19 @@ private struct HomeListeningSummaryCard: View, Equatable {
       HStack(spacing: AppTheme.Layout.compactSpacing) {
         Image(systemName: "flame.fill")
           .foregroundStyle(themeAccent)
-        valueAndLabel("\(summary.streakDays)", "day streak", palette: palette)
+        valueAndLabel(
+          "\(summary.streakDays)",
+          summary.streakDays == 1
+            ? String(localized: "day streak.one", defaultValue: "day streak", comment: "Label after the number 1")
+            : String(localized: "day streak", comment: "Label after a number other than 1"),
+          palette: palette)
       }
       if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: AppTheme.Layout.rowSpacing) }
       if let finished = summary.finishedBooks {
-        valueAndLabel("\(finished)", "books finished", palette: palette)
+        valueAndLabel(
+          "\(finished)",
+          finished == 1 ? String(localized: "book finished") : String(localized: "books finished"),
+          palette: palette)
       }
     }
     .font(.subheadline)
@@ -633,24 +679,65 @@ private struct HomeListeningSummaryCard: View, Equatable {
   private var accessibilitySummary: String {
     var parts: [String] = []
     if let seconds = summary.weekSeconds {
-      var week = "\(seconds / 3600) hours \((seconds % 3600) / 60) minutes this week"
+      var week = String(localized: "\(seconds / 3600) hours \((seconds % 3600) / 60) minutes this week")
       if let days = summary.weekDaySeconds {
-        week += ", listened on \(days.filter { $0 > 0 }.count) of \(days.count) days"
+        week += String(localized: ", listened on \(days.filter { $0 > 0 }.count) of \(days.count) days")
       }
       parts.append(week)
     }
     if let weeks = summary.previousWeeksDaySeconds {
       let days = weeks.flatMap { $0 }
-      parts.append("Previous \(weeks.count) weeks: listened on \(days.filter { $0 > 0 }.count) of \(days.count) days")
+      parts.append(String(localized: "Previous \(weeks.count) weeks: listened on \(days.filter { $0 > 0 }.count) of \(days.count) days"))
     }
     if let hours = summary.totalListeningHours {
-      parts.append("\(hours) hours total")
+      parts.append(String(localized: "\(hours) hours total"))
     }
-    parts.append("\(summary.streakDays) day streak")
+    parts.append(String(localized: "\(summary.streakDays) day streak"))
     if let finished = summary.finishedBooks {
-      parts.append("\(finished) books finished")
+      parts.append(String(localized: "\(finished) books finished"))
+    }
+    if let minutes = summary.unsentMinutes {
+      parts.append(String(localized: "\(minutes) min not yet sent to the server"))
     }
     return parts.joined(separator: ". ")
+  }
+}
+
+/// Server antwortet nicht: sagt, was gerade gilt, und prüft auf Wunsch sofort noch einmal.
+private struct HomeServerNoticeBanner: View {
+  @EnvironmentObject private var model: AppModel
+  let notice: AppModel.HomeServerNotice
+
+  var body: some View {
+    AbstandGroupedCard(horizontalPadding: 12, verticalPadding: 12) {
+      HStack(alignment: .center, spacing: AppTheme.Layout.withinSectionSpacing) {
+        Image(systemName: "icloud.slash")
+          .foregroundStyle(model.appearanceAccentColor)
+          .accessibilityHidden(true)
+        Text(text)
+          .font(.subheadline)
+          .foregroundStyle(model.appearancePalette.textPrimary)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        Button("Try again") { model.checkServerNow() }
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(model.appearanceAccentColor)
+          .buttonStyle(.plain)
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
+          .disabled(model.isCheckingServer)
+          .opacity(model.isCheckingServer ? 0.4 : 1)
+      }
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("home-server-notice")
+  }
+
+  private var text: String {
+    switch notice {
+    case .usingDownloads: String(localized: "Server not reachable. You are listening to your downloads.")
+    case .unreachable: String(localized: "Server not reachable. The app keeps trying to connect.")
+    }
   }
 }
 
@@ -827,10 +914,10 @@ private struct HomeSeriesCompactCarousel: View {
       let authors = item.cardAuthorsLine?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       HomeEntityCompactCard(
         title: item.name,
-        subtitleLabel: authors.isEmpty ? "Books" : "Author",
+        subtitleLabel: authors.isEmpty ? String(localized: "Books") : String(localized: "Author"),
         subtitle: authors.isEmpty ? (count > 0 ? "\(count)" : "—") : authors,
-        footer: count > 0 ? (count == 1 ? "1 book" : "\(count) books") : "",
-        accessibilityHint: "Opens series details."
+        footer: count > 0 ? (count == 1 ? String(localized: "1 book") : String(localized: "\(count) books")) : "",
+        accessibilityHint: String(localized: "Opens series details.")
       ) {
         if let coverId {
           SquareCoverImageView(
@@ -862,10 +949,10 @@ private struct HomeAuthorsCompactCarousel: View {
     HomeCompactCardCarousel(items: authors) { author in
       HomeEntityCompactCard(
         title: author.name,
-        subtitleLabel: "Books",
+        subtitleLabel: String(localized: "Books"),
         subtitle: author.numBooks.map { "\($0)" } ?? "—",
-        footer: author.numBooks.map { $0 == 1 ? "1 book" : "\($0) books" } ?? "",
-        accessibilityHint: "Opens author details."
+        footer: author.numBooks.map { $0 == 1 ? String(localized: "1 book") : String(localized: "\($0) books") } ?? "",
+        accessibilityHint: String(localized: "Opens author details.")
       ) {
         if author.hasAuthorImage {
           SquareCoverImageView(
@@ -929,9 +1016,9 @@ private struct HomeAuthorsCoverCardCarousel: View {
     HomeCoverCardCarousel(items: authors) { author in
       HomeEntityCoverCard(
         title: author.name,
-        detailLabel: "Books",
+        detailLabel: String(localized: "Books"),
         detailValue: author.numBooks.map { "\($0)" } ?? "—",
-        accessibilityHint: "Opens author details."
+        accessibilityHint: String(localized: "Opens author details.")
       ) {
         if author.hasAuthorImage {
           SquareCoverImageView(

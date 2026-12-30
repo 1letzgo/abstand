@@ -175,7 +175,7 @@ struct ListeningHistoryDisclosure: View {
   let onJumpToSessionStart: (ABSListeningSession) -> Void
 
   var body: some View {
-    DetailMetaDisclosure(title: "Listening history", isExpanded: $expanded) {
+    DetailMetaDisclosure(title: String(localized: "Listening history"), isExpanded: $expanded) {
       ListeningHistorySessionList(
         sessions: sessions,
         isNetworkReachable: isNetworkReachable,
@@ -197,24 +197,37 @@ struct DetailToolbarDownloadItem: View {
   let onStartDownload: () -> Void
   let onRemoveDownload: () -> Void
 
+  @State private var confirmRemove = false
+
   var body: some View {
     Group {
       if model.downloads.activeItemId == storageId {
-        ProgressView(value: model.downloads.progress)
-          .progressViewStyle(.circular)
-          .tint(themeAccent)
-          .accessibilityLabel(String(localized: "Downloading", comment: "Accessibility"))
+        DownloadProgressMenu(storageId: storageId) {
+          ProgressView(value: model.downloads.progress)
+            .progressViewStyle(.circular)
+            .tint(themeAccent)
+        }
+        .accessibilityLabel(String(localized: "Downloading", comment: "Accessibility"))
       } else if model.downloads.queuedItemIds.contains(storageId) {
-        // Wartet in der Queue — kein Cancel-Button (nur über „Remove offline copy" nach Aktivierung).
-        Image(systemName: "circle.dashed")
-          .foregroundStyle(themeAccent)
-          .accessibilityLabel("Queued")
+        DownloadProgressMenu(storageId: storageId) {
+          Image(systemName: "circle.dashed")
+            .foregroundStyle(themeAccent)
+        }
+        .accessibilityLabel("Queued")
       } else if model.downloadedItemIds.contains(storageId) {
-        Button(action: onRemoveDownload) {
+        Button {
+          confirmRemove = true
+        } label: {
           Image(systemName: "arrow.down.circle.badge.xmark")
             .foregroundStyle(themeAccent)
         }
-        .accessibilityLabel("Remove offline copy")
+        .accessibilityLabel("Remove download")
+      } else if model.pausedDownload(storageItemId: storageId) != nil {
+        DownloadProgressMenu(storageId: storageId) {
+          Image(systemName: "pause.circle")
+            .foregroundStyle(themeAccent)
+        }
+        .accessibilityLabel("Download paused")
       } else {
         Button(action: onStartDownload) {
           Image(systemName: "arrow.down.circle")
@@ -223,6 +236,7 @@ struct DetailToolbarDownloadItem: View {
         .accessibilityLabel("Download")
       }
     }
+    .removeDownloadAlert(isPresented: $confirmRemove, onRemove: onRemoveDownload)
   }
 }
 
@@ -483,21 +497,21 @@ struct DetailHeroPrimaryButton: View {
 
     var title: String {
       switch self {
-      case .play: "Play"
-      case .pause: "Pause"
-      case .read: "Read"
-      case .subscribe: "Subscribe"
-      case .subscribing: "Subscribing…"
+      case .play: String(localized: "Play")
+      case .pause: String(localized: "Pause")
+      case .read: String(localized: "Read")
+      case .subscribe: String(localized: "Subscribe")
+      case .subscribing: String(localized: "Subscribing…")
       }
     }
 
     var accessibilityLabel: String {
       switch self {
-      case .play: "Play"
-      case .pause: "Pause"
-      case .read: "Read eBook"
-      case .subscribe: "Subscribe"
-      case .subscribing: "Subscribing"
+      case .play: String(localized: "Play")
+      case .pause: String(localized: "Pause")
+      case .read: String(localized: "Read eBook")
+      case .subscribe: String(localized: "Subscribe")
+      case .subscribing: String(localized: "Subscribing")
       }
     }
 
@@ -511,13 +525,13 @@ struct DetailHeroPrimaryButton: View {
 
     func progressAccessibilityValue(fillAmount: Double, isFinished: Bool, isEmpty: Bool) -> String {
       guard reportsProgress else { return "" }
-      if isFinished { return "Finished" }
-      if isEmpty { return "Not started" }
+      if isFinished { return String(localized: "Finished") }
+      if isEmpty { return String(localized: "Not started") }
       switch self {
       case .play, .pause:
-        return "\(Int(fillAmount * 100)) percent listened"
+        return String(localized: "\(Int(fillAmount * 100)) percent listened")
       case .read:
-        return "\(Int(fillAmount * 100)) percent read"
+        return String(localized: "\(Int(fillAmount * 100)) percent read")
       case .subscribe, .subscribing:
         return ""
       }
@@ -773,36 +787,42 @@ enum DetailMetaLayoutMetrics {
 
 /// SF-Symbol je Meta-Überschrift (Detail Buch/Folge).
 enum DetailMetaLabelIcon {
+  /// Titel kommen übersetzt an, deshalb sind auch die Schlüssel übersetzt.
+  private static let icons: [String: String] = Dictionary(
+    [
+      (String(localized: "Author"), "person.fill"),
+      (String(localized: "Narrator"), "mic.fill"),
+      (String(localized: "Series"), "books.vertical.fill"),
+      (String(localized: "Publisher"), "building.2.fill"),
+      (String(localized: "Duration"), "clock.fill"),
+      (String(localized: "Year"), "calendar"),
+      (String(localized: "Genres"), "square.grid.2x2.fill"),
+      (String(localized: "Tags"), "tag.fill"),
+      (String(localized: "Description"), "text.alignleft"),
+      (String(localized: "About"), "text.alignleft"),
+      (String(localized: "Show"), "dot.radiowaves.left.and.right"),
+      (String(localized: "Host"), "person.wave.2.fill"),
+      (String(localized: "Hosts"), "person.wave.2.fill"),
+      (String(localized: "Subtitle"), "text.quote"),
+      (String(localized: "Published"), "calendar.badge.clock"),
+      (String(localized: "Categories"), "folder.fill"),
+      (String(localized: "Episode"), "waveform"),
+      (String(localized: "Show notes"), "doc.text"),
+      (String(localized: "Chapters"), "list.bullet"),
+      (String(localized: "Bookmarks"), "bookmark.fill"),
+      (String(localized: "Listening history"), "clock.arrow.circlepath"),
+      (String(localized: "Language"), "globe"),
+      (String(localized: "Feed type"), "dot.radiowaves.left.and.right"),
+      (String(localized: "Total runtime"), "clock.fill"),
+      (String(localized: "First release"), "calendar"),
+      (String(localized: "RSS feed"), "dot.radiowaves.up.forward"),
+      (String(localized: "Feed"), "dot.radiowaves.up.forward"),
+      (String(localized: "Links"), "link"),
+      (String(localized: "Episodes"), "list.bullet"),
+    ], uniquingKeysWith: { first, _ in first })
+
   static func systemImage(for title: String) -> String? {
-    switch title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-    case "author": "person.fill"
-    case "narrator": "mic.fill"
-    case "series": "books.vertical.fill"
-    case "publisher": "building.2.fill"
-    case "duration": "clock.fill"
-    case "year": "calendar"
-    case "genres": "square.grid.2x2.fill"
-    case "tags": "tag.fill"
-    case "description", "about": "text.alignleft"
-    case "show": "dot.radiowaves.left.and.right"
-    case "host", "hosts": "person.wave.2.fill"
-    case "subtitle": "text.quote"
-    case "published": "calendar.badge.clock"
-    case "categories": "folder.fill"
-    case "episode": "waveform"
-    case "show notes": "doc.text"
-    case "chapters": "list.bullet"
-    case "bookmarks": "bookmark.fill"
-    case "listening history": "clock.arrow.circlepath"
-    case "language": "globe"
-    case "feed type": "dot.radiowaves.left.and.right"
-    case "total runtime": "clock.fill"
-    case "first release": "calendar"
-    case "rss feed", "feed": "dot.radiowaves.up.forward"
-    case "links": "link"
-    case "episodes": "list.bullet"
-    default: nil
-    }
+    icons[title.trimmingCharacters(in: .whitespacesAndNewlines)]
   }
 }
 

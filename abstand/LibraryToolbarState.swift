@@ -585,7 +585,7 @@ struct BooksLibraryTabShell<Catalog: View>: View {
     NavigationStack {
       catalog()
         .abstandTabScreenChrome()
-        .abstandTabLargeTitle(AppModel.MainTab.library.rawValue)
+        .abstandTabLargeTitle(AppModel.MainTab.library.title)
         .modifier(BooksLibraryToolbarModifier(toolbarState: toolbarState))
         .booksEntityDetailNavigation(for: .library)
     }
@@ -619,7 +619,7 @@ struct EbooksLibraryTabShell<Catalog: View>: View {
     NavigationStack {
       catalog()
         .abstandTabScreenChrome()
-        .abstandTabLargeTitle(AppModel.MainTab.ebooks.rawValue)
+        .abstandTabLargeTitle(AppModel.MainTab.ebooks.title)
         .modifier(EbooksLibraryToolbarModifier(toolbarState: toolbarState))
         .booksEntityDetailNavigation(for: .ebooks)
     }
@@ -701,7 +701,7 @@ struct PodcastCatalogToolbarContent: ToolbarContent {
         NavigationLink {
           ServerAdminPodcastShowView(
             showId: showId,
-            showTitle: title.isEmpty ? "Podcast" : title
+            showTitle: title.isEmpty ? String(localized: "Podcast") : title
           )
         } label: {
           Image(systemName: "gearshape.fill")
@@ -734,7 +734,7 @@ struct PodcastCatalogTabShell<Catalog: View>: View {
     return NavigationStack(path: $navigationPath) {
       catalog()
         .abstandTabScreenChrome()
-        .abstandTabLargeTitle(AppModel.MainTab.podcasts.rawValue)
+        .abstandTabLargeTitle(AppModel.MainTab.podcasts.title)
         .navigationDestination(for: PodcastCatalogNavigation.self) { destination in
           switch destination {
           case .addPodcast:

@@ -620,6 +620,7 @@ final class EbookAlignmentStore {
 
   private var entries: [String: Entry] = [:]
   private var inflight: [String: Task<Entry?, Never>] = [:]
+  private var subtitleEntries: [String: (source: SubtitleSource, lookup: EbookTrackLookup)] = [:]
 
   private func key(bookId: String, trackIndex: Int, locale: Locale, index: EbookReadAlongIndex) -> String {
     "\(bookId)|\(trackIndex)|\(locale.identifier(.bcp47))|\(index.words.count)"
@@ -648,6 +649,31 @@ final class EbookAlignmentStore {
     inflight[key] = nil
     entries[key] = result
     return result?.lookup
+  }
+
+  /// Abgleich eines Tracks mit Untertitel-Datei. Nur im Speicher: die Datei gehört nicht zu den eigenen
+  /// Transkripten. `nil`, wenn sie sich nicht laden lässt oder leer ist.
+  func lookup(
+    subtitle: SubtitleSource,
+    trackIndex: Int,
+    bookId: String,
+    duration: Double,
+    index: EbookReadAlongIndex,
+    loadWords: () async -> [PlayerTranscriptTrackCache.Word]
+  ) async -> EbookTrackLookup? {
+    let key = "\(bookId)|\(trackIndex)|\(index.words.count)"
+    if let known = subtitleEntries[key], known.source == subtitle { return known.lookup }
+    let words = await loadWords()
+    guard let last = words.last else { return nil }
+    let lookup = await Task.detached(priority: .userInitiated) {
+      EbookTrackLookup(
+        alignment: EbookAlignmentBuilder.build(
+          words: words.map { AlignmentInputWord(text: $0.t, start: $0.s, end: $0.e) }, index: index),
+        coverage: EbookTranscriptCoverage(
+          spans: [EbookTranscriptCoverage.Span(start: 0, end: max(duration, last.e))]))
+    }.value
+    subtitleEntries[key] = (subtitle, lookup)
+    return lookup
   }
 
   /// Stempel unverändert → bisheriger Eintrag (nur ein `stat`); sonst Transkript laden und den

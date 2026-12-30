@@ -28,6 +28,8 @@ extension AppModel {
   /// Zusätzlich zur Primary aktivierte Podcast-Libraries (JSON `[String]`), account-gebunden.
   static let activePodcastLibraryIds = "abstand_active_podcast_library_ids"
   static let downloads = "abstand_downloaded_ids"
+  /// Begonnene, noch nicht fertige Downloads (JSON) — werden nach Neustart/Netzrückkehr fortgesetzt.
+  static let unfinishedDownloads = "abstand_interrupted_downloads_v1"
   static let lastPlayedItemId = "abstand_last_played_library_item_id"
   static let startDisabledCategories = "abstand_start_disabled_categories"
   /// Nutzer-Reihenfolge der Home-Regale (JSON `[String]`); Continue listening bleibt immer zuerst.
@@ -50,12 +52,32 @@ extension AppModel {
   static let legacyCatalogItemsSort = "abstand_catalog_items_sort"
   static let smartDlAutoWifi = "abstand_smart_dl_auto_wifi"
   static let readAlongPrefetch = "abstand_read_along_prefetch"
+  static let shareTranscripts = "abstand_share_transcripts_v1"
+  static let transcriptItemsAwaitingScan = "abstand_transcript_items_awaiting_scan_v1"
   static let smartDlRemoveWhenFinished = "abstand_smart_dl_remove_when_finished"
+  /// Anzahl der nächsten Titel, die im WLAN vorab geladen werden (0 = aus).
+  static let preloadUpcomingCount = "abstand_preload_upcoming_count_v1"
+  static let continueNextInSeries = "abstand_continue_next_in_series_v1"
+  static let continueNextEpisode = "abstand_continue_next_episode_v1"
+  /// Warteschlangen aller Accounts (JSON: Account-Schlüssel → Titel).
+  static let upNext = "abstand_up_next_v1"
+  /// Kopieraufträge der Uhr, deren Dateien noch nicht unterwegs sind.
+  static let watchCopies = "abstand_watch_copies_v1"
+  /// Zuletzt verbuchte Fortschrittsmeldungen der Uhr.
+  static let watchReportIds = "abstand_watch_report_ids_v1"
+  static let sleepNightAuto = "abstand_sleep_night_auto_v1"
+  /// Uhrzeiten als Minuten seit Mitternacht.
+  static let sleepNightFrom = "abstand_sleep_night_from_minutes_v1"
+  static let sleepNightUntil = "abstand_sleep_night_until_minutes_v1"
+  static let sleepNightDuration = "abstand_sleep_night_duration_minutes_v1"
+  static let sleepShakeExtend = "abstand_sleep_shake_extend_v1"
   /// Nur Home mit „Heruntergeladen“; andere Tabs ausgeblendet.
   static let offlineHomeMode = "abstand_offline_home_mode"
   /// Vollplayer-Sheet beim Start der Wiedergabe (nicht im Offline-Home).
   static let openPlayerWhenStartPlaying = "abstand_open_player_when_start_playing"
-  /// Kumulierte Hörsekunden ohne Play-Session (lokale Downloads), später per Session-Flush (Absorb).
+  /// Hörzeit ohne Play-Session je Titel und Tag (`OfflineListeningLog`), wird nachgereicht.
+  static let offlineListeningLog = "abstand_offline_listening_log_v1"
+  /// Vorgänger bis 2.1: nur Sekunden je Titel. Wird einmalig übernommen.
   static let pendingOfflineListeningSeconds = "abstand_pending_offline_listening_seconds"
   /// Fortschrittsschlüssel, die offline/lokal als fertig markiert wurden (bis Server bestätigt).
   static let localFinishedProgressKeys = "abstand_local_finished_progress_keys"

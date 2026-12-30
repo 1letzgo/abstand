@@ -49,7 +49,7 @@ struct ChaptersEditorSheet: View {
         lookupSection
         resultsSection
       }
-      .navigationTitle("Edit Chapters")
+      .navigationTitle(String(localized: "Edit chapters.sheet", defaultValue: "Edit chapters", comment: "Sheet title, keep it short: shares the bar with two buttons"))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -83,19 +83,19 @@ struct ChaptersEditorSheet: View {
 
   @ViewBuilder
   private var lookupSection: some View {
-    MetadataSheetSection(title: "Lookup") {
+    MetadataSheetSection(title: String(localized: "Lookup")) {
       MetadataSheetCard {
         MetadataSheetTextField(
-          title: "Audible ASIN",
+          title: String(localized: "Audible ASIN"),
           text: $asinInput,
-          placeholder: "e.g. B08XYZ1234",
+          placeholder: String(localized: "e.g. B08XYZ1234"),
           autocapitalization: .characters,
           disablesAutocorrection: true,
           submitLabel: .search,
           onSubmit: { Task { await runLookup() } }
         )
         MetadataSheetMenuPicker(
-          title: "Region",
+          title: String(localized: "Region"),
           selection: $region,
           options: regions.map { (id: $0.value, label: $0.label) }
         )
@@ -116,13 +116,13 @@ struct ChaptersEditorSheet: View {
     if isSearching {
       AbstandLoadingSpinner()
     } else if let lookupError {
-      MetadataSheetSection(title: "Chapters") {
+      MetadataSheetSection(title: String(localized: "Chapters")) {
         MetadataSheetCard {
           AbstandInlineNotice(text: lookupError, isError: true)
         }
       }
     } else if let serverError = response?.error {
-      MetadataSheetSection(title: "Chapters") {
+      MetadataSheetSection(title: String(localized: "Chapters")) {
         MetadataSheetCard {
           AbstandInlineNotice(text: serverError, isError: true)
         }
@@ -146,13 +146,13 @@ struct ChaptersEditorSheet: View {
 
   @ViewBuilder
   private func resultsPreview(_ resp: ABSAudibleChaptersResponse) -> some View {
-    MetadataSheetSection(title: "Chapters") {
+    MetadataSheetSection(title: String(localized: "Chapters")) {
       // Branding-Toggle nur relevant, wenn der Server Branding-Dauern liefert.
       if resp.brandIntroDurationMs != nil || resp.brandOutroDurationMs != nil {
         MetadataSheetCard {
           MetadataSheetToggleRow(
-            title: "Remove branding",
-            subtitle: "Strip Audible intro/outro from chapter timings.",
+            title: String(localized: "Remove branding"),
+            subtitle: String(localized: "Strip Audible intro/outro from chapter timings."),
             isOn: $removeBranding
           )
         }
@@ -172,7 +172,7 @@ struct ChaptersEditorSheet: View {
                   .foregroundStyle(palette.textSecondary)
                   .frame(width: ChapterPreviewRowMetrics.indexColumnWidth, alignment: .leading)
                 VStack(alignment: .leading, spacing: AppTheme.Layout.hairlineSpacing) {
-                  Text(ch.title.isEmpty ? "Chapter \(idx + 1)" : ch.title)
+                  Text(ch.title.isEmpty ? String(localized: "Chapter \(idx + 1)") : ch.title)
                     .font(.subheadline)
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(2)
@@ -316,7 +316,7 @@ struct ChaptersEditorSheet: View {
       )
     }
     if let failure = await model.applyItemChapters(itemId: itemId, chapters: payload) {
-      applyError = failure.isEmpty ? "Could not apply the chapters. Check your connection and permissions." : failure
+      applyError = failure.isEmpty ? String(localized: "Could not apply the chapters. Check your connection and permissions.") : failure
     } else {
       dismiss()
     }

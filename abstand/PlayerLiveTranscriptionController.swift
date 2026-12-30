@@ -1,4 +1,3 @@
-import AVFoundation
 import Combine
 import Foundation
 import Speech
@@ -12,7 +11,7 @@ enum PlayerLiveTranscriptionError: LocalizedError {
   case modelDownloadFailed
   case conversionFailed
   case audioSourceUnavailable
-  case streamingPlaybackUnavailable
+  case downloadRequired
   case transcriptionProgressStalled
 
   var errorDescription: String? {
@@ -37,19 +36,27 @@ enum PlayerLiveTranscriptionError: LocalizedError {
       return String(localized: "Audio could not be prepared for transcription.", comment: "Live transcript error")
     case .audioSourceUnavailable:
       return String(localized: "No audio source for transcription.", comment: "Live transcript error")
-    case .streamingPlaybackUnavailable:
+    case .downloadRequired:
       return String(
-        localized:
-          "Read along needs a server stream or a fully downloaded audiobook. Finish the download or go online.",
-        comment: "Live transcript error")
+        localized: "Read along only works when the audiobook or podcast is fully downloaded.",
+        comment: "Read along download required alert")
     case .transcriptionProgressStalled:
       return String(
         localized: "Transcription stopped making progress. Try again.",
         comment: "Live transcript error")
     }
   }
-}
 
+  /// Verständliche Meldung für jeden Fehler aus Start oder Texterzeugung.
+  static func message(for error: Error) -> String {
+    switch error {
+    case PlayerTranscriptProducerError.audioUnavailable: Self.audioSourceUnavailable.localizedDescription
+    case PlayerTranscriptProducerError.conversionFailed: Self.conversionFailed.localizedDescription
+    case is PlayerTranscriptProducerError: Self.transcriptionProgressStalled.localizedDescription
+    default: error.localizedDescription
+    }
+  }
+}
 
 /// Ein Wort (oder Leerzeichen) mit Zeitfenster für Highlight / Scroll.
 struct PlayerTranscriptWord: Identifiable, Equatable {
@@ -63,18 +70,27 @@ struct PlayerTranscriptWord: Identifiable, Equatable {
   }
 }
 
-struct PlayerTranscriptionAudioContext: Equatable {
-  let assetURL: URL
-  let streamAuthToken: String?
-  /// Globale Hörbuch-Zeit (s) am Anfang des aktuellen Tracks.
-  let trackGlobalOffset: Double
-  let locale: Locale
-  let trackIndex: Int
-}
-
+/// Read Along im Player: zeigt das Transkript des laufenden Tracks. Es kommt aus einer Untertitel-Datei
+/// oder aus dem gespeicherten Transkript; was davon fehlt, erzeugt `PlayerTranscriptLibrary` — derselbe
+/// Weg wie bei der Vorproduktion (`PlayerTranscriptPrefetcher`), nur mit Vorrang und Live-Anzeige.
 @MainActor
 final class PlayerLiveTranscriptionController: ObservableObject {
+  /// Liegt für die Abspielstelle Text vor?
+  enum SpotState: Equatable {
+    case ready
+    /// Wird gerade erzeugt oder geladen.
+    case loading
+    /// Erkennung an dieser Stelle gescheitert — neuer Versuch über `retryCurrentSpot()`.
+    case unavailable
+  }
+
   static let preRollSeconds: Double = 4
+  /// So weit darf die Wiedergabe vor dem Produktionsstand liegen, bevor neu aufgesetzt wird.
+  static let productionFollowToleranceSeconds: Double = 30
+  /// Nach einem Fehler einmal neu versuchen, danach stehen bleiben (kein Dauerlauf, der den Akku leert).
+  static let productionRetryDelayNanoseconds: UInt64 = 2_000_000_000
+  /// So weit von der gescheiterten Stelle entfernt wird von selbst wieder probiert.
+  static let stalledRetryDistanceSeconds: Double = 120
 
   /// Nutzer hat Read-Along/Teleprompter eingeschaltet — steuert UI und Lebenszyklus.
   @Published private(set) var isTeleprompterModeActive = false
@@ -82,30 +98,43 @@ final class PlayerLiveTranscriptionController: ObservableObject {
   @Published private(set) var isPreparing = false
   /// Start/Stop läuft — Button blockieren, kein paralleler Toggle.
   @Published private(set) var isSessionBusy = false
-  /// Erst true, wenn genug finalisierter Text vorgepuffert ist — bis dahin Spinner in der Karte.
-  @Published private(set) var isTeleprompterReady = false
+  @Published private(set) var spotState: SpotState = .loading
   @Published private(set) var errorMessage: String?
   @Published private(set) var transcriptLines: [PlayerTranscriptLine] = [] {
-    didSet { transcriptParagraphIndices = PlayerTranscriptParagraphs.paragraphIndices(for: transcriptLines) }
+    didSet {
+      transcriptParagraphIndices = PlayerTranscriptParagraphs.paragraphIndices(for: transcriptLines)
+      linesRevision &+= 1
+    }
   }
+  /// Zählt jede Änderung von `transcriptLines` — billiger Vergleich für die View.
+  private(set) var linesRevision: UInt = 0
   /// Je Zeile ihr Absatz (`PlayerTranscriptParagraphs`) — der Teleprompter markiert ganze Absätze.
   private(set) var transcriptParagraphIndices: [Int] = []
   @Published private(set) var modelDownloadProgress: Double?
-  /// Hinweis, wenn eine andere Sprache als in den Buch-Metadaten genutzt wird.
-  @Published private(set) var localeFallbackNotice: String?
   /// `false` auf Geräten ohne `SpeechTranscriber` (z. B. iPhone 11).
   @Published private(set) var isReadAlongAvailable = SpeechTranscriber.isAvailable
   /// Wort-Lookup-Sheet wird am stabilen Vollplayer-Root präsentiert — nicht an der
   /// volatilen Teleprompter-View (Translation-Session crasht, wenn ihre Anker-View verschwindet).
   @Published var wordLookupSelection: PlayerTranscriptWordLookupSelection?
-  /// Erhöht nach Teleprompter-Start-Sync — View setzt die Anzeige-Uhr zurück.
-  @Published private(set) var teleprompterSyncGeneration: UInt = 0
-  /// Zielzeit für Teleprompter-Highlight nach Start-Sync (= Wiedergabe).
-  @Published private(set) var teleprompterSyncedPlaybackTime: Double = 0
 
   /// Sprache der laufenden Transkription (für Wort-Übersetzung).
-  var transcriptionLocale: Locale? { activeContext?.locale }
+  var transcriptionLocale: Locale? { activeTrack?.locale }
 
+  private struct ActiveTrack {
+    let key: String
+    /// Schlüssel der Transkriptdateien.
+    let storageId: String
+    let locale: Locale
+    let trackIndex: Int
+    let globalOffset: Double
+    let duration: Double
+    /// `nil`: Text kommt aus einer Untertitel-Datei — keine Erkennung, nichts speichern.
+    let source: PlayerTranscriptTrackSource?
+  }
+
+  private var activeTrack: ActiveTrack?
+  /// Transkript des aktiven Tracks (gespeichert + frisch erzeugt).
+  private var trackCache: PlayerTranscriptTrackCache?
   /// Erkennungswörter des aktiven Tracks — der Teleprompter zeigt immer das Transkript,
   /// nie eBook-Text (eBook-Abgleich nur noch für die Sprung-Buttons, siehe `EbookReadAlong`).
   private var finalizedWords: [PlayerTranscriptWord] = []
@@ -113,33 +142,22 @@ final class PlayerLiveTranscriptionController: ObservableObject {
   /// Letztes Teleprompter-Layout für Reflow bei Schriftgrößenwechsel.
   private var teleprompterReflowFontSize: CGFloat = 0
   private var teleprompterReflowWidth: CGFloat = 0
-  private var activeContext: PlayerTranscriptionAudioContext?
 
-
-
-  /// So weit darf die Wiedergabe vor dem Produktionsstand liegen, bevor neu aufgesetzt wird.
-  static let productionFollowToleranceSeconds: Double = 30
-
-  /// Persistiertes Transkript des aktiven Tracks (Cache + frisch Produziertes).
-  private var trackCache: PlayerTranscriptTrackCache?
-  private var activeTrackKey: String?
-  private var activeTrackDuration: Double = 0
-  private var productionRunId: UInt = 0
-  private var productionTask: Task<Void, Never>?
+  /// Je Session einmal bestimmt (Freigabe, Sprache und Modell geprüft).
+  private var sessionLocale: Locale?
   private var isActivatingTrack = false
-  /// Entwertet nach dem Cache-Load-await eine ältere, überholte Track-Aktivierung.
-  private var trackActivationGeneration: UInt = 0
-  private var productionStartLocalTime: Double = 0
-  private var productionThroughLocalTime: Double = 0
-  /// Läuft gerade eine Transkript-Produktion? Nur interne Steuerung (followPlaybackPosition) —
-  /// bewusst kein @Published, kein View liest den Wert.
-  private var isProducingTranscript = false
-
+  private var productionTask: Task<Void, Never>?
+  /// Nur der jüngste Lauf darf Zustand zurücksetzen; ein auslaufender Vorgänger nicht.
+  private var productionRunId: UInt = 0
+  /// Lokale Track-Sekunden, die der laufende Lauf schon erzeugt hat. `nil` = kein Lauf.
+  private var productionRange: ClosedRange<Double>?
+  /// Abspielstelle (lokale Track-Sekunde), bei der die Erkennung aufgegeben hat.
+  private var stalledAt: Double?
 
   private weak var boundPlayer: PlaybackController?
+  private var playerObservers: Set<AnyCancellable> = []
+  private var isPlayerPlaying = false
 
-  /// Erste Player-Ticks nach Enable: Position erneut syncen (Seek nach App-Start).
-  private var pendingStartupSyncTicks = 0
   /// Laufender Start-Task — bei `disable()` abbrechen, damit kein Zombie-Session bleibt.
   private var enableTask: Task<Void, Never>?
   /// Wartet ggf. auf laufendes `stopSession()` — verhindert parallele SpeechAnalyzer.
@@ -149,21 +167,15 @@ final class PlayerLiveTranscriptionController: ObservableObject {
   /// Start-Absicht. `disable()` erhöht sie, damit `startTeleprompterMode` nach einem
   /// `await` nicht eine Session aufsetzt, die inzwischen beendet wurde.
   private var teleprompterIntentGeneration: UInt = 0
-  /// Aktives Buch zum Erkennen von Quellenwechseln.
-  private var activeTranscriptionBookId: String?
 
-  /// Vom Player bei Kapitel-/Track-Wechsel aufrufen (schneller Handoff).
-  func notifyPlaybackTrackAdvanced() {
-    guard isTeleprompterModeActive, isEnabled, let player = boundPlayer else { return }
-    followPlaybackPosition(player: player)
-  }
+  // MARK: - Ein- und Ausschalten
 
   func refreshReadAlongAvailability() async {
     isReadAlongAvailable = await SpeechTranscriberAvailability.isSupported()
   }
 
   func toggle(player: PlaybackController) async {
-    guard isReadAlongAvailable, player.isReadAlongDownloadReady else { return }
+    guard player.canStartReadAlong else { return }
 
     resetZombieTeleprompterModeIfNeeded()
 
@@ -190,14 +202,14 @@ final class PlayerLiveTranscriptionController: ObservableObject {
   /// UI-Modus an, Session nie gestartet — blockiert sonst jeden Neustart.
   private func resetZombieTeleprompterModeIfNeeded() {
     guard isTeleprompterModeActive, !isEnabled, !isSessionBusy, enableTask == nil else { return }
-    finishTeleprompterMode(resetContent: true)
+    finishTeleprompterMode()
   }
 
   /// Teleprompter-Modus einschalten: UI sofort, Session asynchron starten.
   /// Jedes Einschalten beginnt eine **neue** Session — vorheriger Modus, hängender Start und
   /// alter Analyzer werden vorher hart abgeräumt, statt den Aufruf still zu verwerfen.
   func startTeleprompterMode(player: PlaybackController) async {
-    guard isReadAlongAvailable, player.isReadAlongDownloadReady else { return }
+    guard player.canStartReadAlong else { return }
 
     errorMessage = nil
     guard player.activeBook != nil else {
@@ -221,13 +233,13 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     guard teleprompterIntentGeneration == intent else { return }
     guard player.activeBook != nil else {
       errorMessage = PlayerLiveTranscriptionError.noActivePlayback.localizedDescription
-      await disable()
+      await disable(resetError: false)
       return
     }
 
     sessionGeneration &+= 1
     let generation = sessionGeneration
-    boundPlayer = player
+    bind(player)
     isTeleprompterModeActive = true
     applyTeleprompterSideEffects()
 
@@ -238,11 +250,8 @@ final class PlayerLiveTranscriptionController: ObservableObject {
   }
 
   /// Alles aus einer eventuell noch laufenden Session beenden, damit der folgende Start auf
-  /// leerem Zustand aufsetzt: Generation hochzählen (entwertet alle alten Tasks), Enable-Task
-  /// und Watchdogs abbrechen und den Analyzer sofort verwerfen.
-  ///
-  /// `isTeleprompterModeActive` bleibt gesetzt — der Aufrufer will den Modus anlassen.
-  /// Ein kurzes false würde `playBook` den Disable-Guard überspringen lassen.
+  /// leerem Zustand aufsetzt. `isTeleprompterModeActive` bleibt gesetzt — der Aufrufer will den
+  /// Modus anlassen; ein kurzes false würde `playBook` den Disable-Guard überspringen lassen.
   private func teardownForFreshStart() async {
     sessionGeneration &+= 1
 
@@ -251,10 +260,8 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     enableTask = nil
     await pendingEnable?.value
 
-
     setSessionRunning(false)
 
-    stopSessionTask?.cancel()
     let pendingStop = stopSessionTask
     stopSessionTask = nil
     await pendingStop?.value
@@ -263,66 +270,35 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     resetTranscriptContent()
   }
 
-
   private func runEnableSession(player: PlaybackController, generation: UInt) async {
     isPreparing = true
     isSessionBusy = true
     defer {
       isPreparing = false
       isSessionBusy = false
+      applyTeleprompterSideEffects()
     }
 
     do {
-      try Task.checkCancellation()
-      guard isTeleprompterModeActive, sessionGeneration == generation else {
-        await rollbackAbortedEnable(generation: generation)
-        return
-      }
-
       player.syncGlobalPositionFromPlayer()
-      try await startSession(player: player, generation: generation)
+      try await activateCurrentTrack(player: player, generation: generation)
 
       try Task.checkCancellation()
-      guard isTeleprompterModeActive, sessionGeneration == generation else {
-        await stopSession()
-        await rollbackAbortedEnable(generation: generation)
-        return
-      }
-
+      guard sessionIsCurrent(generation) else { throw CancellationError() }
       setSessionRunning(true)
-      pendingStartupSyncTicks = 15
-      syncTeleprompterToPlayback(at: player.liveGlobalPlaybackPosition)
       // Start erfolgreich abgeschlossen — kein hängender Task mehr für Recovery-Prüfungen.
       enableTask = nil
     } catch {
-      guard !Task.isCancelled, !AbstandErrorFilter.isBenignCancellation(error) else {
-        await rollbackAbortedEnable(generation: generation)
-        return
-      }
       guard sessionGeneration == generation else { return }
-
-      let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-      await tearDownAfterFailedEnable(generation: generation, message: message)
+      // Kein `disable()` hier: das wartet auf genau diesen Task (Deadlock).
+      if !Task.isCancelled, !AbstandErrorFilter.isBenignCancellation(error) {
+        errorMessage = PlayerLiveTranscriptionError.message(for: error)
+      }
+      sessionGeneration &+= 1
+      finishTeleprompterMode()
+      await stopSession()
+      enableTask = nil
     }
-  }
-
-  /// Enable abgebrochen, bevor `isEnabled` gesetzt wurde — Modus-Flag zurücksetzen.
-  private func rollbackAbortedEnable(generation: UInt) async {
-    guard sessionGeneration == generation, isTeleprompterModeActive, !isEnabled else { return }
-    sessionGeneration &+= 1
-    finishTeleprompterMode(resetContent: true)
-    await stopSession()
-    enableTask = nil
-  }
-
-  /// Fehler während `runEnableSession` — kein `disable()` (Deadlock auf MainActor).
-  private func tearDownAfterFailedEnable(generation: UInt, message: String) async {
-    guard sessionGeneration == generation else { return }
-    errorMessage = message
-    sessionGeneration &+= 1
-    finishTeleprompterMode(resetContent: true)
-    await stopSession()
-    enableTask = nil
   }
 
   /// Fehlerkarte manuell verworfen (z. B. anderes Panel geöffnet, View verlassen) — Session bereits beendet.
@@ -339,24 +315,17 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     enableTask?.cancel()
     let pendingEnable = enableTask
     enableTask = nil
-    if let pendingEnable {
-      await pendingEnable.value
-    }
-
-
+    await pendingEnable?.value
 
     sessionGeneration &+= 1
-    finishTeleprompterMode(resetContent: true)
+    finishTeleprompterMode()
 
-    // Alten Stop-Lauf abwarten statt nur canceln — zwei überlappende `stopSession()`
-    // räumen sich sonst gegenseitig `trackCache`/`activeContext` unter den Füßen weg.
-    if let pendingStop = stopSessionTask {
-      pendingStop.cancel()
-      await pendingStop.value
-    }
+    // Alten Stop-Lauf abwarten — zwei überlappende `stopSession()` räumen sich sonst
+    // gegenseitig den Zustand unter den Füßen weg.
+    let pendingStop = stopSessionTask
     let stopTask = Task { @MainActor [weak self] in
-      guard let self else { return }
-      await self.stopSession()
+      await pendingStop?.value
+      await self?.stopSession()
     }
     stopSessionTask = stopTask
     await stopTask.value
@@ -367,39 +336,15 @@ final class PlayerLiveTranscriptionController: ObservableObject {
   }
 
   /// Modus-Flags zurücksetzen (ohne async Stop — nur intern).
-  private func finishTeleprompterMode(resetContent: Bool) {
-    // Restliche Startup-Sync-Ticks der beendeten Session dürfen nach einem Neustart
-    // keine zusätzlichen Syncs mehr erzwingen.
-    pendingStartupSyncTicks = 0
+  private func finishTeleprompterMode() {
     isTeleprompterModeActive = false
     setSessionRunning(false)
     isPreparing = false
     isSessionBusy = false
+    playerObservers = []
     applyTeleprompterSideEffects()
-    if resetContent {
-      resetTranscriptContent()
-    }
-    isTeleprompterReady = false
-    teleprompterSyncGeneration = 0
-    teleprompterSyncedPlaybackTime = 0
+    resetTranscriptContent()
     modelDownloadProgress = nil
-    localeFallbackNotice = nil
-    activeTranscriptionBookId = nil
-  }
-
-  func handlePlaybackTick(player: PlaybackController) {
-    guard isTeleprompterModeActive, isEnabled else { return }
-    boundPlayer = player
-    // Track-Wechsel und Sprünge: Produktion an der neuen Stelle aufsetzen (Cache-Treffer sind gratis).
-    followPlaybackPosition(player: player)
-    // Kein `publishWords()` pro Tick (12,5 Hz): Wörter und Zeilen ändern sich nur mit neuen
-    // Speech-Ergebnissen, und der Teleprompter leitet seine Position selbst aus der Zeit ab.
-    // Jede Veröffentlichung schlägt sonst als `objectWillChange` auf den ganzen Player durch.
-    refreshTeleprompterReadiness()
-    if pendingStartupSyncTicks > 0 {
-      pendingStartupSyncTicks -= 1
-      syncTeleprompterToPlayback(at: player.liveGlobalPlaybackPosition)
-    }
   }
 
   func playbackDidStop() {
@@ -412,15 +357,8 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     }
   }
 
-  private func failTeleprompterSession(
-    _ error: PlayerLiveTranscriptionError,
-    generation: UInt
-  ) async {
-    await failTeleprompterSession(message: error.localizedDescription, generation: generation)
-  }
-
-  private func failTeleprompterSession(message: String, generation: UInt) async {
-    guard sessionGeneration == generation, isTeleprompterModeActive else { return }
+  private func failSession(message: String, generation: UInt) async {
+    guard sessionIsCurrent(generation) else { return }
     errorMessage = message
     await disable(resetError: false)
   }
@@ -435,139 +373,93 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     applyTeleprompterSideEffects()
   }
 
+  private func bind(_ player: PlaybackController) {
+    boundPlayer = player
+    isPlayerPlaying = player.isPlaying
+    // `@Published` meldet im `willSet` — deshalb den gelieferten Wert merken, nicht nachlesen.
+    playerObservers = [
+      player.$isPlaying.removeDuplicates().sink { [weak self] playing in
+        self?.isPlayerPlaying = playing
+        self?.applyTeleprompterSideEffects()
+      },
+      // In der Pause kommt kein Tick — ein Sprung muss den Text trotzdem holen.
+      player.seekDidOccur.sink { [weak self] in
+        self?.notifyPlaybackTrackAdvanced()
+      },
+    ]
+  }
+
   private func applyTeleprompterSideEffects() {
-    UIApplication.shared.isIdleTimerDisabled = isTeleprompterModeActive
+    // Nur beim Hören (oder Vorbereiten) wach bleiben — in der Pause darf das Display ausgehen.
+    UIApplication.shared.isIdleTimerDisabled = isTeleprompterModeActive && (isPlayerPlaying || isPreparing)
     // Hohe Tick-Rate erst bei laufender Session — nicht während Modell-Download/Vorbereitung.
     boundPlayer?.setReadAlongHighFrequencyTicks(isTeleprompterModeActive && isEnabled)
   }
 
-  // MARK: - Session: Cache laden, fehlende Strecke produzieren
+  // MARK: - Track aktivieren
 
-  /// Kein Live-Feed mehr. Beim Start wird das Transkript des aktuellen Tracks aus dem
-  /// persistenten Cache geladen; nur die noch nicht abgedeckte Strecke wird produziert —
-  /// ungedrosselt und unabhängig von der Wiedergabe. Cache-Treffer heißt: sofort da,
-  /// Sprünge kosten nichts, und der Text kann nicht mehr hinter dem Ton zurückfallen.
-  private func startSession(player: PlaybackController, generation: UInt) async throws {
+  /// Text des laufenden Tracks bereitstellen: Untertitel-Datei, sonst gespeichertes Transkript;
+  /// was ab der Abspielstelle fehlt, wird erzeugt.
+  private func activateCurrentTrack(player: PlaybackController, generation: UInt) async throws {
+    // Alten Lauf erst abwarten: er sichert noch und gehört zum alten Track.
+    await stopProduction()
     guard sessionIsCurrent(generation) else { return }
-    try await ensureSpeechRecognitionAuthorized()
-    guard sessionIsCurrent(generation) else { return }
+    guard player.activeBook != nil, let storageId = player.transcriptionStorageId else {
+      throw PlayerLiveTranscriptionError.noActivePlayback
+    }
+    let key = player.transcriptionTrackKey
 
-    resetTranscriptContent()
-    boundPlayer = player
-    activeTranscriptionBookId = player.transcriptionStorageId
-    player.syncGlobalPositionFromPlayer()
-    guard player.activeBook != nil else { throw PlayerLiveTranscriptionError.noActivePlayback }
-    guard let context = await player.makeTranscriptionAudioContext() else {
-      if player.isPlaybackFromOfflineDownload, !player.isUsingLocalTrackFiles {
-        throw PlayerLiveTranscriptionError.streamingPlaybackUnavailable
+    if player.currentSubtitleSource != nil {
+      let words = await player.loadCurrentSubtitleWords()
+      guard sessionIsCurrent(generation), player.transcriptionTrackKey == key else { return }
+      if !words.isEmpty, let position = player.currentTranscriptionTrackPosition {
+        let duration = player.currentTranscriptionTrackDuration
+        let locale =
+          SubtitleMatcher.languageCode(player.preferredTranscriptionLanguageTag)
+          .map(Locale.init(identifier:)) ?? Locale.current
+        activeTrack = ActiveTrack(
+          key: key, storageId: storageId, locale: locale, trackIndex: position.index,
+          globalOffset: position.offset, duration: duration, source: nil)
+        show(
+          PlayerTranscriptTrackCache(
+            localeIdentifier: locale.identifier(.bcp47), trackIndex: position.index,
+            segments: [.init(start: 0, end: max(duration, words.last?.e ?? 0) + 1, words: words)]))
+        return
       }
-      if !player.canBuildTranscriptionStreamContext {
-        throw PlayerLiveTranscriptionError.streamingPlaybackUnavailable
-      }
+    }
+
+    guard isReadAlongAvailable, player.isReadAlongDownloadReady else {
+      throw PlayerLiveTranscriptionError.downloadRequired
+    }
+    let locale = try await preparedSpeechLocale(player: player)
+    guard sessionIsCurrent(generation), player.transcriptionTrackKey == key else { return }
+    guard let source = player.currentTranscriptionSource else {
       throw PlayerLiveTranscriptionError.audioSourceUnavailable
     }
-    guard sessionIsCurrent(generation) else { return }
-
-    let localeResolution = try await SpeechTranscriptionLocaleResolver.resolve(
-      preferredLanguageTag: player.preferredTranscriptionLanguageTag
-    )
-    if localeResolution.usedFallback {
-      let code =
-        localeResolution.locale.language.languageCode?.identifier
-        ?? localeResolution.locale.identifier(.bcp47)
-      let name = Locale.current.localizedString(forLanguageCode: code) ?? code
-      localeFallbackNotice = String(
-        format: String(
-          localized: "Using %@ speech recognition (book language not installed).",
-          comment: "Live transcript locale fallback"),
-        name
-      )
-    } else {
-      localeFallbackNotice = nil
-    }
-
-    try await ensureSpeechModel(locale: localeResolution.locale)
-    guard sessionIsCurrent(generation) else { return }
-
-    await activateTrack(
-      context: PlayerTranscriptionAudioContext(
-        assetURL: context.assetURL,
-        streamAuthToken: context.streamAuthToken,
-        trackGlobalOffset: context.trackGlobalOffset,
-        locale: localeResolution.locale,
-        trackIndex: context.trackIndex
-      ),
-      player: player,
-      generation: generation
-    )
-  }
-
-  /// Track wechseln oder erstmals aktivieren: Cache laden, anzeigen, Produktion anstoßen.
-  private func activateTrack(
-    context: PlayerTranscriptionAudioContext,
-    player: PlaybackController,
-    generation: UInt
-  ) async {
-    // Alten Produktions-Task erst abwarten: sein catch-Pfad persistiert noch — solange gehören
-    // `activeContext`/`trackCache` dem alten Track. Ohne das Warten landeten dessen Wörter in
-    // der Cache-Datei des neuen Tracks.
-    if let running = productionTask {
-      running.cancel()
-      productionTask = nil
-      await running.value
-    }
-    trackActivationGeneration &+= 1
-    let activation = trackActivationGeneration
-
-    let bookId = activeTranscriptionBookId ?? ""
-    let localeId = context.locale.identifier(.bcp47)
-    let trackKey = player.transcriptionTrackKey
-    let trackDuration = player.currentTranscriptionTrackDuration
-    // Datei-I/O und JSON-Dekodierung off-main — ein Track-Transkript ist schnell mehrere
-    // hundert Kilobyte, und dieser Pfad läuft mitten in der Wiedergabe.
     let loaded = await PlayerTranscriptLibrary.cache(
-      bookId: bookId, trackIndex: context.trackIndex, locale: context.locale)
-    guard sessionIsCurrent(generation), trackActivationGeneration == activation else { return }
-    // Kontext und Cache atomar setzen — vorher zeigt `followPlaybackPosition` noch auf den
-    // alten Track und `covers()` rechnet nicht gegen die falsche Datei.
-    activeContext = context
-    activeTrackKey = trackKey
-    activeTrackDuration = trackDuration
-    finalizedWords = []
-    lineAccumulator.reset()
+      bookId: storageId, trackIndex: source.trackIndex, locale: locale)
+    guard sessionIsCurrent(generation), player.transcriptionTrackKey == key else { return }
     // Alter Stand (unverfeinerte Wortanfänge) nur, wenn er den Track ganz abdeckt — dann wird nichts
-    // produziert und die Anzeige-Heuristik greift. Mit Lücken würde die Produktion ihn beim ersten
-    // Zwischenspeichern ersetzen; dann gleich frisch beginnen statt alte und neue Wörter zu mischen.
+    // produziert und die Anzeige-Heuristik greift. Mit Lücken gleich frisch beginnen, statt alte und
+    // neue Wörter zu mischen.
     let usable = loaded.flatMap { cache in
-      cache.isOnsetRefined || cache.firstUncoveredTime(from: 0, duration: trackDuration) == nil ? cache : nil
+      cache.isOnsetRefined || cache.firstUncoveredTime(from: 0, duration: source.duration) == nil ? cache : nil
     }
-    trackCache =
-      usable ?? PlayerTranscriptTrackCache(localeIdentifier: localeId, trackIndex: context.trackIndex)
-
-    rebuildDisplayFromCache()
-    let playbackLocal = player.transcriptionLocalPlaybackSeconds(
-      trackGlobalOffset: context.trackGlobalOffset)
-    startProduction(fromLocalTime: playbackLocal - Self.preRollSeconds, generation: generation)
-    syncTeleprompterToPlayback(at: player.liveGlobalPlaybackPosition)
+    activeTrack = ActiveTrack(
+      key: key, storageId: storageId, locale: locale, trackIndex: source.trackIndex,
+      globalOffset: source.globalOffset, duration: source.duration, source: source)
+    show(
+      usable
+        ?? PlayerTranscriptTrackCache(
+          localeIdentifier: locale.identifier(.bcp47), trackIndex: source.trackIndex))
+    produceAroundPlaybackIfNeeded(player: player)
   }
 
-  /// Gecachte Wörter (lokale Track-Zeit) in die Anzeige übernehmen (globale Hörbuchzeit).
-  private func rebuildDisplayFromCache() {
-    guard let cache = trackCache, let context = activeContext else {
-      finalizedWords = []
-      lineAccumulator.reset()
-      publishWords()
-      return
-    }
-    let offset = context.trackGlobalOffset
-    let words = cache.allWords.enumerated().map { index, word in
-      PlayerTranscriptWord(
-        id: "c-\(context.trackIndex)-\(index)",
-        text: word.t + " ",
-        globalStart: offset + word.s,
-        globalEnd: max(offset + word.s, offset + word.e)
-      )
-    }
+  /// Transkript übernehmen und anzeigen (lokale Track-Zeit → globale Hörbuchzeit).
+  private func show(_ cache: PlayerTranscriptTrackCache) {
+    guard let track = activeTrack else { return }
+    trackCache = cache
+    let words = cache.allWords.map { Self.displayWord($0.t, start: $0.s, end: $0.e, offset: track.globalOffset) }
     // Verfeinerte Transkripte tragen schon die akustischen Einsätze. Nur alte Stände (Version 2)
     // bekommen beim Anzeigen die Heuristik für in Pausen vorgezogene Wortanfänge.
     finalizedWords = cache.isOnsetRefined ? words : ReadAlongWordTiming.corrected(words)
@@ -576,173 +468,235 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     publishWords()
   }
 
-  /// Produktionslauf für die erste nicht abgedeckte Stelle ab `fromLocalTime`.
-  /// Läuft bis zum nächsten schon transkribierten Segment und setzt dann an der nächsten Lücke an —
-  /// bis zum Track-Ende, ohne Vorhandenes erneut zu erkennen.
-  /// Bewusst NICHT über `PlayerTranscriptLibrary.persistProduction`: dieser Pfad muss pro Batch
-  /// die Anzeige fortschreiben, den geteilten Fortschritt pflegen und bei leerem Ergebnis die
-  /// Session beenden — über `onBatch` ließe sich das nur mit Verhaltensänderung nachbilden.
-  private func startProduction(fromLocalTime requested: Double, generation: UInt) {
-    guard let context = activeContext, let cache = trackCache else { return }
-    guard
-      let start = cache.firstUncoveredTime(
-        from: max(0, requested), duration: activeTrackDuration)
-    else {
-      isProducingTranscript = false
+  /// IDs vergibt der Zeilenumbruch (`PlayerTranscriptLineAccumulator`).
+  private static func displayWord(
+    _ text: String, start: Double, end: Double, offset: Double
+  ) -> PlayerTranscriptWord {
+    PlayerTranscriptWord(
+      id: "", text: text + " ", globalStart: offset + start, globalEnd: offset + max(start, end))
+  }
+
+  // MARK: - Wiedergabe folgen
+
+  func handlePlaybackTick(player: PlaybackController) {
+    guard isTeleprompterModeActive, isEnabled else { return }
+    followPlaybackPosition(player: player)
+    // Keine Veröffentlichung pro Tick (12,5 Hz): der Teleprompter leitet seine Position selbst aus
+    // der Zeit ab, und jede Meldung schlüge als `objectWillChange` auf den ganzen Player durch.
+    refreshSpotState()
+  }
+
+  /// Bei Track-Wechsel und Sprung: nicht auf den nächsten Tick warten.
+  func notifyPlaybackTrackAdvanced() {
+    guard isTeleprompterModeActive, isEnabled, let player = boundPlayer else { return }
+    followPlaybackPosition(player: player)
+    refreshSpotState()
+  }
+
+  /// „Try again“ an einer Stelle, an der die Erkennung aufgegeben hat.
+  func retryCurrentSpot() {
+    stalledAt = nil
+    guard isEnabled, let player = boundPlayer else { return }
+    followPlaybackPosition(player: player)
+    refreshSpotState()
+  }
+
+  /// Track-Wechsel und Sprünge: Text an der neuen Stelle bereitstellen.
+  private func followPlaybackPosition(player: PlaybackController) {
+    guard player.transcriptionTrackKey != activeTrack?.key else {
+      produceAroundPlaybackIfNeeded(player: player)
       return
     }
-
-    // Nur bis zum nächsten schon transkribierten Segment — danach geht es an der nächsten Lücke weiter.
-    let end = cache.nextCoveredStart(after: start)
-    // Mit Vor-/Nachlauf füttern: sonst klebt das erste Wort am Laufstart und das Wort an der
-    // Grenze zum nächsten Segment geht verloren. Übernommen wird nur, was in der Lücke beginnt.
-    let window = PlayerTranscriptRunWindow(gapStart: start, gapEnd: end)
-    let trackDuration = activeTrackDuration
-
-    productionTask?.cancel()
-    // Lauf-Kennung: ein abgebrochener Vorgänger-Lauf räumt beim Auslaufen sonst das
-    // `isProducingTranscript` des neuen Laufs ab → Neustart bei jedem Tick.
-    productionRunId &+= 1
-    let runId = productionRunId
-    let assetURL = context.assetURL
-    let locale = context.locale
-    let trackIndex = context.trackIndex
-    let bookId = activeTranscriptionBookId ?? ""
-    productionStartLocalTime = start
-    productionThroughLocalTime = start
-    isProducingTranscript = true
-
-    productionTask = Task { @MainActor [weak self] in
+    // Der Tick feuert mehrmals pro Sekunde; `activeTrack` steht erst nach dem `await`.
+    guard !isActivatingTrack else { return }
+    isActivatingTrack = true
+    let generation = sessionGeneration
+    Task { @MainActor [weak self] in
       guard let self else { return }
-      // Hintergrund-Vorproduktion pausiert, solange der Teleprompter selbst produziert.
-      // Erst NACH dem self-Guard, gepaart mit dem defer — ein früh deallokierter Controller
-      // ließe den Zähler sonst dauerhaft > 0 stehen und die Vorproduktion pausierte für immer.
-      PlayerTranscriptLibrary.beginPriorityWork()
-      var pending: [PlayerTranscriptTrackCache.Word] = []
-      // Lauf-lokales Ende: das geteilte `productionThroughLocalTime` gehört nach einem
-      // Track-Wechsel schon dem neuen Lauf — der catch-Pfad hier muss mit dem eigenen
-      // Stand persistieren, nicht mit dem des Nachfolgers.
-      var through = start
-      // Inkrementell: jedes Zwischenspeichern schreibt nur das seit dem letzten Persist
-      // Produzierte (sonst quadratische Merge-Kosten über die Lauflänge).
-      var segmentStart = start
-      // Nur ein Lauf mit finalem Batch hat den Bereich ganz gesehen. Ein abgebrochener Stream endet
-      // regulär (ohne Fehler) — daraus darf weder „Lauf durch" noch „kein Inhalt" folgen.
-      var sawFinalBatch = false
-      var keptAnyWord = false
-      defer {
-        PlayerTranscriptLibrary.endPriorityWork()
-        if self.productionRunId == runId, self.sessionIsCurrent(generation),
-          self.activeContext?.trackIndex == trackIndex
-        {
-          self.isProducingTranscript = false
-        }
-      }
-
+      defer { self.isActivatingTrack = false }
+      guard self.sessionIsCurrent(generation) else { return }
       do {
-        for try await batch in PlayerTranscriptProducer.transcribe(
-          assetURL: assetURL, startSeconds: window.runStart, endSeconds: window.runEnd, locale: locale)
-        {
-          guard self.sessionIsCurrent(generation),
-            self.activeContext?.trackIndex == trackIndex,
-            !Task.isCancelled
-          else { break }
-
-          let kept = batch.words.filter { window.keeps(start: $0.start) }
-          if !kept.isEmpty {
-            keptAnyWord = true
-            pending.append(
-              contentsOf: kept.map {
-                PlayerTranscriptTrackCache.Word(t: $0.text, s: $0.start, e: $0.end)
-              })
-            self.appendProducedWords(kept, trackIndex: trackIndex)
-          }
-          through = max(through, batch.processedThrough)
-          if batch.isFinalBatch { sawFinalBatch = true }
-          self.productionThroughLocalTime = through
-
-          // Zwischenspeichern: ein Absturz oder App-Wechsel soll die Rechenzeit nicht verlieren.
-          if through - segmentStart >= PlayerTranscriptLibrary.transcriptPersistIntervalSeconds {
-            await self.persistProducedSegment(
-              start: segmentStart, end: through, words: pending, bookId: bookId,
-              trackIndex: trackIndex, locale: locale)
-            pending.removeAll()
-            segmentStart = through
-          }
-        }
-        await self.persistProducedSegment(
-          start: segmentStart, end: through, words: pending, bookId: bookId,
-          trackIndex: trackIndex, locale: locale)
-        // Nur ein Lauf mit finalem Batch, nicht abgebrochen und noch aktuell, zählt als „durch".
-        let completed =
-          sawFinalBatch && !Task.isCancelled && self.productionRunId == runId
-          && self.sessionIsCurrent(generation) && self.activeContext?.trackIndex == trackIndex
-        // Datei endet vor der Server-Dauer (belegt durch den finalen Batch): Rest ohne Wörter als
-        // abgedeckt eintragen — sonst setzte `followPlaybackPosition` am Track-Ende bei jedem Tick neu an.
-        if completed, end == nil, trackDuration > through + 1 {
-          await self.persistProducedSegment(
-            start: through, end: trackDuration, words: [], bookId: bookId,
-            trackIndex: trackIndex, locale: locale)
-        }
-        // Lauf durch, aber kein einziges Wort — sonst bliebe die Karte dauerhaft im Ladezustand.
-        // Nur ein regulär durchgelaufener Lauf zählt — ein wegen Sprung abgebrochener endet ebenfalls leer.
-        if completed, !keptAnyWord, self.transcriptLines.isEmpty {
-          // Nicht hier im Lauf abwarten: `disable()` → `stopSession()` wartet auf genau diesen
-          // Task (`productionTask.value`) — das wäre ein Selbst-Deadlock.
-          Task { @MainActor [weak self] in
-            await self?.failTeleprompterSession(.transcriptionProgressStalled, generation: generation)
-          }
-        }
-        // Lücke geschlossen: hinter dem vorhandenen Segment mit der nächsten Lücke weitermachen.
-        if let end, completed {
-          Task { @MainActor [weak self] in
-            guard let self, self.productionRunId == runId else { return }
-            self.startProduction(fromLocalTime: end, generation: generation)
-          }
-        }
+        try await self.activateCurrentTrack(player: player, generation: generation)
       } catch {
-        // Auch bei Abbruch sichern — sonst ist die bereits verbrauchte Rechenzeit verloren.
-        await self.persistProducedSegment(
-          start: segmentStart, end: through, words: pending, bookId: bookId,
-          trackIndex: trackIndex, locale: locale)
         guard !AbstandErrorFilter.isBenignCancellation(error) else { return }
-        DebugLogCollector.shared.log(
-          "readAlong production failed: \(error.localizedDescription)")
-        // Nur melden, wenn nichts angezeigt werden kann — sonst läuft der Cache-Teil weiter.
-        if self.transcriptLines.isEmpty, self.sessionIsCurrent(generation) {
-          let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-          // Außerhalb des Laufs — siehe Stall-Pfad (Selbst-Deadlock über `stopSession()`).
-          Task { @MainActor [weak self] in
-            await self?.failTeleprompterSession(message: message, generation: generation)
-          }
-        }
+        await self.failSession(
+          message: PlayerLiveTranscriptionError.message(for: error), generation: generation)
       }
     }
   }
 
-  /// Frisch produzierte Wörter anhängen (Normalfall: zeitlich hinter allem Bisherigen).
-  private func appendProducedWords(_ words: [PlayerTranscriptProducedWord], trackIndex: Int) {
-    guard let context = activeContext, context.trackIndex == trackIndex, !words.isEmpty else { return }
-    let offset = context.trackGlobalOffset
-    let tail = finalizedWords.last?.globalStart ?? -1
-    // Frisch produzierte Wörter sind verfeinert (`SpeechOnsetRefiner`) — keine Anzeige-Heuristik.
-    let mapped = words.enumerated().map { index, word in
-      PlayerTranscriptWord(
-        id: "p-\(trackIndex)-\(Int((word.start * 1000).rounded()))-\(index)",
-        text: word.text + " ",
-        globalStart: offset + word.start,
-        globalEnd: max(offset + word.start, offset + word.end)
-      )
+  private func localPlaybackTime(player: PlaybackController, track: ActiveTrack) -> Double {
+    max(0, player.liveGlobalPlaybackPosition - track.globalOffset)
+  }
+
+  /// Fehlt der Text an der Abspielstelle und läuft noch niemand darauf zu: erzeugen.
+  private func produceAroundPlaybackIfNeeded(player: PlaybackController) {
+    guard let track = activeTrack, let source = track.source, let cache = trackCache else { return }
+    let local = localPlaybackTime(player: player, track: track)
+    // Beim ersten Lauf auch dann, wenn nur später etwas fehlt; sonst genügt die Stelle selbst.
+    let from = max(0, local - Self.preRollSeconds)
+    guard cache.firstUncoveredTime(from: from, duration: track.duration) != nil else { return }
+    if let range = productionRange {
+      if cache.covers(local) { return }
+      if local >= range.lowerBound - 1, local <= range.upperBound + Self.productionFollowToleranceSeconds { return }
     }
+    if let stalledAt, abs(local - stalledAt) < Self.stalledRetryDistanceSeconds { return }
+    stalledAt = nil
+    startProduction(track: track, source: source, from: from)
+  }
+
+  private func refreshSpotState() {
+    let state = currentSpotState()
+    if state != spotState { spotState = state }
+  }
+
+  private func currentSpotState() -> SpotState {
+    guard isTeleprompterModeActive, let player = boundPlayer, let track = activeTrack, let cache = trackCache,
+      player.transcriptionTrackKey == track.key
+    else { return .loading }
+    let local = localPlaybackTime(player: player, track: track)
+    // Die letzte Sekunde eines Tracks zählt nie als Lücke (`firstUncoveredTime`).
+    let covered =
+      productionRange?.contains(local) == true || cache.covers(local)
+      || cache.firstUncoveredTime(from: local, duration: track.duration) == nil
+    if covered {
+      // Lauf hat noch kein Wort geliefert (Musik am Anfang): weiter als „lädt“ zeigen.
+      return transcriptLines.isEmpty && productionRange != nil ? .loading : .ready
+    }
+    return stalledAt == nil ? .loading : .unavailable
+  }
+
+  // MARK: - Fehlenden Text erzeugen
+
+  private func startProduction(track: ActiveTrack, source: PlayerTranscriptTrackSource, from: Double) {
+    productionRunId &+= 1
+    let runId = productionRunId
+    let generation = sessionGeneration
+    let previous = productionTask
+    previous?.cancel()
+    productionRange = from...from
+    productionTask = Task { @MainActor [weak self] in
+      // Hintergrund-Vorproduktion pausiert, solange der Teleprompter selbst produziert.
+      PlayerTranscriptLibrary.beginPriorityWork()
+      defer { PlayerTranscriptLibrary.endPriorityWork() }
+      await previous?.value
+      await self?.produce(track: track, source: source, from: from, runId: runId, generation: generation)
+    }
+  }
+
+  /// Ab `from` alle Lücken des Tracks füllen, der Reihe nach bis zum Track-Ende.
+  private func produce(
+    track: ActiveTrack, source: PlayerTranscriptTrackSource, from: Double, runId: UInt, generation: UInt
+  ) async {
+    func isCurrent() -> Bool {
+      !Task.isCancelled && productionRunId == runId && sessionIsCurrent(generation)
+    }
+    defer {
+      if productionRunId == runId {
+        productionRange = nil
+        refreshSpotState()
+      }
+    }
+
+    var cursor = from
+    var lastFilledGapStart: Double?
+    var failedAt: Double?
+    while isCurrent() {
+      await adoptStoredTranscript(track: track, from: cursor)
+      guard isCurrent(), let cache = trackCache,
+        let gapStart = cache.firstUncoveredTime(from: cursor, duration: track.duration)
+      else { break }
+      // Gefüllt, aber wieder offen: nicht endlos dieselbe Stelle erkennen.
+      if let lastFilledGapStart, gapStart <= lastFilledGapStart + 0.5 {
+        giveUp(error: PlayerLiveTranscriptionError.transcriptionProgressStalled, track: track, generation: generation)
+        return
+      }
+      let gapEnd = cache.nextCoveredStart(after: gapStart)
+      let window = PlayerTranscriptRunWindow(gapStart: gapStart, gapEnd: gapEnd)
+      productionRange = min(from, gapStart)...gapStart
+      do {
+        cursor = try await PlayerTranscriptLibrary.fillGap(
+          bookId: track.storageId, source: source, locale: track.locale,
+          gapStart: gapStart, gapEnd: gapEnd, priority: .userInitiated,
+          isCurrent: isCurrent,
+          onBatch: { [weak self] batch in
+            guard let self, self.sessionIsCurrent(generation), self.activeTrack?.key == track.key else {
+              throw CancellationError()
+            }
+            // Erst anzeigen, dann prüfen: auch der letzte Batch eines überholten Laufs wird gespeichert.
+            self.appendProducedWords(batch.words.filter { window.keeps(start: $0.start) }, track: track)
+            guard self.productionRunId == runId, let range = self.productionRange else {
+              throw CancellationError()
+            }
+            self.productionRange = range.lowerBound...max(range.upperBound, batch.processedThrough)
+            self.refreshSpotState()
+          },
+          onSaved: { [weak self] segment in
+            guard let self, self.activeTrack?.key == track.key else { return }
+            self.trackCache?.insert(segment: segment)
+          }
+        )
+        lastFilledGapStart = gapStart
+      } catch {
+        guard isCurrent() else { return }
+        DebugLogCollector.shared.log("readAlong production failed at \(gapStart): \(error.localizedDescription)")
+        // Zweimal ohne nennenswerten Fortschritt dazwischen: aufgeben.
+        if let failedAt, gapStart < failedAt + 60 {
+          giveUp(error: error, track: track, generation: generation)
+          return
+        }
+        failedAt = gapStart
+        cursor = gapStart
+        try? await Task.sleep(nanoseconds: Self.productionRetryDelayNanoseconds)
+      }
+    }
+    guard isCurrent(), transcriptLines.isEmpty else { return }
+    // Durchgelaufen ohne ein einziges Wort — sonst bliebe die Karte leer.
+    failSessionLater(
+      message: PlayerLiveTranscriptionError.transcriptionProgressStalled.localizedDescription,
+      generation: generation)
+  }
+
+  /// Hat die Vorproduktion inzwischen mehr gespeichert als angezeigt wird, deren Stand übernehmen.
+  private func adoptStoredTranscript(track: ActiveTrack, from: Double) async {
+    guard
+      let stored = await PlayerTranscriptLibrary.cache(
+        bookId: track.storageId, trackIndex: track.trackIndex, locale: track.locale),
+      stored.isOnsetRefined, let shown = trackCache, activeTrack?.key == track.key,
+      let shownEnd = shown.firstUncoveredTime(from: from, duration: track.duration)
+    else { return }
+    let storedEnd = stored.firstUncoveredTime(from: from, duration: track.duration) ?? .infinity
+    if storedEnd > shownEnd + 1 { show(stored) }
+  }
+
+  /// Zweimal gescheitert: stehen bleiben. Ohne jeden Text endet die Session mit der Meldung; sonst
+  /// bleibt der vorhandene Text nutzbar und nur die fehlende Stelle bietet „Try again“ an.
+  private func giveUp(error: Error, track: ActiveTrack, generation: UInt) {
+    guard !transcriptLines.isEmpty else {
+      failSessionLater(message: PlayerLiveTranscriptionError.message(for: error), generation: generation)
+      return
+    }
+    stalledAt = boundPlayer.map { localPlaybackTime(player: $0, track: track) } ?? 0
+  }
+
+  /// Nicht im Produktionslauf abwarten: `disable()` wartet auf genau diesen Task (Selbst-Deadlock).
+  private func failSessionLater(message: String, generation: UInt) {
+    Task { @MainActor [weak self] in
+      await self?.failSession(message: message, generation: generation)
+    }
+  }
+
+  /// Frisch produzierte Wörter anhängen (Normalfall: zeitlich hinter allem Bisherigen).
+  private func appendProducedWords(_ words: [PlayerTranscriptProducedWord], track: ActiveTrack) {
+    // Frisch produzierte Wörter sind verfeinert (`SpeechOnsetRefiner`) — keine Anzeige-Heuristik.
+    let mapped = words.map { Self.displayWord($0.text, start: $0.start, end: $0.end, offset: track.globalOffset) }
     guard let firstStart = mapped.first?.globalStart else { return }
-    if firstStart > tail {
-      // Normalfall: der Lauf produziert hinter allem bereits Angezeigten.
+    if firstStart > finalizedWords.last?.globalStart ?? -1 {
       finalizedWords.append(contentsOf: mapped)
       lineAccumulator.appendFinalizedWords(mapped)
     } else {
-      // Der Cache enthält schon ein späteres Segment (z. B. früher gehörtes Kapitelende) —
-      // dann muss einsortiert und neu umgebrochen werden statt angehängt. Einfügestelle per
-      // Binärsuche; nur der Teil dahinter wird gemischt und ab der betroffenen Zeile neu umgebrochen.
+      // Es gibt schon ein späteres Segment (z. B. früher gehörtes Kapitelende): einsortieren und nur
+      // ab der betroffenen Zeile neu umbrechen.
       let earliest = mapped.lazy.map(\.globalStart).min() ?? firstStart
       let insertion = Self.firstIndex(in: finalizedWords, startingAfter: earliest)
       finalizedWords = Self.mergedByTime(existing: finalizedWords, from: insertion, adding: mapped)
@@ -791,105 +745,24 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     return out
   }
 
-  /// Produzierten Bereich in den Cache legen und auf Platte schreiben.
-  /// `trackIndex`/`locale` sind die beim **Produktionsstart** eingefangenen Werte — nicht
-  /// `activeContext`, der bei einem Track-Wechsel bereits auf den neuen Track zeigen kann,
-  /// während der gecancelte alte Lauf hier noch seinen Rest sichert.
-  private func persistProducedSegment(
-    start: Double,
-    end: Double,
-    words: [PlayerTranscriptTrackCache.Word],
-    bookId: String,
-    trackIndex: Int,
-    locale: Locale
-  ) async {
-    guard end > start, !bookId.isEmpty else { return }
-    // Serialisiert über `mergeAndSave`: Hintergrund-Vorproduktion schreiben in
-    // dieselbe Datei — konkurrierende load→insert→save-Zyklen würden sich sonst überschreiben.
-    let merged = await PlayerTranscriptLibrary.mergeAndSave(
-      segment: PlayerTranscriptTrackCache.Segment(start: start, end: end, words: words),
-      bookId: bookId,
-      trackIndex: trackIndex,
-      locale: locale
-    )
-    // Anzeige-Cache nur fortschreiben, wenn der Track noch der aktive ist.
-    if activeContext?.trackIndex == trackIndex {
-      guard merged.isOnsetRefined else {
-        // Merge abgelehnt (alter Stand in der Datei hätte mehr Wörter verloren als dazukamen): die Datei
-        // bleibt, wie sie ist; der Lauf führt seine Abdeckung im Speicher weiter, damit er nicht
-        // dieselbe Lücke erneut ansetzt.
-        trackCache?.insert(segment: PlayerTranscriptTrackCache.Segment(start: start, end: end, words: words))
-        return
-      }
-      let replacedLegacy = trackCache?.isOnsetRefined == false && merged.isOnsetRefined
-      trackCache = merged
-      // Der Merge hat einen alten Stand verworfen: dessen Wörter auch aus der Anzeige nehmen, sonst
-      // stünden sie doppelt neben den neu produzierten.
-      if replacedLegacy { rebuildDisplayFromCache() }
-    }
-  }
+  // MARK: - Beenden
 
-  /// Track-Wechsel und Sprünge: Produktion an der neuen Stelle aufsetzen.
-  private func followPlaybackPosition(player: PlaybackController) {
-    guard isTeleprompterModeActive, isEnabled, let context = activeContext else { return }
-    let generation = sessionGeneration
-
-    if player.transcriptionTrackKey != activeTrackKey {
-      // Der Tick feuert mehrmals pro Sekunde; `activeTrackKey` steht erst nach dem `await`.
-      guard !isActivatingTrack else { return }
-      isActivatingTrack = true
-      Task { @MainActor [weak self] in
-        guard let self else { return }
-        defer { self.isActivatingTrack = false }
-        guard self.sessionIsCurrent(generation) else { return }
-        guard let fresh = await player.makeTranscriptionAudioContext() else { return }
-        guard self.sessionIsCurrent(generation) else { return }
-        await self.activateTrack(
-          context: PlayerTranscriptionAudioContext(
-            assetURL: fresh.assetURL,
-            streamAuthToken: fresh.streamAuthToken,
-            trackGlobalOffset: fresh.trackGlobalOffset,
-            locale: context.locale,
-            trackIndex: fresh.trackIndex
-          ),
-          player: player,
-          generation: generation
-        )
-      }
-      return
-    }
-
-    let playbackLocal = player.transcriptionLocalPlaybackSeconds(
-      trackGlobalOffset: context.trackGlobalOffset)
-    guard let cache = trackCache else { return }
-    if cache.covers(playbackLocal) { return }
-    // Läuft die Produktion bereits auf diese Stelle zu, nicht neu aufsetzen.
-    if isProducingTranscript,
-      playbackLocal >= productionStartLocalTime - 1,
-      playbackLocal <= productionThroughLocalTime + Self.productionFollowToleranceSeconds
-    {
-      return
-    }
-    startProduction(fromLocalTime: playbackLocal - Self.preRollSeconds, generation: generation)
-  }
-
-  /// Produktion stoppen und den bisher erzeugten Stand sichern.
-  private func stopSession() async {
+  private func stopProduction() async {
+    productionRunId &+= 1
     let task = productionTask
     productionTask = nil
+    productionRange = nil
+    stalledAt = nil
     task?.cancel()
     await task?.value
-    isProducingTranscript = false
-    trackCache = nil
-    activeContext = nil
-    activeTrackKey = nil
-    productionStartLocalTime = 0
-    productionThroughLocalTime = 0
   }
 
-  /// Ende des vorliegenden Transkripts (globale Hörbuchzeit).
-  private var transcriptionProgressEnd: Double {
-    finalizedWords.last?.globalEnd ?? 0
+  /// Produktion stoppen; der bisher erzeugte Stand wird dabei gesichert.
+  private func stopSession() async {
+    await stopProduction()
+    trackCache = nil
+    activeTrack = nil
+    sessionLocale = nil
   }
 
   // MARK: - Berechtigung
@@ -913,6 +786,19 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     }
   }
 
+  /// Freigabe, Sprache und Modell für die Erkennung. Nur in der Sprache des Buchs: in einer anderen
+  /// käme unbrauchbarer Text heraus, der auch noch gespeichert würde.
+  private func preparedSpeechLocale(player: PlaybackController) async throws -> Locale {
+    if let sessionLocale { return sessionLocale }
+    let generation = sessionGeneration
+    try await ensureSpeechRecognitionAuthorized()
+    let resolution = try await SpeechTranscriptionLocaleResolver.resolve(
+      preferredLanguageTag: player.preferredTranscriptionLanguageTag)
+    guard !resolution.usedFallback else { throw PlayerLiveTranscriptionError.localeNotSupported }
+    try await ensureSpeechModel(locale: resolution.locale)
+    if sessionIsCurrent(generation) { sessionLocale = resolution.locale }
+    return resolution.locale
+  }
 
   private func ensureSpeechModel(locale: Locale) async throws {
     let supported = await SpeechTranscriber.supportedLocales
@@ -952,45 +838,21 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     try await downloader.downloadAndInstall()
   }
 
+  // MARK: - Anzeige
+
   private func resetTranscriptContent() {
     finalizedWords = []
     lineAccumulator.reset()
     transcriptLines = []
-    isTeleprompterReady = false
+    spotState = .loading
     teleprompterReflowFontSize = 0
     teleprompterReflowWidth = 0
   }
 
-
-
-  /// `words` wird bewusst **nicht** mehr veröffentlicht: Die Views lesen ausschließlich
-  /// `transcriptLines`. Die frühere Vollkopie des Wort-Arrays (bis 14.000 Einträge, bis zu
-  /// zehnmal pro Sekunde) lief auf dem MainActor gegen das 60-fps-Rendering des Teleprompters.
-  func publishWords() {
+  /// Die Views lesen ausschließlich `transcriptLines`, nie das Wort-Array.
+  private func publishWords() {
     transcriptLines = finalizedWords.isEmpty ? [] : lineAccumulator.publishedLines()
-    refreshTeleprompterReadiness()
-  }
-
-  /// Bereit, sobald Text für die aktuelle Stelle vorliegt. Kein Zeilen- oder Sekundenkontingent
-  /// mehr: bei einem Cache-Treffer ist das direkt beim Einschalten der Fall, und während der
-  /// ersten Produktion genügt der erste Treffer am Abspielpunkt.
-  private func refreshTeleprompterReadiness() {
-    guard isTeleprompterModeActive, let player = boundPlayer else {
-      if isTeleprompterReady { isTeleprompterReady = false }
-      return
-    }
-    let playback = player.liveGlobalPlaybackPosition
-    let lines = transcriptLines
-    let ready =
-      !lines.isEmpty
-      && (transcriptionProgressEnd >= playback - 1
-        || lines.contains { $0.globalStart <= playback && $0.globalEnd >= playback })
-
-    guard ready != isTeleprompterReady else { return }
-    isTeleprompterReady = ready
-    if ready {
-      syncTeleprompterToPlayback(at: playback)
-    }
+    refreshSpotState()
   }
 
   /// Zeilenumbruch an Display-Breite und Schriftgröße anpassen; bestehende Zeilen neu umbrechen.
@@ -1015,13 +877,6 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     publishWords()
   }
 
-
-
-  /// Aktuelles Wort zur Wiedergabezeit.
-  func activeWord(at globalTime: Double) -> PlayerTranscriptWord? {
-    activeWordHit(at: globalTime)?.word
-  }
-
   /// Aktives Wort samt Zeilenindex: in der aktiven Zeile das letzte Wort mit Start ≤ `globalTime`.
   /// In Pausen zwischen Wörtern (und nach dem Zeilenende bis zur nächsten Zeile) bleibt es aktiv —
   /// die Markierung darf dort nicht verschwinden oder springen. Binärsuche über die Zeilen, die
@@ -1036,24 +891,12 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     return (idx, word)
   }
 
-  func activeWord(in line: PlayerTranscriptLine, at globalTime: Double) -> PlayerTranscriptWord? {
+  private func activeWord(in line: PlayerTranscriptLine, at globalTime: Double) -> PlayerTranscriptWord? {
     line.words.last { !$0.isWhitespaceOnly && $0.globalStart <= globalTime }
   }
 
   func activeLineIndex(at globalTime: Double) -> Int {
     activeLineIndex(in: transcriptLines, at: globalTime)
-  }
-
-
-  /// Teleprompter beim Start an die aktuelle Wiedergabe ausrichten.
-  /// Anzeige-Uhr der View auf die Wiedergabezeit setzen. Die frühere Drift-Berechnung
-  /// (impliedTranscriptCenterTime / lastTeleprompterPlaybackTime / needsJump) war wirkungslos —
-  /// jeder Aufrufer erzwang den Sync ohnehin — und ist entfernt. Kein `publishWords()` hier:
-  /// die Zeilen ändern sich durch einen Sync nicht, nur die Bereitschaft wird nachgezogen.
-  func syncTeleprompterToPlayback(at playbackGlobalTime: Double) {
-    teleprompterSyncedPlaybackTime = max(0, playbackGlobalTime)
-    teleprompterSyncGeneration &+= 1
-    refreshTeleprompterReadiness()
   }
 
   /// Fortlaufende Zeilenposition für das Scrollen (Ganzzahl = Zeile steht mittig).
@@ -1089,19 +932,6 @@ final class PlayerLiveTranscriptionController: ObservableObject {
     }
     return candidate
   }
-
-  private func lineProgress(
-    in lines: [PlayerTranscriptLine],
-    lineIndex: Int,
-    at globalTime: Double
-  ) -> Double {
-    guard lines.indices.contains(lineIndex) else { return 0 }
-    let line = lines[lineIndex]
-    let span = line.globalEnd - line.globalStart
-    guard span > 0 else { return 0 }
-    return min(1, max(0, (globalTime - line.globalStart) / span))
-  }
-
 }
 
 // MARK: - Zeilengebundene Scroll-Position

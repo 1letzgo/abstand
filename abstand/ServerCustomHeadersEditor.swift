@@ -13,9 +13,9 @@ struct ServerCustomHeadersEditor: View {
       ForEach($headers) { $header in
         HStack(alignment: .top, spacing: AppTheme.Layout.inlineSpacing) {
           VStack(alignment: .leading, spacing: AppTheme.Layout.stackSpacing) {
-            headerField("Header name", text: $header.name, isSecure: false)
+            headerField(String(localized: "Header name"), text: $header.name, isSecure: false)
               .font(.body.monospaced())
-            headerField("Value", text: $header.value, isSecure: true)
+            headerField(String(localized: "Value"), text: $header.value, isSecure: true)
             if let problem = problem(for: header) {
               Text(problem)
                 .font(.caption)
@@ -80,13 +80,13 @@ struct ServerCustomHeadersEditor: View {
   private func problem(for header: ServerHTTPHeader) -> String? {
     let name = header.trimmedName
     guard !name.isEmpty || !header.trimmedValue.isEmpty else { return nil }
-    if name.isEmpty { return "Enter a header name." }
+    if name.isEmpty { return String(localized: "Enter a header name.") }
     if ServerHTTPHeader.reservedNames.contains(name.lowercased()) {
-      return "\(name) is managed by the app and can't be set."
+      return String(localized: "\(name) is managed by the app and can't be set.")
     }
-    if header.trimmedValue.isEmpty { return "Enter a value." }
+    if header.trimmedValue.isEmpty { return String(localized: "Enter a value.") }
     if !header.isUsable {
-      return "Header names may only contain letters, digits and - _ . ! # $ % & ' * + ^ ` | ~"
+      return String(localized: "Header names may only contain letters, digits and - _ . ! # $ % & ' * + ^ ` | ~")
     }
     return nil
   }

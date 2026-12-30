@@ -1,6 +1,5 @@
 import Combine
 import Foundation
-import os
 
 extension Notification.Name {
   /// Download-Ordner fertig geschrieben oder gelöscht — z. B. für den „alle Tracks lokal“-Cache im Player.
@@ -23,6 +22,30 @@ private struct DownloadTrackResolution {
   var serverSession: ABSPlaySession?
 }
 
+/// Wie ein Download-Lauf geendet hat.
+enum DownloadOutcome {
+  case finished
+  /// Vom Nutzer abgebrochen — kein Fehler, keine Meldung.
+  case cancelled
+  /// Fertige Teile bleiben liegen, der nächste Versuch setzt dort fort.
+  case interrupted(Error)
+  /// Titel ist nicht (mehr) ladbar — Teile wurden gelöscht.
+  case failed(Error)
+}
+
+/// Zu wenig freier Speicher (vorab geprüft oder beim Schreiben bemerkt).
+struct DownloadStorageError: LocalizedError {
+  /// `nil`, wenn der Platz erst beim Schreiben ausging.
+  var requiredBytes: Int64?
+  var availableBytes: Int64
+
+  var errorDescription: String? {
+    let free = availableBytes.formatted(.byteCount(style: .file))
+    guard let requiredBytes else { return String(localized: "Not enough storage. \(free) is free.") }
+    return String(localized: "Not enough storage. This download needs \(requiredBytes.formatted(.byteCount(style: .file))), \(free) is free.")
+  }
+}
+
 /// Vollständige Parameter eines Download-Requests (für sequenzielle Queue-Ausführung).
 private struct QueuedDownload {
   var client: ABSAPIClient
@@ -31,7 +54,8 @@ private struct QueuedDownload {
   var storageItemId: String
   var reusePlaySessionId: String?
   var reusePlaySessionTracks: [ABSAudioTrack]?
-  var completion: ((Bool) -> Void)?
+  var wifiOnly: Bool
+  var completion: ((DownloadOutcome) -> Void)?
 }
 
 @MainActor
@@ -49,67 +73,38 @@ final class DownloadManager: ObservableObject {
   nonisolated private static let wipFilename = "download-wip.json"
 
   private var downloadRunId: Int = 0
-  /// Während `cancelInFlightDownloads()` läuft: nichts neu starten — der Abbruch trifft alle Tasks
-  /// der geteilten Session und würde einen gerade gestarteten Download mitreißen.
-  private var isCancellingInFlight = false
-
-  /// Track (Position in der Liste), dessen Byte-Fortschritt gerade gilt — verspätete Callbacks eines
-  /// fertigen Tracks oder abgebrochenen Laufs setzen `progress` damit nicht mehr zurück.
-  private var intraTrackProgressSlot: Int?
-
   /// Interne FIFO-Queue mit allen Parametern für verzögerten Start.
   private var downloadQueue: [QueuedDownload] = []
-
-  /// Client des aktuell laufenden Downloads — für URLSession-Task-Cancel.
-  private var activeClient: ABSAPIClient?
-
-  /// Bricht nur den aktuell laufenden Download ab (falls vorhanden). Für gezieltes Abbrechen
-  /// eines bestimmten Items `cancel(itemId:)` verwenden — sonst bleibt die Queue unberührt.
-  func cancel() {
-    task?.cancel()
-    task = nil
-    let client = activeClient
-    activeClient = nil
-    activeItemId = nil
-    progress = 0
-    if let client {
-      isCancellingInFlight = true
-      Task { @MainActor [weak self] in
-        await client.cancelInFlightDownloads()
-        self?.isCancellingInFlight = false
-        self?.startNextQueuedDownload()
-      }
-    }
-  }
+  private var activeCompletion: ((DownloadOutcome) -> Void)?
+  /// Anteil 0…1 je Track-Index des aktiven Laufs (iOS lädt zwei Dateien gleichzeitig).
+  private var trackFractions: [Int: Double] = [:]
 
   /// Bricht den Download für `itemId` gezielt ab: entweder aus der Queue entfernen (wartet noch)
-  /// oder, falls aktiv, den Lauf canceln und anschließend das nächste Queue-Element starten.
+  /// oder, falls aktiv, den Lauf beenden und das nächste Queue-Element starten. Löscht keine fertigen Teile
+  /// (`deleteDownload`), aber alles, was noch in der Ablage liegt.
   func cancel(itemId: String) {
     if let idx = downloadQueue.firstIndex(where: { $0.storageItemId == itemId }) {
-      downloadQueue.remove(at: idx)
+      let entry = downloadQueue.remove(at: idx)
       queuedItemIds = downloadQueue.map(\.storageItemId)
-      // Wartender Download wurde nie gestartet → kein Completion-Call, kein BG-Task-Ende nötig.
+      AudioFileDownloader.shared.cancel(storageId: itemId)
+      entry.completion?(.cancelled)
       return
     }
-    guard activeItemId == itemId else { return }
+    guard activeItemId == itemId else {
+      AudioFileDownloader.shared.cancel(storageId: itemId)
+      return
+    }
+    // Neuer Lauf-Zähler: der abgebrochene Lauf meldet sich nicht mehr zu Wort.
+    downloadRunId += 1
+    let completion = activeCompletion
+    activeCompletion = nil
     task?.cancel()
     task = nil
-    let client = activeClient
-    activeClient = nil
     activeItemId = nil
     progress = 0
-    guard let client else {
-      startNextQueuedDownload()
-      return
-    }
-    // Erst nach dem Abbruch der laufenden URLSession-Tasks weitermachen — sonst trifft
-    // `cancelInFlightDownloads` (alle Tasks der geteilten Session) den gerade gestarteten nächsten Download.
-    isCancellingInFlight = true
-    Task { @MainActor [weak self] in
-      await client.cancelInFlightDownloads()
-      self?.isCancellingInFlight = false
-      self?.startNextQueuedDownload()
-    }
+    AudioFileDownloader.shared.cancel(storageId: itemId)
+    completion?(.cancelled)
+    startNextQueuedDownload()
   }
 
   /// Wurzel `…/Downloads` (ohne Item-ID).
@@ -136,8 +131,8 @@ final class DownloadManager: ObservableObject {
   }
 
   /// Entfernt den kompletten Download-Ordner inkl. partieller Tracks und `download-wip.json`.
-  /// Bei einem Fehlschlag nur nach echten Fehlern (4xx, Manifest nicht schreibbar) — bei Netzwerk-
-  /// fehlern bleiben fertige Tracks + WIP liegen, damit der nächste Versuch dort weitermacht.
+  /// Bei einem Fehlschlag nur, wenn der Titel endgültig nicht ladbar ist (`isFinalDownloadError`) — sonst
+  /// bleiben fertige Tracks + WIP liegen, damit der nächste Versuch dort weitermacht.
   func deleteDownload(itemId: String) {
     guard let root = try? downloadsRootURL() else { return }
     let url = root.appendingPathComponent(itemId, isDirectory: true)
@@ -146,22 +141,43 @@ final class DownloadManager: ObservableObject {
     NotificationCenter.default.post(name: .abstandDownloadFolderDidChange, object: nil)
   }
 
-  /// Vorübergehender Fehler (Netz weg, Timeout, 5xx/408/429): Teil-Download behalten und fortsetzbar lassen.
-  nonisolated private static func isResumableDownloadError(_ error: Error) -> Bool {
+  /// Endgültig: kein Recht, gelöscht oder ohne Audiodateien. Alles andere (Netz, 5xx, abgelaufene
+  /// Anmeldung, voller Speicher) lässt sich später fortsetzen.
+  nonisolated static func isFinalDownloadError(_ error: Error) -> Bool {
+    if case ABSAPIError.httpStatus(let code, _) = error { return [403, 404, 410].contains(code) }
+    return error is ABSPlaybackError
+  }
+
+  /// Lohnt ein sofortiger neuer Versuch? Nicht bei endgültigen Fehlern, 401 oder vollem Speicher.
+  nonisolated static func isWorthRetrying(_ error: Error) -> Bool {
+    if isFinalDownloadError(error) || error is DownloadStorageError || error is CancellationError { return false }
+    if case ABSAPIError.unauthorized = error { return false }
     if let urlError = error as? URLError {
-      switch urlError.code {
-      case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .timedOut,
-        .cannotFindHost, .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed,
-        .callIsActive, .backgroundSessionWasDisconnected, .secureConnectionFailed:
-        return true
-      default:
-        return false
-      }
+      return ![.cancelled, .notConnectedToInternet, .dataNotAllowed, .serverCertificateUntrusted]
+        .contains(urlError.code)
     }
-    if case ABSAPIError.httpStatus(let code, _) = error {
-      return code >= 500 || code == 408 || code == 429
+    return true
+  }
+
+  nonisolated static func freeStorageBytes() -> Int64 {
+    let values = try? URL.documentsDirectory.resourceValues(
+      forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+    return values?.volumeAvailableCapacityForImportantUsage ?? .max
+  }
+
+  /// „Kein Platz“ kommt je nach Schicht als POSIX-, Cocoa- oder URL-Fehler an.
+  nonisolated static func storageErrorIfDiskFull(_ error: Error) -> Error {
+    if error is DownloadStorageError { return error }
+    var current: NSError? = error as NSError
+    while let e = current {
+      let full =
+        (e.domain == NSPOSIXErrorDomain && e.code == Int(ENOSPC))
+        || (e.domain == NSCocoaErrorDomain && e.code == NSFileWriteOutOfSpaceError)
+        || (e.domain == NSURLErrorDomain && e.code == NSURLErrorCannotWriteToFile)
+      if full { return DownloadStorageError(requiredBytes: nil, availableBytes: freeStorageBytes()) }
+      current = e.userInfo[NSUnderlyingErrorKey] as? NSError
     }
-    return false
+    return error
   }
 
   private func wipURL(in folder: URL) -> URL {
@@ -184,45 +200,37 @@ final class DownloadManager: ObservableObject {
     try data.write(to: wipURL(in: folder), options: .atomic)
   }
 
-  /// Nur aufrufen, wenn `runId` noch der aktuelle Download-Lauf ist (verhindert Löschen durch abgebrochene Tasks).
-  private func finishDownloadFailureIfCurrent(runId: Int, itemId: String, completion: ((Bool) -> Void)?) {
+  /// Lauf abschließen — nur, wenn `runId` noch der aktuelle ist (sonst wurde inzwischen abgebrochen).
+  private func finishRunIfCurrent(_ runId: Int, itemId: String, outcome: DownloadOutcome) {
     guard runId == downloadRunId else { return }
-    deleteDownload(itemId: itemId)
+    let completion = activeCompletion
+    activeCompletion = nil
     activeItemId = nil
-    progress = 0
-    completion?(false)
-    startNextQueuedDownload()
-  }
-
-  private func finishDownloadInterruptedIfCurrent(runId: Int, completion: ((Bool) -> Void)?) {
-    guard runId == downloadRunId else { return }
-    activeItemId = nil
-    progress = 0
-    completion?(false)
-    startNextQueuedDownload()
-  }
-
-  private func finishDownloadSuccessIfCurrent(runId: Int, completion: ((Bool) -> Void)?) {
-    guard runId == downloadRunId else { return }
-    activeItemId = nil
-    progress = 1
-    completedDownloadCount &+= 1
-    NotificationCenter.default.post(name: .abstandDownloadFolderDidChange, object: nil)
-    completion?(true)
+    AudioFileDownloader.shared.setProgressHandler(storageId: itemId, nil)
+    switch outcome {
+    case .finished:
+      progress = 1
+      completedDownloadCount &+= 1
+      AudioFileDownloader.shared.removeStaging(storageId: itemId)
+      NotificationCenter.default.post(name: .abstandDownloadFolderDidChange, object: nil)
+    case .failed, .cancelled:
+      progress = 0
+      AudioFileDownloader.shared.cancel(storageId: itemId)
+      deleteDownload(itemId: itemId)
+    case .interrupted:
+      progress = 0
+    }
+    completion?(outcome)
     startNextQueuedDownload()
   }
 
   /// Startet den nächsten wartenden Download (FIFO), sofern keiner aktiv läuft.
   /// Wird nach jedem Completion-Pfad aufgerufen — auch nach gezieltem `cancel(itemId:)`.
   private func startNextQueuedDownload() {
-    guard activeItemId == nil, !isCancellingInFlight, !downloadQueue.isEmpty else { return }
+    guard activeItemId == nil, !downloadQueue.isEmpty else { return }
     let entry = downloadQueue.removeFirst()
     queuedItemIds = downloadQueue.map(\.storageItemId)
-    downloadRunId += 1
-    let runId = downloadRunId
-    activeItemId = entry.storageItemId
-    progress = 0
-    runDownload(entry, runId: runId)
+    runDownload(entry)
   }
 
   private static func sortedCatalogTracks(from book: ABSBook) -> [ABSAudioTrack] {
@@ -330,7 +338,8 @@ final class DownloadManager: ObservableObject {
     storageItemId: String? = nil,
     reusePlaySessionId: String? = nil,
     reusePlaySessionTracks: [ABSAudioTrack]? = nil,
-    completion: ((Bool) -> Void)? = nil
+    wifiOnly: Bool = false,
+    completion: ((DownloadOutcome) -> Void)? = nil
   ) {
     let id = storageItemId ?? book.id
     // Bereits aktiv oder wartend → idempotentes No-Op (kein Doppel-Enqueue, kein EPIPE-Risiko).
@@ -344,28 +353,57 @@ final class DownloadManager: ObservableObject {
       storageItemId: id,
       reusePlaySessionId: reusePlaySessionId,
       reusePlaySessionTracks: reusePlaySessionTracks,
+      wifiOnly: wifiOnly,
       completion: completion
     )
-    // Wenn gerade ein Download läuft (oder ein Abbruch noch aussteht) → an Queue anhängen,
-    // späterer Start via `startNextQueuedDownload`.
-    if activeItemId != nil || isCancellingInFlight {
+    // Wenn gerade ein Download läuft → an Queue anhängen, späterer Start via `startNextQueuedDownload`.
+    if activeItemId != nil {
       downloadQueue.append(entry)
       queuedItemIds = downloadQueue.map(\.storageItemId)
       return
     }
-    downloadRunId += 1
-    let runId = downloadRunId
-    activeItemId = id
-    progress = 0
-    runDownload(entry, runId: runId)
+    runDownload(entry)
+  }
+
+  /// Eine Datei holen: hängt sich an den laufenden Hintergrund-Task oder startet neu. Nach 401 einmal
+  /// das Token erneuern, vorübergehende Fehler bis zu dreimal versuchen.
+  private func fetchTrack(
+    _ key: AudioFileDownloader.TrackKey, url: URL, client: ABSAPIClient, expectedBytes: Int64?, wifiOnly: Bool
+  ) async throws -> AudioFileDownloader.StagedFile {
+    var attempt = 0
+    var didRenew = false
+    while true {
+      try Task.checkCancellation()
+      let (request, bearer) = await client.audioDownloadRequest(for: url, wifiOnly: wifiOnly)
+      do {
+        return try await AudioFileDownloader.shared.file(
+          for: key, request: request, expectedBytes: expectedBytes)
+      } catch ABSAPIError.unauthorized(let body) {
+        // Der Task kann noch mit einem älteren Token gestartet worden sein — einmal frisch versuchen.
+        guard !didRenew, await client.renewAfterDownloadUnauthorized(sentBearer: bearer) else {
+          throw ABSAPIError.unauthorized(body)
+        }
+        didRenew = true
+      } catch {
+        attempt += 1
+        guard attempt < Self.trackDownloadMaxAttempts, Self.isWorthRetrying(Self.storageErrorIfDiskFull(error))
+        else { throw error }
+        try await Task.sleep(for: .seconds(2 * attempt))
+      }
+    }
   }
 
   /// Führt einen einzelnen Download-Lauf aus (aus `startDownload` oder `startNextQueuedDownload`).
-  private func runDownload(_ entry: QueuedDownload, runId: Int) {
+  private func runDownload(_ entry: QueuedDownload) {
+    downloadRunId += 1
+    let runId = downloadRunId
     let id = entry.storageItemId
     let client = entry.client
     let book = entry.book
-    let completion = entry.completion
+    activeItemId = id
+    activeCompletion = entry.completion
+    progress = 0
+    trackFractions = [:]
     let trimmedEp = entry.episodeId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let resolvedEp: String? = trimmedEp.isEmpty ? nil : trimmedEp
     let reuseSid: String? = {
@@ -375,19 +413,12 @@ final class DownloadManager: ObservableObject {
       return r
     }()
 
-    activeClient = client
     task = Task { @MainActor in
       var ownsPlaySession = false
       var streamSessionId = ""
-      defer {
-        if runId == downloadRunId { activeClient = nil }
-      }
       do {
-        let folder: URL
-        var resumeCompleted = Set<Int>()
-        do {
-          // Disk-I/O off-Main — nur Ergebnis zurück auf MainActor.
-          let prepared = try await Task.detached(priority: .utility) { [id, resolvedEp] in
+        // Disk-I/O off-Main — nur Ergebnis zurück auf MainActor.
+        let prepared = try await Task.detached(priority: .utility) { [id, resolvedEp] in
             let fm = FileManager.default
             let base = URL.documentsDirectory
             let root = base.appendingPathComponent("Downloads", isDirectory: true)
@@ -422,16 +453,8 @@ final class DownloadManager: ObservableObject {
             try? itemURL.setResourceValues(itemValues)
             return (itemDir, resume)
           }.value
-          folder = prepared.0
-          resumeCompleted = prepared.1
-        } catch {
-          guard runId == downloadRunId else { return }
-          activeItemId = nil
-          progress = 0
-          completion?(false)
-          startNextQueuedDownload()
-          return
-        }
+        let folder = prepared.0
+        var resumeCompleted = prepared.1
 
         let resolved = try await resolveDownloadTracks(
           client: client,
@@ -452,10 +475,14 @@ final class DownloadManager: ObservableObject {
           return 300
         }
         let sumW = max(weights.reduce(0, +), 1)
-        var doneW: Double = 0
-        for (i, tr) in sorted.enumerated() where resumeCompleted.contains(tr.index) {
-          doneW += weights[i]
+        // Fertige Teile zählen voll, laufende anteilig.
+        for tr in sorted where resumeCompleted.contains(tr.index) { trackFractions[tr.index] = 1 }
+        let updateProgress = { @MainActor in
+          var done: Double = 0
+          for (i, tr) in sorted.enumerated() { done += weights[i] * (self.trackFractions[tr.index] ?? 0) }
+          self.progress = min(1, done / sumW)
         }
+        updateProgress()
 
         var savedAudioExtension: String?
         var wip = DownloadWIP(
@@ -465,62 +492,59 @@ final class DownloadManager: ObservableObject {
           completedTrackIndexes: Array(resumeCompleted).sorted()
         )
 
-        for (i, tr) in sorted.enumerated() {
-          try Task.checkCancellation()
-          if resumeCompleted.contains(tr.index) {
-            progress = min(1, doneW / sumW)
-            continue
-          }
-          progress = doneW / sumW
-          let suggested = folder.appendingPathComponent(PlaybackController.trackFilename(index: tr.index))
-          let trackWeight = weights[i]
-          let baseDoneW = doneW
-          // Intra-Track-Fortschritt: `fraction` (0…1) vom Delegate → interpoliert in den Gesamtfortschritt.
-          // Gedrosselt wird schon auf dem Delegate-Thread (vor dem Hop), sonst entsteht pro Byte-Event
-          // ein Main-Actor-Task. Im Task prüfen Lauf und Track, dass kein verspäteter Callback zählt.
-          // Kein `[weak self]`: Der umgebende Download-Task (`task = Task { @MainActor in … }`)
-          // hält `self` ohnehin stark, solange der Download läuft — eine schwache Capture wäre
-          // hier wirkungslos und weicht vom implizit starken Verweis des äußeren Scopes ab.
-          intraTrackProgressSlot = i
-          let lastEmit = OSAllocatedUnfairLock(initialState: Date.distantPast)
-          let progressSink: @Sendable (Double) -> Void = { fraction in
-            let now = Date()
-            let due = lastEmit.withLock { last -> Bool in
-              guard now.timeIntervalSince(last) >= 0.08 else { return false }
-              last = now
-              return true
-            }
-            guard due else { return }
-            Task { @MainActor in
-              guard runId == self.downloadRunId, self.intraTrackProgressSlot == i else { return }
-              self.progress = min(1, (baseDoneW + fraction * trackWeight) / sumW)
-            }
-          }
-          let finalURL: URL
+        let pending = sorted.filter { !resumeCompleted.contains($0.index) }
+        let downloader = AudioFileDownloader.shared
+        try Self.checkFreeStorage(for: pending, storageId: id)
+
+        var urls: [Int: URL] = [:]
+        for tr in pending {
           if let ino = tr.ino, !ino.isEmpty {
-            let fileURL = try await client.itemFileDownloadURL(itemId: downloadBook.id, ino: ino)
-            finalURL = try await client.downloadAuthenticatedFile(
-              from: fileURL,
-              to: suggested,
-              maxAttempts: Self.trackDownloadMaxAttempts,
-              progress: progressSink
-            )
+            urls[tr.index] = try await client.itemFileDownloadURL(itemId: downloadBook.id, ino: ino)
           } else {
             guard !streamSessionId.isEmpty else { throw ABSPlaybackError.noTracks }
-            let stream = try await client.publicStreamURL(sessionId: streamSessionId, trackIndex: tr.index)
-            finalURL = try await client.downloadAuthenticatedFile(
-              from: stream,
-              to: suggested,
-              maxAttempts: Self.trackDownloadMaxAttempts,
-              progress: progressSink
-            )
+            urls[tr.index] = try await client.publicStreamURL(sessionId: streamSessionId, trackIndex: tr.index)
           }
-          if savedAudioExtension == nil {
-            savedAudioExtension = finalURL.pathExtension.lowercased()
+        }
+
+        downloader.setProgressHandler(storageId: id) { trackIndex, fraction in
+          Task { @MainActor in
+            // Verspätete Meldungen eines abgebrochenen Laufs oder fertigen Tracks zählen nicht.
+            guard runId == self.downloadRunId, self.activeItemId == id,
+              (self.trackFractions[trackIndex] ?? 0) < 1
+            else { return }
+            self.trackFractions[trackIndex] = min(fraction, 0.999)
+            updateProgress()
           }
-          intraTrackProgressSlot = nil
-          doneW += weights[i]
-          progress = min(1, doneW / sumW)
+        }
+
+        // Alles sofort einreihen, damit iOS auch bei pausierter App den ganzen Titel lädt.
+        var items: [(key: AudioFileDownloader.TrackKey, request: URLRequest, expectedBytes: Int64?)] = []
+        for tr in pending {
+          guard let url = urls[tr.index] else { continue }
+          let request = await client.audioDownloadRequest(for: url, wifiOnly: entry.wifiOnly).request
+          items.append((.init(storageId: id, trackIndex: tr.index), request, tr.byteCount))
+        }
+        try Task.checkCancellation()
+        await downloader.enqueue(items)
+
+        for tr in pending {
+          try Task.checkCancellation()
+          guard let url = urls[tr.index] else { continue }
+          let key = AudioFileDownloader.TrackKey(storageId: id, trackIndex: tr.index)
+          let staged = try await fetchTrack(
+            key, url: url, client: client, expectedBytes: tr.byteCount, wifiOnly: entry.wifiOnly)
+          try Task.checkCancellation()
+          let ext = ABSAPIClient.pickAudioFileExtension(mimeType: staged.mimeType, fileURL: staged.url)
+          let stem = (PlaybackController.trackFilename(index: tr.index) as NSString).deletingPathExtension
+          let finalURL = folder.appendingPathComponent("\(stem).\(ext)")
+          if FileManager.default.fileExists(atPath: finalURL.path) {
+            try FileManager.default.removeItem(at: finalURL)
+          }
+          try FileManager.default.moveItem(at: staged.url, to: finalURL)
+          downloader.clearStaging(for: key)
+          if savedAudioExtension == nil { savedAudioExtension = ext }
+          trackFractions[tr.index] = 1
+          updateProgress()
           resumeCompleted.insert(tr.index)
           wip.completedTrackIndexes = Array(resumeCompleted).sorted()
           try? saveWIP(wip, folder: folder)
@@ -547,6 +571,9 @@ final class DownloadManager: ObservableObject {
           if let ch = serverSession?.libraryItem.media.chapters, !ch.isEmpty { return ch }
           return nil
         }()
+        await SubtitleSource.download(
+          client: client, book: downloadBook, episodeId: resolvedEp, tracks: sorted, folder: folder)
+        try Task.checkCancellation()
         let manifest = ABSDownloadManifest(
           format: 1,
           libraryItemId: downloadBook.id,
@@ -573,23 +600,26 @@ final class DownloadManager: ObservableObject {
         if ownsPlaySession {
           try? await client.closePlaySession(sessionId: streamSessionId)
         }
-        finishDownloadSuccessIfCurrent(runId: runId, completion: completion)
+        finishRunIfCurrent(runId, itemId: id, outcome: .finished)
       } catch {
-        let cancelled =
-          error is CancellationError
-          || (error as? URLError)?.code == .cancelled
         if ownsPlaySession, !streamSessionId.isEmpty {
           try? await client.closePlaySession(sessionId: streamSessionId)
         }
-        if runId == downloadRunId { intraTrackProgressSlot = nil }
-        if cancelled || Self.isResumableDownloadError(error) {
-          // Abbruch oder Netzwerkfehler: fertige Tracks + `download-wip.json` behalten — der nächste
-          // Versuch setzt dort fort (Aufräumen nur bei echten Fehlern).
-          finishDownloadInterruptedIfCurrent(runId: runId, completion: completion)
-        } else {
-          finishDownloadFailureIfCurrent(runId: runId, itemId: id, completion: completion)
-        }
+        let cause = Self.storageErrorIfDiskFull(error)
+        finishRunIfCurrent(
+          runId, itemId: id,
+          outcome: Self.isFinalDownloadError(cause) ? .failed(cause) : .interrupted(cause))
       }
     }
+  }
+
+  /// Vor dem ersten Byte: Passen alle noch fehlenden Dateien? Ohne Größenangaben vom Server keine Prüfung.
+  private static func checkFreeStorage(for tracks: [ABSAudioTrack], storageId: String) throws {
+    let required = tracks.reduce(Int64(0)) { sum, tr in
+      let staged = AudioFileDownloader.shared.stagedFile(for: .init(storageId: storageId, trackIndex: tr.index))
+      return staged == nil ? sum + (tr.byteCount ?? 0) : sum
+    }
+    let free = freeStorageBytes()
+    if required > free { throw DownloadStorageError(requiredBytes: required, availableBytes: free) }
   }
 }

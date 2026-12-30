@@ -20,7 +20,7 @@ struct BooksCatalogFilterToolbarMenu: View, Equatable {
   var body: some View {
     let _ = themeRevision
     return Menu {
-      filterRow(title: "All", systemImage: "line.3.horizontal.decrease.circle", isSelected: isAllFilterActive) {
+      filterRow(title: String(localized: "All"), systemImage: "line.3.horizontal.decrease.circle", isSelected: isAllFilterActive) {
         onClear()
       }
 

@@ -26,12 +26,12 @@ enum ListeningAchievementTier: Int, Comparable, CaseIterable {
 
   var accessibilityLabel: String {
     switch self {
-    case .locked: return "Not unlocked"
-    case .level1: return "Level 1"
-    case .level2: return "Level 2"
-    case .level3: return "Level 3"
-    case .level4: return "Level 4"
-    case .level5: return "Maximum level"
+    case .locked: return String(localized: "Not unlocked")
+    case .level1: return String(localized: "Level 1")
+    case .level2: return String(localized: "Level 2")
+    case .level3: return String(localized: "Level 3")
+    case .level4: return String(localized: "Level 4")
+    case .level5: return String(localized: "Maximum level")
     }
   }
 
@@ -97,14 +97,14 @@ enum ListeningAchievementKind: String, Codable, CaseIterable, Identifiable {
 
   var title: String {
     switch self {
-    case .longestStreak: return "Longest streak"
-    case .currentStreak: return "Current streak"
-    case .listeningTimeHours: return "Listening time"
-    case .activeDays: return "Active days"
-    case .marathonDay: return "Marathon day"
-    case .finishedBooks: return "Finished books"
-    case .finishedEpisodes: return "Finished episodes"
-    case .libraryDepthAuthors: return "Authors listened"
+    case .longestStreak: return String(localized: "Longest streak")
+    case .currentStreak: return String(localized: "Current streak")
+    case .listeningTimeHours: return String(localized: "Listening time")
+    case .activeDays: return String(localized: "Active days")
+    case .marathonDay: return String(localized: "Marathon day")
+    case .finishedBooks: return String(localized: "Finished books")
+    case .finishedEpisodes: return String(localized: "Finished episodes")
+    case .libraryDepthAuthors: return String(localized: "Authors listened")
     }
   }
 
@@ -201,27 +201,27 @@ enum ListeningAchievementKind: String, Codable, CaseIterable, Identifiable {
   var explanation: String {
     switch self {
     case .listeningTimeHours:
-      return "Total listening time on this account (hours)."
+      return String(localized: "Total listening time on this account (hours).")
     case .longestStreak:
-      return "Longest run of consecutive calendar days with any listening."
+      return String(localized: "Longest run of consecutive calendar days with any listening.")
     case .currentStreak:
-      return "Your current streak of consecutive days with listening."
+      return String(localized: "Your current streak of consecutive days with listening.")
     case .activeDays:
-      return "Total number of calendar days on which you listened."
+      return String(localized: "Total number of calendar days on which you listened.")
     case .marathonDay:
-      return "Most listening time on a single calendar day."
+      return String(localized: "Most listening time on a single calendar day.")
     case .finishedBooks:
-      return "Audiobooks marked as finished."
+      return String(localized: "Audiobooks marked as finished.")
     case .finishedEpisodes:
-      return "Podcast episodes marked as finished."
+      return String(localized: "Podcast episodes marked as finished.")
     case .libraryDepthAuthors:
-      return "Distinct authors you have listened to."
+      return String(localized: "Distinct authors you have listened to.")
     }
   }
 
   private var thresholdsDescription: String {
     let parts = thresholds.enumerated().map { index, threshold in
-      "Level \(index + 1): \(formattedThreshold(threshold))"
+      String(localized: "Level \(index + 1): \(formattedThreshold(threshold))")
     }
     return parts.joined(separator: "\n")
   }
@@ -230,7 +230,7 @@ enum ListeningAchievementKind: String, Codable, CaseIterable, Identifiable {
     let progress: String
     switch state.tier {
     case .locked:
-      progress = "Not unlocked yet. \(formattedValue(state.currentValue))"
+      progress = String(localized: "Not unlocked yet. \(formattedValue(state.currentValue))")
     case .level5:
       progress = formattedValue(state.currentValue)
     default:

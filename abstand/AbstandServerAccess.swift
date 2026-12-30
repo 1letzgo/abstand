@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -117,6 +118,35 @@ nonisolated enum AbstandCustomHeadersStore {
     }
   }
 
+  /// Weiterleitung auf ein anderes Ziel: Custom-Header und Refresh-Token des ursprünglichen Servers
+  /// entfernen (URLSession nimmt nur `Authorization` selbst heraus). Hat das neue Ziel eigene
+  /// gespeicherte Header, bekommt es diese.
+  /// - Parameter authorization: Bearer der ursprünglichen Anfrage; bleibt nur zwischen den zwei Adressen
+  ///   des eigenen Servers erhalten, nie beim Wechsel von https auf http.
+  static func sanitizeRedirect(
+    _ request: URLRequest, from source: URL?, authorization: String? = nil
+  ) -> URLRequest {
+    guard let source, let target = request.url, !isSameServer(source, target) else { return request }
+    var clean = request
+    for name in headers(for: source).keys { clean.setValue(nil, forHTTPHeaderField: name) }
+    clean.setValue(nil, forHTTPHeaderField: "x-refresh-token")
+    clean.setValue(nil, forHTTPHeaderField: "Authorization")
+    let downgrades = source.scheme?.lowercased() == "https" && target.scheme?.lowercased() != "https"
+    if let authorization, !downgrades, ServerAddressRouter.shared.isPaired(source, target) {
+      clean.setValue(authorization, forHTTPHeaderField: "Authorization")
+    }
+    apply(to: &clean)
+    return clean
+  }
+
+  /// Gleicher Origin — oder derselbe Host, der nur von http auf https umleitet (Standard-Ports).
+  static func isSameServer(_ source: URL, _ target: URL) -> Bool {
+    guard let a = originKey(for: source), let b = originKey(for: target) else { return false }
+    if a == b { return true }
+    guard let host = source.host?.lowercased(), host == target.host?.lowercased() else { return false }
+    return a == "http://\(host):80" && b == "https://\(host):443"
+  }
+
   private static func load(originKey key: String) -> [ServerHTTPHeader] {
     lock.lock()
     if let cached = cache[key] {
@@ -161,9 +191,88 @@ nonisolated enum AbstandCustomHeadersStore {
 
 // MARK: - Self-signed certificates
 
-/// Akzeptiert selbstsignierte Zertifikate nur für lokale / private Server. Jeder öffentliche Host —
-/// Domain oder IP — fällt auf die normale TLS-Prüfung zurück, damit nichts aus dem Internet ein
-/// gefälschtes Zertifikat vorlegen kann.
+extension Notification.Name {
+  /// Ein lokaler Server zeigt ein anderes selbstsigniertes Zertifikat als beim ersten Kontakt.
+  /// `userInfo`: `server` (host:port) und `fingerprint` (neues Zertifikat).
+  static let abstandServerCertificateChanged = Notification.Name("abstand_server_certificate_changed")
+}
+
+/// Merkt sich je Server (host:port) das erste selbstsignierte Zertifikat. Nur der SHA-256-Fingerabdruck,
+/// kein Geheimnis — darum UserDefaults.
+nonisolated enum AbstandCertificateStore {
+  enum Verdict: Equatable, Sendable { case trusted, changed }
+
+  private static let defaultsKey = "abstand_trusted_certificates_v1"
+  private static let lock = NSLock()
+  /// Vom Nutzer abgelehnte neue Zertifikate — bis zum nächsten Login/App-Start nicht erneut fragen.
+  nonisolated(unsafe) private static var declined: Set<String> = []
+
+  static func serverKey(host: String, port: Int) -> String { "\(host.lowercased()):\(port)" }
+
+  static func fingerprint(of trust: SecTrust) -> String? {
+    guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first
+    else { return nil }
+    let digest = SHA256.hash(data: SecCertificateCopyData(leaf) as Data)
+    return digest.map { String(format: "%02x", $0) }.joined()
+  }
+
+  /// Erster Kontakt: merken und vertrauen. Danach nur noch dasselbe Zertifikat.
+  static func check(server: String, fingerprint: String) -> Verdict {
+    lock.lock()
+    defer { lock.unlock() }
+    var map = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
+    guard let known = map[server] else {
+      map[server] = fingerprint
+      UserDefaults.standard.set(map, forKey: defaultsKey)
+      return .trusted
+    }
+    return known == fingerprint ? .trusted : .changed
+  }
+
+  /// Gemerkter Fingerabdruck — nur lesen, nichts merken.
+  static func known(server: String) -> String? {
+    (UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String])?[server]
+  }
+
+  /// Server, für den ein selbstsigniertes Zertifikat gemerkt ist.
+  static func usesSelfSigned(_ url: URL) -> Bool {
+    guard url.scheme?.lowercased() == "https", let host = url.host else { return false }
+    let map = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
+    return map[serverKey(host: host, port: url.port ?? 443)] != nil
+  }
+
+  static func trust(server: String, fingerprint: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    var map = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
+    map[server] = fingerprint
+    UserDefaults.standard.set(map, forKey: defaultsKey)
+  }
+
+  static func decline(server: String, fingerprint: String) {
+    lock.lock()
+    declined.insert(server + "|" + fingerprint)
+    lock.unlock()
+  }
+
+  static func isDeclined(server: String, fingerprint: String) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return declined.contains(server + "|" + fingerprint)
+  }
+
+  /// Vor einer ausdrücklichen Anmeldung: Frage darf wieder erscheinen.
+  static func resetDeclined() {
+    lock.lock()
+    declined.removeAll()
+    lock.unlock()
+  }
+}
+
+/// Akzeptiert selbstsignierte Zertifikate nur für lokale / private Server — und dort nur das beim ersten
+/// Kontakt gemerkte (`AbstandCertificateStore`). Jeder öffentliche Host — Domain oder IP — fällt auf die
+/// normale TLS-Prüfung zurück, damit nichts aus dem Internet ein gefälschtes Zertifikat vorlegen kann.
+/// Entfernt außerdem Server-Geheimnisse aus Weiterleitungen auf fremde Hosts.
 nonisolated final class AbstandTrustDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate,
   @unchecked Sendable
 {
@@ -187,7 +296,20 @@ nonisolated final class AbstandTrustDelegate: NSObject, URLSessionDelegate, URLS
     Self.handle(challenge, completionHandler: completionHandler)
   }
 
-  private static func handle(
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    completionHandler(
+      AbstandCustomHeadersStore.sanitizeRedirect(
+        request, from: task.originalRequest?.url ?? response.url,
+        authorization: task.originalRequest?.value(forHTTPHeaderField: "Authorization")))
+  }
+
+  static func handle(
     _ challenge: URLAuthenticationChallenge,
     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
   ) {
@@ -198,7 +320,29 @@ nonisolated final class AbstandTrustDelegate: NSObject, URLSessionDelegate, URLS
       completionHandler(.performDefaultHandling, nil)
       return
     }
-    completionHandler(.useCredential, URLCredential(trust: trust))
+    // Gültiges Zertifikat (öffentliche CA oder auf dem Gerät installierte eigene CA): nichts merken,
+    // eine normale Erneuerung darf keine Warnung auslösen.
+    if SecTrustEvaluateWithError(trust, nil) {
+      completionHandler(.performDefaultHandling, nil)
+      return
+    }
+    guard let fingerprint = AbstandCertificateStore.fingerprint(of: trust) else {
+      completionHandler(.cancelAuthenticationChallenge, nil)
+      return
+    }
+    let server = AbstandCertificateStore.serverKey(
+      host: challenge.protectionSpace.host, port: challenge.protectionSpace.port)
+    switch AbstandCertificateStore.check(server: server, fingerprint: fingerprint) {
+    case .trusted:
+      completionHandler(.useCredential, URLCredential(trust: trust))
+    case .changed:
+      if !AbstandCertificateStore.isDeclined(server: server, fingerprint: fingerprint) {
+        NotificationCenter.default.post(
+          name: .abstandServerCertificateChanged, object: nil,
+          userInfo: ["server": server, "fingerprint": fingerprint])
+      }
+      completionHandler(.cancelAuthenticationChallenge, nil)
+    }
   }
 
   /// `true` für Hosts, die nur aus dem lokalen Netz erreichbar sind: Loopback, mDNS (`.local`),

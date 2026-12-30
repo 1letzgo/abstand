@@ -224,6 +224,14 @@ nonisolated private extension String {
 
 // MARK: - Abgleich in beide Richtungen
 
+/// Ein Track des laufenden Hörbuchs für den Abgleich; `index` = Position in der Trackliste.
+struct EbookNarrationTrack {
+  let index: Int
+  let globalOffset: Double
+  let duration: Double
+  let subtitle: SubtitleSource?
+}
+
 /// Hörposition ↔ eBook-Wort über den Abgleich (`EbookAudioAlignment.swift`). Genutzt vom Reader-Button
 /// (Hörposition → Seite) und vom Player-Button (Leseposition → Hörposition). Beides nur auf Knopfdruck —
 /// bewusst kein automatischer Seiten-Sync.
@@ -231,8 +239,8 @@ nonisolated private extension String {
 enum EbookNarrationSync {
   private static var locales: [String: Locale] = [:]
 
-  static let downloadRequiredMessage = "Download the audiobook to jump between it and the ebook."
-  static let ebookUnreadableMessage = "The ebook couldn't be read."
+  static let downloadRequiredMessage = String(localized: "Download the audiobook to jump between it and the ebook.")
+  static let ebookUnreadableMessage = String(localized: "The eBook couldn't be read.")
 
   /// eBook-Wort an der aktuellen Hörposition. Steht sie vor dem ersten erkannten Wort des Tracks
   /// (Kapitelansage, Musik), gilt das letzte Wort des Vortracks. `nil`, wenn die Hörposition nicht im
@@ -317,11 +325,12 @@ enum EbookNarrationSync {
     guard let book = player.activeBook, player.activePlaybackEpisodeId == nil else {
       return .failure(NoticeError(ebookUnreadableMessage))
     }
-    guard player.isReadAlongDownloadReady else { return .failure(NoticeError(downloadRequiredMessage)) }
+    await player.waitForSubtitles()
+    guard player.canMatchEbook else { return .failure(NoticeError(downloadRequiredMessage)) }
     guard
       let locator = EbookReadingAnchorStore.anchor(libraryItemId: book.id)
         ?? EbookLocalStore.loadReadiumLocator(libraryItemId: book.id, format: .epub)
-    else { return .failure(NoticeError("Open the ebook first — there's no reading position yet.")) }
+    else { return .failure(NoticeError(String(localized: "Open the eBook first — there's no reading position yet."))) }
     guard
       let index = await TeleprompterEbookTextProvider.shared.index(forLibraryItemId: book.id, model: model),
       let word = index.wordPosition(for: locator)
@@ -329,7 +338,7 @@ enum EbookNarrationSync {
     guard let position = await playbackPosition(forEbookWord: word, player: player, index: index) else {
       model.transcriptPrefetcher.scheduleIfNeeded()
       return .failure(NoticeError(
-        "This part of the ebook can't be matched to the audiobook yet. If its transcript is still being prepared, try again later."))
+        String(localized: "This part of the eBook can't be matched to the audiobook yet. If its transcript is still being prepared, try again later.")))
     }
     return .success(
       PlayerJumpTarget(bookId: book.id, position: position, chapterTitle: player.chapterTitle(atGlobal: position)))
@@ -351,29 +360,39 @@ enum EbookNarrationSync {
   // MARK: Intern
 
   private struct Context {
+    let player: PlaybackController
     let bookId: String
-    let locale: Locale
-    let sources: [PlayerTranscriptTrackSource]
+    /// Sprache der Transkriptdateien; `nil` ohne Texterkennung auf dem Gerät (Untertitel gehen trotzdem).
+    let locale: Locale?
+    let sources: [EbookNarrationTrack]
   }
 
   private static func context(player: PlaybackController) async -> Context? {
-    guard let bookId = player.transcriptionStorageId else { return nil }
-    let sources = player.localTranscriptionTrackSources()
+    guard let bookId = player.transcriptionStorageId, player.canMatchEbook else { return nil }
+    let sources = player.narrationTracks
     guard !sources.isEmpty else { return nil }
     let tag = player.preferredTranscriptionLanguageTag ?? ""
     if locales[tag] == nil {
       locales[tag] = (try? await SpeechTranscriptionLocaleResolver.resolve(
         preferredLanguageTag: player.preferredTranscriptionLanguageTag))?.locale
     }
-    guard let locale = locales[tag] else { return nil }
-    return Context(bookId: bookId, locale: locale, sources: sources)
+    return Context(player: player, bookId: bookId, locale: locales[tag], sources: sources)
   }
 
+  /// Wie im Teleprompter: Untertitel-Datei zuerst, sonst das gespeicherte Transkript.
   private static func lookup(
-    _ source: PlayerTranscriptTrackSource, context: Context, index: EbookReadAlongIndex
+    _ source: EbookNarrationTrack, context: Context, index: EbookReadAlongIndex
   ) async -> EbookTrackLookup? {
-    await EbookAlignmentStore.shared.lookup(
-      forTrack: source.trackIndex, bookId: context.bookId, locale: context.locale, index: index)
+    if let subtitle = source.subtitle,
+      let found = await EbookAlignmentStore.shared.lookup(
+        subtitle: subtitle, trackIndex: source.index, bookId: context.bookId, duration: source.duration,
+        index: index, loadWords: { await context.player.loadWords(of: subtitle) })
+    {
+      return found
+    }
+    guard let locale = context.locale else { return nil }
+    return await EbookAlignmentStore.shared.lookup(
+      forTrack: source.index, bookId: context.bookId, locale: locale, index: index)
   }
 }
 
@@ -479,14 +498,15 @@ final class EbookNarrationJumpController: ObservableObject {
   /// `nil` bei Erfolg, sonst die Meldung für den Nutzer.
   private func performJump() async -> String? {
     if !isLoadedInPlayer, let notice = await loadAudiobookPaused() { return notice }
-    guard model.player.isReadAlongDownloadReady else { return EbookNarrationSync.downloadRequiredMessage }
+    await model.player.waitForSubtitles()
+    guard model.player.canMatchEbook else { return EbookNarrationSync.downloadRequiredMessage }
     guard let index = await ensureIndex(), !index.isEmpty else { return EbookNarrationSync.ebookUnreadableMessage }
     guard let end = await EbookNarrationSync.narrationWord(player: model.player, index: index),
       let endSentence = index.sentenceIndex(forWord: end)
     else {
       model.transcriptPrefetcher.scheduleIfNeeded()
       return
-        "This part of the audiobook can't be matched to the ebook yet. If its transcript is still being prepared, try again later."
+        String(localized: "This part of the audiobook can't be matched to the eBook yet. If its transcript is still being prepared, try again later.")
     }
     let start = max(0, end - Self.recentWordCount + 1)
     guard let startSentence = index.sentenceIndex(forWord: start) else {
@@ -519,22 +539,24 @@ final class EbookNarrationJumpController: ObservableObject {
   /// Läuft gerade ein anderer Titel, wird er nicht ungefragt ersetzt. `nil` bei Erfolg.
   private func loadAudiobookPaused() async -> String? {
     guard let book = model.cachedBookDetail(id: libraryItemId), book.isPlayableAudiobook else {
-      return "There's no audiobook for this ebook."
+      return String(localized: "There's no audiobook for this ebook.")
     }
-    guard model.resolvedLocalDownloadForPlayback(book: book) != nil else {
+    // Ohne Download geht es nur mit Untertitel-Dateien auf dem Server.
+    let hasSubtitleFiles = !SubtitleMatcher.candidates(in: book.libraryFiles ?? []).isEmpty
+    guard hasSubtitleFiles || model.resolvedLocalDownloadForPlayback(book: book) != nil else {
       return EbookNarrationSync.downloadRequiredMessage
     }
     guard !model.player.isPlaying else {
-      return "Another title is playing. Pause it first to jump to this audiobook's position."
+      return String(localized: "Another title is playing. Pause it first to jump to this audiobook's position.")
     }
     await model.play(book: book, autoPlay: false)
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: Self.playerLoadTimeout)
     while clock.now < deadline {
-      if isLoadedInPlayer, !model.player.localTranscriptionTrackSources().isEmpty { return nil }
+      if isLoadedInPlayer, !model.player.narrationTracks.isEmpty { return nil }
       try? await Task.sleep(for: .milliseconds(200))
     }
-    return isLoadedInPlayer ? nil : "The audiobook couldn't be loaded."
+    return isLoadedInPlayer ? nil : String(localized: "The audiobook couldn't be loaded.")
   }
 
   /// eBook-Index über den geteilten Provider — Teleprompter und Reader bauen ihn so nur einmal.

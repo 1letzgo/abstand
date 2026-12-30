@@ -11,9 +11,9 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Hashable {
 
   var label: String {
     switch self {
-    case .dark: "Dark"
-    case .light: "Light"
-    case .system: "System"
+    case .dark: String(localized: "Dark")
+    case .light: String(localized: "Light")
+    case .system: String(localized: "System")
     }
   }
 
@@ -40,8 +40,8 @@ enum LibraryBookCardStyle: String, CaseIterable, Identifiable, Hashable {
 
   var label: String {
     switch self {
-    case .compact: "Compact row"
-    case .heroCover: "Cover card"
+    case .compact: String(localized: "Compact row")
+    case .heroCover: String(localized: "Cover card")
     }
   }
 
@@ -86,8 +86,8 @@ enum LibraryPodcastCardStyle: String, CaseIterable, Identifiable, Hashable {
 
   var label: String {
     switch self {
-    case .compact: "Compact row"
-    case .heroCover: "Cover card"
+    case .compact: String(localized: "Compact row")
+    case .heroCover: String(localized: "Cover card")
     }
   }
 

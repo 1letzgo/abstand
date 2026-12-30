@@ -19,6 +19,9 @@ final class PlayerTranscriptLineAccumulator {
   private var lineDependencyEnds: [Int] = []
   /// Zeichenlimit, mit dem die bestehenden Zeilen gebaut wurden (`nil` = gemischt/unbekannt).
   private var linesLimit: Int?
+  /// Ab dieser Lücke beginnt eine neue Zeile und ein neuer Absatz: Dort fehlt meist (noch) Text,
+  /// etwa nach einem Sprung. Ohne Umbruch läse sich der Satz davor nahtlos im Text danach weiter.
+  static let gapSeconds: Double = 5
   /// Aus Panel-Breite abgeleitet; Fallback bis Layout bekannt ist.
   var maxCharactersPerLine = 84
 
@@ -83,7 +86,8 @@ final class PlayerTranscriptLineAccumulator {
         continue
       }
       let add = word.text.count
-      if openCharCount > 0, openCharCount + add > maxCharactersPerLine {
+      let followsGap = openWords.last.map { word.globalStart - $0.globalEnd >= Self.gapSeconds } ?? false
+      if openCharCount > 0, followsGap || openCharCount + add > maxCharactersPerLine {
         // Das aktuelle Wort gehört schon zur nächsten Zeile — Wiederaufsetzpunkt davor.
         closeOpenLine(restartPoint: nextWordIndex - 1, dependsOnRestartWord: true)
       }
@@ -236,6 +240,7 @@ enum PlayerTranscriptParagraphs {
       let pause = index + 1 < lines.count ? lines[index + 1].globalStart - line.globalEnd : 0
       if (endsSentence && (pause >= minPauseSeconds || sentences >= maxSentences))
         || linesInParagraph >= maxLines
+        || pause >= PlayerTranscriptLineAccumulator.gapSeconds
       {
         paragraph += 1
         sentences = 0

@@ -137,12 +137,12 @@ struct HomeBookCompactCard: View {
   var body: some View {
     HomeCompactCard(
       title: book.displayTitle,
-      subtitleLabel: "Author",
+      subtitleLabel: String(localized: "Author"),
       subtitle: authorLine,
       contentOpacity: isFinished ? LibraryRowLayout.finishedContentOpacity : 1,
       showsProgressBar: showsProgressBar,
       progressValue: progressValue,
-      accessibilityHint: "Opens book details.",
+      accessibilityHint: String(localized: "Opens book details."),
       cover: {
         LibraryRowLayout.rowCoverImage(
           url: model.coverURL(for: book.id),
@@ -171,6 +171,7 @@ struct HomeBookCompactCard: View {
       },
       onOpen: { showDetail = true }
     )
+    .upNextContextMenu(book: book)
     .navigationDestination(isPresented: $showDetail) {
       BookDetailView(bookId: book.id)
     }
@@ -235,12 +236,12 @@ struct HomeEpisodeCompactCard: View {
   var body: some View {
     HomeCompactCard(
       title: episode.episodeTitle,
-      subtitleLabel: "Show",
+      subtitleLabel: String(localized: "Show"),
       subtitle: episode.showTitle,
       contentOpacity: isFinished ? LibraryRowLayout.finishedContentOpacity : 1,
       showsProgressBar: showsProgressBar,
       progressValue: progressValue,
-      accessibilityHint: "Opens episode details.",
+      accessibilityHint: String(localized: "Opens episode details."),
       cover: {
         LibraryRowLayout.rowCoverImage(
           url: model.coverURL(for: episode.libraryItemId),
@@ -266,6 +267,7 @@ struct HomeEpisodeCompactCard: View {
       },
       onOpen: { showDetail = true }
     )
+    .upNextContextMenu(episode: episode)
     .navigationDestination(isPresented: $showDetail) {
       PodcastEpisodeDetailView(episode: episode)
     }
@@ -292,7 +294,7 @@ struct HomeCompactCardStatusBadges: View {
       }
       if isDownloaded {
         Image(systemName: "arrow.down.circle.fill")
-          .accessibilityLabel("Saved offline")
+          .accessibilityLabel("Downloaded")
       } else if isDownloading {
         ProgressView(value: downloadProgress)
           .frame(width: AppTheme.Layout.compactIconButtonSize)

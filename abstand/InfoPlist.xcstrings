@@ -1,0 +1,40 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSLocalNetworkUsageDescription" : {
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "abstand connects to your Audiobookshelf server on the local network to stream and download your library, and finds Chromecast devices."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "abstand verbindet sich im lokalen Netzwerk mit deinem Audiobookshelf-Server, um deine Bibliothek zu streamen und zu laden, und findet Chromecast-Geräte."
+          }
+        }
+      }
+    },
+    "NSSpeechRecognitionUsageDescription" : {
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "abstand uses on-device speech recognition to show a live read-along transcript while you listen."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "abstand nutzt die Spracherkennung auf dem Gerät, um beim Hören einen Text zum Mitlesen anzuzeigen."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

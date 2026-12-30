@@ -20,19 +20,19 @@ enum CatalogSortField: String, CaseIterable, Identifiable, Hashable {
 
   var menuTitle: String {
     switch self {
-    case .title: return "Title"
-    case .authorName: return "Author (first name first)"
-    case .authorNameLF: return "Author (last name first)"
-    case .addedAt: return "Date added"
-    case .publishedYear: return "Published year"
-    case .duration: return "Duration"
-    case .size: return "File size"
-    case .birthtimeMs: return "File created"
-    case .mtimeMs: return "File modified"
-    case .progress: return "Last progress update"
-    case .progressCreatedAt: return "Progress started"
-    case .progressFinishedAt: return "Finished"
-    case .random: return "Random"
+    case .title: return String(localized: "Title")
+    case .authorName: return String(localized: "Author (first name first)")
+    case .authorNameLF: return String(localized: "Author (last name first)")
+    case .addedAt: return String(localized: "Date added")
+    case .publishedYear: return String(localized: "Published year")
+    case .duration: return String(localized: "Duration")
+    case .size: return String(localized: "File size")
+    case .birthtimeMs: return String(localized: "File created")
+    case .mtimeMs: return String(localized: "File modified")
+    case .progress: return String(localized: "Last progress update")
+    case .progressCreatedAt: return String(localized: "Progress started")
+    case .progressFinishedAt: return String(localized: "Finished")
+    case .random: return String(localized: "Random")
     }
   }
 
@@ -74,13 +74,13 @@ enum PodcastCatalogSortField: String, CaseIterable, Identifiable, Hashable {
 
   var menuTitle: String {
     switch self {
-    case .title: return "Title"
-    case .author: return "Author"
-    case .numEpisodes: return "Number of episodes"
-    case .addedAt: return "Date added"
-    case .updatedAt: return "Last updated"
-    case .size: return "Total size"
-    case .random: return "Random"
+    case .title: return String(localized: "Title")
+    case .author: return String(localized: "Author")
+    case .numEpisodes: return String(localized: "Number of episodes")
+    case .addedAt: return String(localized: "Date added")
+    case .updatedAt: return String(localized: "Last updated")
+    case .size: return String(localized: "Total size")
+    case .random: return String(localized: "Random")
     }
   }
 
@@ -109,9 +109,9 @@ enum PodcastEpisodeSortField: String, CaseIterable, Identifiable, Hashable {
 
   var menuTitle: String {
     switch self {
-    case .publishedAt: return "Release date"
-    case .title: return "Title"
-    case .duration: return "Duration"
+    case .publishedAt: return String(localized: "Release date")
+    case .title: return String(localized: "Title")
+    case .duration: return String(localized: "Duration")
     }
   }
 }
@@ -122,6 +122,7 @@ enum BooksBrowseSection: String, CaseIterable, Identifiable, Hashable {
   case search = "Search"
   case series = "Series"
   case collections = "Collections"
+  case playlists = "Playlists"
   case genres = "Genres"
   case tags = "Tags"
   case author = "Authors"
@@ -131,14 +132,21 @@ enum BooksBrowseSection: String, CaseIterable, Identifiable, Hashable {
 
   /// Unterbereiche im Audiobooks-Tab. eBooks haben einen eigenen Tab (`EbooksBrowseSection`).
   static let audiobookStripOrder: [BooksBrowseSection] = [
-    .books, .series, .author, .collections, .genres, .narrators, .tags,
+    .books, .series, .author, .collections, .playlists, .genres, .narrators, .tags,
   ]
 
   /// Anzeigename in der Leiste. `rawValue` bleibt unverändert (Identität / Auswahl-ID).
   var title: String {
     switch self {
-    case .books: return "Audiobooks"
-    default: return rawValue
+    case .books: return String(localized: "Audiobooks")
+    case .search: return String(localized: "Search")
+    case .series: return String(localized: "Series.plural", defaultValue: "Series", comment: "Plural: Liste mehrerer Buchreihen")
+    case .collections: return String(localized: "Collections")
+    case .playlists: return String(localized: "Playlists")
+    case .genres: return String(localized: "Genres")
+    case .tags: return String(localized: "Tags")
+    case .author: return String(localized: "Authors")
+    case .narrators: return String(localized: "Narrators")
     }
   }
 
@@ -148,6 +156,7 @@ enum BooksBrowseSection: String, CaseIterable, Identifiable, Hashable {
     case .search: return "magnifyingglass"
     case .series: return "rectangle.stack"
     case .collections: return "folder"
+    case .playlists: return "music.note.list"
     case .genres: return "sparkles"
     case .tags: return "tag"
     case .author: return "person.text.rectangle"
@@ -165,8 +174,8 @@ enum EbooksBrowseSection: String, CaseIterable, Identifiable, Hashable {
 
   var title: String {
     switch self {
-    case .ebooks: return "eBooks"
-    case .withAudiobook: return "With audiobook"
+    case .ebooks: return String(localized: "eBooks")
+    case .withAudiobook: return String(localized: "With audiobook")
     }
   }
 
@@ -178,10 +187,11 @@ enum EbooksBrowseSection: String, CaseIterable, Identifiable, Hashable {
   }
 }
 
-/// Podcast-Tab-Streifen: Search / New / Show-`libraryItemId`.
+/// Podcast-Tab-Streifen: Search / New / Playlists / Show-`libraryItemId`.
 enum PodcastCatalogStripSection {
   static let search = "__search__"
   static let newEpisodes = "__new__"
+  static let playlists = "__playlists__"
 }
 
 /// Schnellfilter im Bücher-Katalog (Toolbar neben Sort).
@@ -195,10 +205,10 @@ enum LibraryCatalogQuickFilter: String, CaseIterable, Identifiable, Hashable {
 
   var menuTitle: String {
     switch self {
-    case .inProgress: return "In progress"
-    case .finished: return "Finished"
-    case .notStarted: return "Not started"
-    case .downloaded: return "Downloaded"
+    case .inProgress: return String(localized: "In progress")
+    case .finished: return String(localized: "Finished")
+    case .notStarted: return String(localized: "Not started")
+    case .downloaded: return String(localized: "Downloaded")
     }
   }
 
@@ -228,16 +238,16 @@ enum LibraryCatalogQuickFilter: String, CaseIterable, Identifiable, Hashable {
 
   var summaryPrefix: String {
     switch self {
-    case .inProgress, .finished, .notStarted: return "Progress"
-    case .downloaded: return "Downloaded"
+    case .inProgress, .finished, .notStarted: return String(localized: "Progress")
+    case .downloaded: return String(localized: "Downloaded")
     }
   }
 
   var summaryDetail: String? {
     switch self {
-    case .inProgress: return "In progress"
-    case .finished: return "Finished"
-    case .notStarted: return "Not started"
+    case .inProgress: return String(localized: "In progress")
+    case .finished: return String(localized: "Finished")
+    case .notStarted: return String(localized: "Not started")
     case .downloaded: return nil
     }
   }
@@ -282,12 +292,12 @@ struct BooksEntityDetailNav: Hashable, Identifiable {
 
   var filterSummaryPrefix: String {
     switch kind {
-    case .author: return "Author"
-    case .series: return "Series"
-    case .narrator: return "Narrator"
-    case .collection: return "Collection"
-    case .genre: return "Genre"
-    case .tag: return "Tag"
+    case .author: return String(localized: "Author")
+    case .series: return String(localized: "Series")
+    case .narrator: return String(localized: "Narrator")
+    case .collection: return String(localized: "Collection")
+    case .genre: return String(localized: "Genre")
+    case .tag: return String(localized: "Tag")
     }
   }
 }
@@ -304,11 +314,11 @@ enum BooksBrowseAuthorsSortField: String, CaseIterable, Identifiable, Hashable {
 
   var menuTitle: String {
     switch self {
-    case .name: return "Name (first name first)"
-    case .lastFirst: return "Name (last name first)"
-    case .numBooks: return "Number of books"
-    case .addedAt: return "Date added"
-    case .updatedAt: return "Date updated"
+    case .name: return String(localized: "Name (first name first)")
+    case .lastFirst: return String(localized: "Name (last name first)")
+    case .numBooks: return String(localized: "Number of books")
+    case .addedAt: return String(localized: "Date added")
+    case .updatedAt: return String(localized: "Date updated")
     }
   }
 
@@ -324,8 +334,8 @@ enum BooksBrowseNarratorsSortField: String, CaseIterable, Identifiable, Hashable
 
   var menuTitle: String {
     switch self {
-    case .name: return "Name"
-    case .numBooks: return "Number of books"
+    case .name: return String(localized: "Name")
+    case .numBooks: return String(localized: "Number of books")
     }
   }
 }
@@ -344,13 +354,13 @@ enum BooksBrowseSeriesSortField: String, CaseIterable, Identifiable, Hashable {
 
   var menuTitle: String {
     switch self {
-    case .name: return "Series name"
-    case .numBooks: return "Number of books"
-    case .totalDuration: return "Total duration"
-    case .addedAt: return "Date added"
-    case .lastBookAdded: return "Last book added"
-    case .lastBookUpdated: return "Last book updated"
-    case .random: return "Random"
+    case .name: return String(localized: "Series name")
+    case .numBooks: return String(localized: "Number of books")
+    case .totalDuration: return String(localized: "Total duration")
+    case .addedAt: return String(localized: "Date added")
+    case .lastBookAdded: return String(localized: "Last book added")
+    case .lastBookUpdated: return String(localized: "Last book updated")
+    case .random: return String(localized: "Random")
     }
   }
 
@@ -366,8 +376,8 @@ enum BooksBrowseFacetSortField: String, CaseIterable, Identifiable, Hashable {
 
   var menuTitle: String {
     switch self {
-    case .name: return "Name"
-    case .bookCount: return "Number of books"
+    case .name: return String(localized: "Name")
+    case .bookCount: return String(localized: "Number of books")
     }
   }
 }
@@ -383,10 +393,10 @@ enum BooksBrowseCollectionsSortField: String, CaseIterable, Identifiable, Hashab
 
   var menuTitle: String {
     switch self {
-    case .name: return "Name"
-    case .createdAt: return "Date created"
-    case .lastUpdate: return "Last update"
-    case .bookCount: return "Number of books"
+    case .name: return String(localized: "Name")
+    case .createdAt: return String(localized: "Date created")
+    case .lastUpdate: return String(localized: "Last update")
+    case .bookCount: return String(localized: "Number of books")
     }
   }
 }

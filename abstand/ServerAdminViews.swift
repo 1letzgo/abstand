@@ -35,7 +35,7 @@ struct ServerAdminScrollScreen<Content: View>: View {
 }
 
 /// Wie `Form`-Section in App Settings: enger Abstand Überschrift → Inhalt, `sectionSpacing` nur zwischen Blöcken.
-private struct ServerAdminSection<Content: View>: View {
+struct ServerAdminSection<Content: View>: View {
   let title: String
   @ViewBuilder let content: () -> Content
 
@@ -47,7 +47,7 @@ private struct ServerAdminSection<Content: View>: View {
   }
 }
 
-private extension View {
+extension View {
   /// Interaktive Zeile (Toggle, Picker, Secure Field).
   func settingsCardRowFrame(alignment: Alignment = .leading) -> some View {
     abstandCardListRowFrame(alignment: alignment)
@@ -59,7 +59,7 @@ private extension View {
   }
 }
 
-private struct ServerAdminNavRow: View {
+struct ServerAdminNavRow: View {
   @EnvironmentObject private var model: AppModel
   @Environment(\.themeAccent) private var themeAccent
   @Environment(\.appearanceThemeRevision) private var themeRevision
@@ -96,7 +96,7 @@ private struct ServerAdminNavRow: View {
 
 // MARK: - Settings card rows
 
-private struct SettingsCardIcon: View {
+struct SettingsCardIcon: View {
   @Environment(\.themeAccent) private var themeAccent
   @Environment(\.appearanceThemeRevision) private var themeRevision
   let systemName: String
@@ -111,7 +111,7 @@ private struct SettingsCardIcon: View {
   }
 }
 
-private struct SettingsCardToggleRow: View {
+struct SettingsCardToggleRow: View {
   @EnvironmentObject private var model: AppModel
   @Environment(\.themeAccent) private var themeAccent
   let icon: String
@@ -144,7 +144,7 @@ private struct SettingsCardToggleRow: View {
   }
 }
 
-private struct SettingsCardAppearanceModeRow: View {
+struct SettingsCardAppearanceModeRow: View {
   @EnvironmentObject private var model: AppModel
   @Environment(\.themeAccent) private var themeAccent
   @Environment(\.appearanceThemeRevision) private var themeRevision
@@ -175,7 +175,7 @@ private struct SettingsCardAppearanceModeRow: View {
   }
 }
 
-private struct SettingsCardColorPickerRow: View {
+struct SettingsCardColorPickerRow: View {
   @EnvironmentObject private var model: AppModel
   @Environment(\.themeAccent) private var themeAccent
   let icon: String
@@ -205,7 +205,7 @@ private struct SettingsCardColorPickerRow: View {
   }
 }
 
-private struct SettingsCardPickerRow: View {
+struct SettingsCardPickerRow: View {
   @EnvironmentObject private var model: AppModel
   let icon: String
   let title: String
@@ -236,7 +236,7 @@ private struct SettingsCardPickerRow: View {
   }
 }
 
-private struct SettingsSkipSecondsPickerRow: View {
+struct SettingsSkipSecondsPickerRow: View {
   @EnvironmentObject private var model: AppModel
   let title: String
   let backward: Bool
@@ -270,7 +270,7 @@ private struct SettingsSkipSecondsPickerRow: View {
 }
 
 /// Kompakte Info-Karte (Titel oben, Wert unten) — wie Streak-Kacheln in Stats.
-private struct SettingsMetricCard: View {
+struct SettingsMetricCard: View {
   @EnvironmentObject private var model: AppModel
   let icon: String
   var tint: Color?
@@ -341,7 +341,7 @@ private struct ServerAdminMetricTile: View {
 }
 
 /// Passwortzeile wie Picker-Zeilen: Titel links, Eingabe rechts (ohne doppeltes Label/Placeholder).
-private struct SettingsCardSecureFieldRow: View {
+struct SettingsCardSecureFieldRow: View {
   @EnvironmentObject private var model: AppModel
   let icon: String
   let title: String
@@ -376,7 +376,7 @@ private struct SettingsCardSecureFieldRow: View {
 }
 
 /// Read-only Username für Password AutoFill (Strong Password füllt New + Confirm nur mit Username-Kontext zuverlässig).
-private struct SettingsCardUsernameAutofillRow: View {
+struct SettingsCardUsernameAutofillRow: View {
   @EnvironmentObject private var model: AppModel
   let username: String
 
@@ -403,7 +403,7 @@ private struct SettingsCardUsernameAutofillRow: View {
   }
 }
 
-private struct SettingsCardDivider: View {
+struct SettingsCardDivider: View {
   @EnvironmentObject private var model: AppModel
 
   var body: some View {
@@ -413,7 +413,7 @@ private struct SettingsCardDivider: View {
   }
 }
 
-private struct SettingsCardStepperRow: View {
+struct SettingsCardStepperRow: View {
   @EnvironmentObject private var model: AppModel
   let icon: String
   let title: String
@@ -441,7 +441,7 @@ private struct SettingsCardStepperRow: View {
   }
 }
 
-private struct SettingsCardAutoDownloadIntervalRow: View {
+struct SettingsCardAutoDownloadIntervalRow: View {
   @EnvironmentObject private var model: AppModel
   @Binding var selection: PodcastAutoDownloadInterval
 
@@ -469,7 +469,7 @@ private struct SettingsCardAutoDownloadIntervalRow: View {
 /// Aktionszeile in einer Settings-Karte (Clear cache, Log out, Remove from library, …).
 /// `tint` färbt Symbol + Titel (z. B. `AppTheme.danger`), `isBusy` ersetzt das Endsymbol
 /// durch einen Spinner — damit sehen alle Aktionszeilen der App gleich aus.
-private struct SettingsCardActionRow: View {
+struct SettingsCardActionRow: View {
   @EnvironmentObject private var model: AppModel
   let icon: String
   let title: String
@@ -515,7 +515,7 @@ private struct SettingsCardActionRow: View {
 }
 
 /// Reine Anzeigezeile (Wert, Status) — gleiche Metrik wie Nav-/Aktionszeilen.
-private struct SettingsCardInfoRow: View {
+struct SettingsCardInfoRow: View {
   @EnvironmentObject private var model: AppModel
   let icon: String
   let title: String
@@ -566,6 +566,18 @@ private enum SettingsHubSection: String, CaseIterable, Identifiable, Hashable {
 
   var id: String { rawValue }
 
+  var title: String {
+    switch self {
+    case .appearance: String(localized: "Appearance")
+    case .playback: String(localized: "Playback")
+    case .downloads: String(localized: "Downloads")
+    case .account: String(localized: "Account")
+    case .stats: String(localized: "Stats")
+    case .server: String(localized: "Server")
+    case .debug: String(localized: "Debug")
+    }
+  }
+
   var icon: String {
     switch self {
     case .appearance: return "paintbrush.fill"
@@ -578,10 +590,10 @@ private enum SettingsHubSection: String, CaseIterable, Identifiable, Hashable {
     }
   }
 
-  static func stripOrder(isServerRoot: Bool, offlineHome: Bool) -> [SettingsHubSection] {
+  static func stripOrder(isServerRoot: Bool) -> [SettingsHubSection] {
     // Stats zuerst in der Leiste und zugleich Startseite (`hubSection`-Default).
-    var sections: [SettingsHubSection] = [.stats, .account, .appearance, .playback]
-    if !offlineHome { sections.append(.downloads) }
+    // Downloads auch offline: gerade dann will man sehen und aufräumen, was auf dem Gerät liegt.
+    var sections: [SettingsHubSection] = [.stats, .account, .appearance, .playback, .downloads]
     if isServerRoot { sections.append(.server) }
     sections.append(.debug)
     return sections
@@ -621,8 +633,7 @@ struct SettingsHubRootView: View {
 
   private var hubSectionIDs: [SettingsHubSection] {
     SettingsHubSection.stripOrder(
-      isServerRoot: model.isServerRoot,
-      offlineHome: model.offlineHomeUIActive
+      isServerRoot: model.isServerRoot && !model.offlineHomeUIActive
     )
   }
 
@@ -653,7 +664,7 @@ struct SettingsHubRootView: View {
         sections: sections,
         selection: $hubSection,
         icon: \.icon,
-        title: { $0.rawValue }
+        title: { $0.title }
       )
     } sectionBody: { section in
       settingsHubSectionBody(section)
@@ -704,10 +715,10 @@ struct SettingsHubRootView: View {
 
   private var coverCacheSizeLabel: String {
     guard model.coverImageCacheAccountDirectory() != nil else {
-      return "Cover art is cached after you sign in."
+      return String(localized: "Cover art is cached after you sign in.")
     }
     if coverCacheByteCount == 0 {
-      return "No cover cache in use."
+      return String(localized: "No cover cache in use.")
     }
     return ByteCountFormatter.string(fromByteCount: coverCacheByteCount, countStyle: .file)
   }
@@ -717,11 +728,12 @@ struct SettingsHubRootView: View {
     let total = model.downloadedItemIds.count
     let active = model.downloads.activeItemId != nil ? 1 : 0
     let queued = model.downloads.queuedItemIds.count
-    if total == 0, active == 0, queued == 0 { return nil }
+    let paused = model.pausedDownloads.count
     var parts: [String] = []
-    if total > 0 { parts.append("\(total) saved") }
+    if total > 0 { parts.append(String(localized: "\(total) downloaded")) }
     let inFlight = active + queued
-    if inFlight > 0 { parts.append("\(inFlight) pending") }
+    if inFlight > 0 { parts.append(String(localized: "\(inFlight) in progress")) }
+    if paused > 0 { parts.append(String(localized: "\(paused) paused")) }
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 
@@ -734,19 +746,30 @@ struct SettingsHubRootView: View {
       case .playback:
         SettingsPlaybackView()
       case .downloads:
-        ServerAdminSection(title: "Downloads") {
+        ServerAdminSection(title: String(localized: "Downloads")) {
           LazyVStack(spacing: AppTheme.Layout.withinSectionSpacing) {
             AbstandGroupedCard {
               SettingsCardToggleRow(
                 icon: "arrow.down.circle",
-                title: "Auto download on Wi‑Fi",
+                title: String(localized: "Auto download on Wi‑Fi"),
                 isOn: $model.smartDownloadOnWiFi
+              )
+            }
+            AbstandGroupedCard {
+              SettingsCardPickerRow(
+                icon: "text.line.first.and.arrowtriangle.forward",
+                title: String(localized: "Download upcoming titles"),
+                selection: Binding(
+                  get: { "\(model.preloadUpcomingCount)" },
+                  set: { model.preloadUpcomingCount = Int($0) ?? 0 }
+                ),
+                options: [("0", String(localized: "Off")), ("1", "1"), ("2", "2"), ("3", "3")]
               )
             }
             AbstandGroupedCard {
               SettingsCardToggleRow(
                 icon: "checkmark.circle",
-                title: "Remove download when finished",
+                title: String(localized: "Remove download when finished"),
                 isOn: $model.smartDownloadRemoveWhenFinished
               )
             }
@@ -756,7 +779,7 @@ struct SettingsHubRootView: View {
               AbstandGroupedCard {
                 ServerAdminNavRow(
                   icon: "list.bullet.below.rectangle",
-                  title: "Manage downloads",
+                  title: String(localized: "Manage downloads"),
                   subtitle: manageDownloadsSubtitle
                 )
               }
@@ -764,7 +787,7 @@ struct SettingsHubRootView: View {
             .buttonStyle(.plain)
           }
         }
-        ServerAdminSection(title: "Cache") {
+        ServerAdminSection(title: String(localized: "Cache")) {
           AbstandGroupedCard {
             Button {
               model.clearCoverImageCache()
@@ -772,7 +795,7 @@ struct SettingsHubRootView: View {
             } label: {
               SettingsCardActionRow(
                 icon: "photo.on.rectangle.angled",
-                title: "Clear cover cache",
+                title: String(localized: "Clear cover cache"),
                 subtitle: coverCacheSizeLabel,
                 trailingIcon: "trash",
                 isEnabled: model.coverImageCacheAccountDirectory() != nil
@@ -796,40 +819,40 @@ struct SettingsHubRootView: View {
 
   @ViewBuilder
   private var serverSettingsMenuSections: some View {
-    ServerAdminSection(title: "Users") {
+    ServerAdminSection(title: String(localized: "Users")) {
       NavigationLink {
         ServerUsersListView()
       } label: {
         AbstandGroupedCard {
-          ServerAdminNavRow(icon: "person.2.fill", title: "Users", subtitle: nil)
+          ServerAdminNavRow(icon: "person.2.fill", title: String(localized: "Users"), subtitle: nil)
         }
       }
       .buttonStyle(.plain)
     }
 
-    ServerAdminSection(title: "Libraries") {
+    ServerAdminSection(title: String(localized: "Libraries")) {
       NavigationLink {
         ServerLibrariesListView()
       } label: {
         AbstandGroupedCard {
-          ServerAdminNavRow(icon: "books.vertical.fill", title: "Libraries", subtitle: nil)
+          ServerAdminNavRow(icon: "books.vertical.fill", title: String(localized: "Libraries"), subtitle: nil)
         }
       }
       .buttonStyle(.plain)
     }
 
-    ServerAdminSection(title: "Tools") {
+    ServerAdminSection(title: String(localized: "Tools")) {
       NavigationLink {
         ServerM4BProgressView()
       } label: {
         AbstandGroupedCard {
           ServerAdminNavRow(
             icon: "hourglass",
-            title: "M4B Converter",
+            title: String(localized: "M4B Converter"),
             subtitle: {
               let activeCount = model.m4bEncodeJobs.filter(\.isActive).count
               guard activeCount > 0 else { return nil }
-              return "\(activeCount) running"
+              return String(localized: "\(activeCount) running")
             }()
           )
         }
@@ -878,7 +901,7 @@ struct SettingsStatsSectionView: View {
         }
       } else {
         ForEach(SettingsStatsCategory.allCases) { category in
-          ServerAdminSection(title: category.rawValue) {
+          ServerAdminSection(title: category.title) {
             statsCategoryLink(category)
           }
         }
@@ -889,13 +912,13 @@ struct SettingsStatsSectionView: View {
   private func statsCategoryLink(_ category: SettingsStatsCategory) -> some View {
     NavigationLink {
       category.detailView
-        .navigationTitle(category.rawValue)
+        .navigationTitle(category.title)
         .toolbarTitleDisplayMode(.inline)
     } label: {
       AbstandGroupedCard {
         ServerAdminNavRow(
           icon: category.icon,
-          title: category.rawValue,
+          title: category.title,
           subtitle: category.subtitle
         )
       }
@@ -924,13 +947,13 @@ private struct SettingsBookLibraryKindCard: View {
   var body: some View {
     AbstandGroupedCard {
       if model.sortedBookLibraries.isEmpty {
-        AbstandCardEmptyState(title: "No book libraries on this server.")
+        AbstandCardEmptyState(title: String(localized: "No book libraries on this server."))
       } else {
         SettingsCardPickerRow(
           icon: primaryIcon,
           title: primaryTitle,
           selection: selection,
-          options: [(id: AppModel.libraryPickerNoneTag, label: "None")]
+          options: [(id: AppModel.libraryPickerNoneTag, label: String(localized: "None"))]
             + model.sortedBookLibraries.map { (id: $0.id, label: $0.name) }
         )
         if !isNone {
@@ -955,6 +978,7 @@ private struct SettingsBookLibraryKindCard: View {
 struct SettingsAccountView: View {
   @EnvironmentObject private var model: AppModel
   @State private var showAddAccount = false
+  @State private var showReauth = false
   @State private var accountPendingLogout: ABSStoredAccount?
 
   private var booksLibraryPickerSelection: Binding<String> {
@@ -1005,7 +1029,7 @@ struct SettingsAccountView: View {
   }
 
   var body: some View {
-    ServerAdminSection(title: "Accounts") {
+    ServerAdminSection(title: String(localized: "Accounts")) {
       LazyVStack(spacing: AppTheme.Layout.withinSectionSpacing) {
         AbstandGroupedCard {
           VStack(spacing: 0) {
@@ -1019,7 +1043,8 @@ struct SettingsAccountView: View {
                   icon: model.isActiveStoredAccount(account)
                     ? "person.crop.circle.fill" : "person.crop.circle",
                   title: account.displayUsername,
-                  subtitle: account.displayServerHost,
+                  subtitle: model.isActiveStoredAccount(account) && model.isSessionExpired
+                    ? String(localized: "Session expired") : account.displayServerHost,
                   trailingIcon: model.isActiveStoredAccount(account) ? "checkmark.circle.fill" : nil,
                   trailingTint: model.appearanceAccentColor
                 )
@@ -1028,8 +1053,11 @@ struct SettingsAccountView: View {
               .buttonStyle(.plain)
               .disabled(model.isSwitchingAccount)
               .contextMenu {
-                Button("Log out", role: .destructive) {
-                  accountPendingLogout = account
+                // Aktiver Account: Abmelden nur über die „Log out“-Zeile weiter unten.
+                if !model.isActiveStoredAccount(account) {
+                  Button("Log out", role: .destructive) {
+                    accountPendingLogout = account
+                  }
                 }
               }
             }
@@ -1037,7 +1065,7 @@ struct SettingsAccountView: View {
             Button {
               showAddAccount = true
             } label: {
-              SettingsCardActionRow(icon: "plus.circle.fill", title: "Add account")
+              SettingsCardActionRow(icon: "plus.circle.fill", title: String(localized: "Add account"))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1062,9 +1090,9 @@ struct SettingsAccountView: View {
 
     // Audiobooks und eBooks gleichwertig: je eigene Sektion mit Primary (inkl. „None“ → Tab aus)
     // und eigenen Zusatzbibliotheken für den Bibliotheks-Picker des jeweiligen Tabs.
-    ServerAdminSection(title: "Audiobooks") {
+    ServerAdminSection(title: String(localized: "Audiobooks")) {
       SettingsBookLibraryKindCard(
-        primaryTitle: "Primary audiobook library",
+        primaryTitle: String(localized: "Primary audiobook library"),
         primaryIcon: "books.vertical.fill",
         libraryIcon: "books.vertical",
         selection: booksLibraryPickerSelection,
@@ -1074,9 +1102,9 @@ struct SettingsAccountView: View {
       )
     }
 
-    ServerAdminSection(title: "eBooks") {
+    ServerAdminSection(title: String(localized: "eBooks")) {
       SettingsBookLibraryKindCard(
-        primaryTitle: "Primary eBook library",
+        primaryTitle: String(localized: "Primary eBook library"),
         primaryIcon: "book.closed.fill",
         libraryIcon: "book.closed",
         selection: ebooksLibraryPickerSelection,
@@ -1086,30 +1114,30 @@ struct SettingsAccountView: View {
       )
     }
 
-    ServerAdminSection(title: "Account") {
+    ServerAdminSection(title: String(localized: "Account")) {
       LazyVStack(spacing: AppTheme.Layout.withinSectionSpacing) {
         HStack(spacing: AppTheme.Layout.withinSectionSpacing) {
           SettingsMetricCard(
             icon: "person.fill",
-            title: "Username",
+            title: String(localized: "Username"),
             value: model.sessionUsername
           )
           SettingsMetricCard(
             icon: "person.badge.key.fill",
-            title: "Account Type",
+            title: String(localized: "Account Type"),
             value: model.sessionAccountTypeLabel
           )
         }
 
         AbstandGroupedCard {
           if model.sortedPodcastLibraries.isEmpty {
-            AbstandCardEmptyState(title: "No podcast libraries on this server.")
+            AbstandCardEmptyState(title: String(localized: "No podcast libraries on this server."))
           } else {
             SettingsCardPickerRow(
               icon: "mic.fill",
-              title: "Primary podcasts library",
+              title: String(localized: "Primary podcasts library"),
               selection: podcastsLibraryPickerSelection,
-              options: [(id: AppModel.libraryPickerNoneTag, label: "None")]
+              options: [(id: AppModel.libraryPickerNoneTag, label: String(localized: "None"))]
                 + model.sortedPodcastLibraries.map { (id: $0.id, label: $0.name) }
             )
             if !model.podcastsLibraryPreferenceIsNone {
@@ -1129,6 +1157,21 @@ struct SettingsAccountView: View {
           }
         }
 
+        NavigationLink {
+          SettingsSecondAddressView()
+        } label: {
+          AbstandGroupedCard {
+            ServerAdminNavRow(
+              icon: "house",
+              title: String(localized: "Second address"),
+              subtitle: model.secondServerAddress.isEmpty
+                ? String(localized: "Used automatically when the main address can't be reached.")
+                : model.secondServerAddress
+            )
+          }
+        }
+        .buttonStyle(.plain)
+
         if !model.isSessionGuest {
           NavigationLink {
             SettingsChangePasswordView()
@@ -1136,10 +1179,10 @@ struct SettingsAccountView: View {
             AbstandGroupedCard {
               ServerAdminNavRow(
                 icon: "lock.rotation",
-                title: "Change Password",
+                title: String(localized: "Change password"),
                 subtitle: model.mayUseServerNetwork
                   ? nil
-                  : "Requires a server connection"
+                  : String(localized: "Requires a server connection")
               )
             }
           }
@@ -1150,11 +1193,29 @@ struct SettingsAccountView: View {
 
         AbstandGroupedCard {
           Button {
+            showReauth = true
+          } label: {
+            SettingsCardActionRow(
+              icon: "arrow.clockwise.circle",
+              title: String(localized: "Sign in again"),
+              subtitle: model.isSessionExpired ? String(localized: "Your session has expired") : nil
+            )
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .disabled(!model.mayUseServerNetwork)
+          .opacity(model.mayUseServerNetwork ? 1 : 0.45)
+          .sheet(isPresented: $showReauth) {
+            SessionReauthSheet()
+              .environmentObject(model)
+          }
+          SettingsCardDivider()
+          Button {
             model.logout()
           } label: {
             SettingsCardActionRow(
               icon: "rectangle.portrait.and.arrow.right",
-              title: "Log out",
+              title: String(localized: "Log out"),
               tint: AppTheme.danger
             )
             .contentShape(Rectangle())
@@ -1164,12 +1225,12 @@ struct SettingsAccountView: View {
       }
     }
 
-    ServerAdminSection(title: "Support") {
+    ServerAdminSection(title: String(localized: "Support")) {
       NavigationLink {
         SettingsTipView()
       } label: {
         AbstandGroupedCard {
-          ServerAdminNavRow(icon: "heart", title: "Tip", subtitle: nil)
+          ServerAdminNavRow(icon: "heart", title: String(localized: "Tip"), subtitle: nil)
         }
       }
       .buttonStyle(.plain)
@@ -1231,8 +1292,8 @@ struct TipOptionsCard: View {
         AbstandLoadingSpinner(controlSize: .regular, verticalPadding: AppTheme.Layout.rowVerticalPadding)
       } else {
         AbstandCardEmptyState(
-          title: "Tips are unavailable right now.",
-          message: "Check your connection and try again."
+          title: String(localized: "Tips are unavailable right now."),
+          message: String(localized: "Check your connection and try again.")
         )
         Button("Retry") {
           Task { await store.loadOffersIfNeeded() }
@@ -1265,12 +1326,12 @@ struct TipOptionsCard: View {
       case .completed:
         showsThanks = true
       case .pending:
-        pendingMessage = "Your tip is waiting for approval."
+        pendingMessage = String(localized: "Your tip is waiting for approval.")
       case .cancelled:
         break
       }
     } catch {
-      pendingMessage = "The purchase could not be completed. \(error.localizedDescription)"
+      pendingMessage = String(localized: "The purchase could not be completed. \(error.localizedDescription)")
     }
   }
 }
@@ -1281,7 +1342,7 @@ struct SettingsTipView: View {
   var body: some View {
     ServerAdminScrollScreen {
       LazyVStack(alignment: .leading, spacing: AppTheme.Layout.sectionSpacing) {
-        ServerAdminSection(title: "Leave a tip") {
+        ServerAdminSection(title: String(localized: "Leave a tip")) {
           TipOptionsCard()
           Text("abstand is a hobby project. Tips are voluntary and don't unlock anything.")
             .font(.caption)
@@ -1309,14 +1370,14 @@ struct SettingsChangePasswordView: View {
 
   var body: some View {
     ServerAdminScrollScreen {
-      ServerAdminSection(title: "Password") {
+      ServerAdminSection(title: String(localized: "Password")) {
         LazyVStack(alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
           AbstandGroupedCard {
             VStack(alignment: .leading, spacing: 0) {
               // Reihenfolge für System-AutoFill: Current → Username → New → Confirm.
               SettingsCardSecureFieldRow(
                 icon: "lock.fill",
-                title: "Current password",
+                title: String(localized: "Current password"),
                 text: $currentPassword,
                 textContentType: .password
               )
@@ -1327,17 +1388,17 @@ struct SettingsChangePasswordView: View {
               SettingsCardDivider()
               SettingsCardSecureFieldRow(
                 icon: "lock.open.fill",
-                title: "New password",
+                title: String(localized: "New password"),
                 text: $newPassword,
-                placeholder: model.isServerRoot ? "Optional" : "Required",
+                placeholder: model.isServerRoot ? String(localized: "Optional") : String(localized: "Required"),
                 textContentType: .newPassword
               )
               SettingsCardDivider()
               SettingsCardSecureFieldRow(
                 icon: "lock.fill",
-                title: "Confirm password",
+                title: String(localized: "Confirm password"),
                 text: $confirmPassword,
-                placeholder: model.isServerRoot ? "Optional" : "Required",
+                placeholder: model.isServerRoot ? String(localized: "Optional") : String(localized: "Required"),
                 textContentType: .newPassword
               )
             }
@@ -1367,13 +1428,16 @@ struct SettingsChangePasswordView: View {
         }
       }
     }
-    .navigationTitle("Change Password")
+    .navigationTitle("Change password")
     .toolbarTitleDisplayMode(.inline)
     .tint(model.appearanceAccentColor)
   }
 
   private var submitEnabled: Bool {
-    !busy && model.mayUseServerNetwork
+    guard !busy, model.mayUseServerNetwork else { return false }
+    // Root darf ein leeres Passwort haben (alt wie neu) — ganz ohne Eingabe gibt es nichts zu speichern.
+    if model.isServerRoot { return !(currentPassword + newPassword + confirmPassword).isEmpty }
+    return !currentPassword.isEmpty && !newPassword.isEmpty && !confirmPassword.isEmpty
   }
 
   private func submit() async {
@@ -1390,7 +1454,7 @@ struct SettingsChangePasswordView: View {
       return
     }
     statusIsError = false
-    statusMessage = "Password updated."
+    statusMessage = String(localized: "Password updated.")
     currentPassword = ""
     newPassword = ""
     confirmPassword = ""
@@ -1416,37 +1480,71 @@ private struct SettingsPlaybackContent: View {
   @EnvironmentObject private var model: AppModel
 
   var body: some View {
-    ServerAdminSection(title: "Playback") {
+    ServerAdminSection(title: String(localized: "Playback")) {
       LazyVStack(spacing: AppTheme.Layout.withinSectionSpacing) {
         AbstandGroupedCard {
           SettingsSkipSecondsPickerRow(
-            title: "Skip back",
+            title: String(localized: "Skip back"),
             backward: true,
             seconds: $player.skipBackwardSeconds
           )
         }
         AbstandGroupedCard {
           SettingsSkipSecondsPickerRow(
-            title: "Skip forward",
+            title: String(localized: "Skip forward"),
             backward: false,
             seconds: $player.skipForwardSeconds
           )
         }
         AbstandGroupedCard {
           SettingsCardToggleRow(
+            icon: "gobackward",
+            title: String(localized: "Rewind after pause"),
+            subtitle: String(localized: "Goes back a few seconds, more after a longer break."),
+            isOn: $player.rewindAfterPause
+          )
+        }
+        AbstandGroupedCard {
+          SettingsCardToggleRow(
+            icon: "waveform",
+            title: String(localized: "Even out volume"),
+            subtitle: String(localized: "Raises quiet passages and limits loud ones."),
+            isOn: $player.evenOutVolume
+          )
+        }
+        AbstandGroupedCard {
+          SettingsCardToggleRow(
             icon: "play.circle",
-            title: "Open player when start playing",
+            title: String(localized: "Open player when start playing"),
             isOn: $model.openPlayerWhenStartPlaying
           )
         }
+        AbstandGroupedCard {
+          SettingsCardToggleRow(
+            icon: "books.vertical",
+            title: String(localized: "Continue with next in series"),
+            isOn: $model.continueWithNextInSeries
+          )
+        }
+        AbstandGroupedCard {
+          SettingsCardToggleRow(
+            icon: "antenna.radiowaves.left.and.right",
+            title: String(localized: "Continue with next episode"),
+            isOn: $model.continueWithNextEpisode
+          )
+        }
+        AbstandGroupedCard {
+          SettingsCastToggleRow(cast: player.cast)
+        }
       }
     }
-    ServerAdminSection(title: "Teleprompter") {
+    SettingsSleepTimerSection(automation: model.sleepAutomation)
+    ServerAdminSection(title: String(localized: "Teleprompter")) {
       LazyVStack(spacing: AppTheme.Layout.withinSectionSpacing) {
         AbstandGroupedCard {
           SettingsCardPickerRow(
             icon: "translate",
-            title: "Translation language",
+            title: String(localized: "Translation language"),
             selection: $model.translationTargetLanguageCode,
             options: TranslationTargetLanguage.pickerOptions()
           )
@@ -1455,10 +1553,21 @@ private struct SettingsPlaybackContent: View {
           // `subtitle` der vereinheitlichten Zeile statt eigenem Text-Block darunter.
           SettingsCardToggleRow(
             icon: "text.bubble",
-            title: "Prepare transcripts in background",
+            title: String(localized: "Prepare transcripts in background"),
             subtitle: teleprompterPrefetchSubtitle,
             isOn: $model.readAlongPrefetchEnabled
           )
+        }
+        if model.readAlongPrefetchEnabled, model.canUploadToLibrary {
+          AbstandGroupedCard {
+            SettingsCardToggleRow(
+              icon: "captions.bubble",
+              title: String(localized: "Save transcripts on the server"),
+              subtitle: String(
+                localized: "Puts a subtitle file next to the audiobook, so your other devices don't have to prepare it again."),
+              isOn: $model.shareTranscriptsEnabled
+            )
+          }
         }
       }
     }
@@ -1475,9 +1584,9 @@ private struct SettingsPlaybackContent: View {
       let progress = String(
         format: String(localized: "%d of %d tracks", comment: "Teleprompter prefetch state"), done, total)
       if let title = prefetcher.currentJobTitle {
-        return "Preparing \(title) · \(progress)"
+        return String(localized: "Preparing \(title) · \(progress)")
       }
-      return "Preparing… \(progress)"
+      return String(localized: "Preparing… \(progress)")
     }
     return String(
       localized: "Downloaded titles are up to date. More is prepared overnight while charging.",
@@ -1493,7 +1602,7 @@ struct SettingsAppearanceView: View {
   var body: some View {
     let _ = model.appearanceThemeRevision
     LazyVStack(alignment: .leading, spacing: AppTheme.Layout.sectionSpacing) {
-      ServerAdminSection(title: "Theme") {
+      ServerAdminSection(title: String(localized: "Theme")) {
         LazyVStack(spacing: AppTheme.Layout.withinSectionSpacing) {
           AbstandGroupedCard {
             SettingsCardAppearanceModeRow(selection: $model.appearanceMode)
@@ -1501,7 +1610,7 @@ struct SettingsAppearanceView: View {
           AbstandGroupedCard {
             SettingsCardColorPickerRow(
               icon: "paintpalette.fill",
-              title: "Accent color"
+              title: String(localized: "Accent color")
             )
           }
           AbstandGroupedCard {
@@ -1510,7 +1619,7 @@ struct SettingsAppearanceView: View {
             } label: {
               SettingsCardActionRow(
                 icon: "arrow.counterclockwise",
-                title: "Reset to default",
+                title: String(localized: "Reset to default"),
                 isEnabled: !model.appearanceAccentMatchesDefault
               )
             }
@@ -1519,12 +1628,12 @@ struct SettingsAppearanceView: View {
           }
         }
       }
-      ServerAdminSection(title: "Views") {
+      ServerAdminSection(title: String(localized: "Views")) {
         LazyVStack(spacing: AppTheme.Layout.withinSectionSpacing) {
           AbstandGroupedCard {
             SettingsCardPickerRow(
               icon: "books.vertical.fill",
-              title: "Book",
+              title: String(localized: "Book cards"),
               selection: Binding(
                 get: { model.libraryBookCardStyle.rawValue },
                 set: { raw in
@@ -1539,7 +1648,7 @@ struct SettingsAppearanceView: View {
           AbstandGroupedCard {
             SettingsCardPickerRow(
               icon: "mic.fill",
-              title: "Podcast episode cards",
+              title: String(localized: "Podcast episode cards"),
               selection: Binding(
                 get: { model.libraryPodcastCardStyle.rawValue },
                 set: { raw in
@@ -1557,8 +1666,8 @@ struct SettingsAppearanceView: View {
             AbstandGroupedCard {
               ServerAdminNavRow(
                 icon: "house.fill",
-                title: "Home",
-                subtitle: "Show or hide shelves under Dashboard"
+                title: String(localized: "Home"),
+                subtitle: String(localized: "Show or hide shelves under Dashboard")
               )
             }
           }
@@ -1579,7 +1688,7 @@ struct SettingsAppearanceHomeView: View {
   var body: some View {
     ServerAdminScrollScreen {
       LazyVStack(alignment: .leading, spacing: AppTheme.Layout.sectionSpacing) {
-        ServerAdminSection(title: "Home") {
+        ServerAdminSection(title: String(localized: "Home")) {
           // Kein nested List — Skill: LazyVStack im Parent-ScrollView, sonst wird die letzte Card abgeschnitten.
           LazyVStack(spacing: AppTheme.Layout.withinSectionSpacing) {
             ForEach(model.startSettingsCategoryList, id: \.category) { row in
@@ -1713,7 +1822,7 @@ struct ServerUsersListView: View {
       } else {
         ServerAdminScrollScreen {
           LazyVStack(alignment: .leading, spacing: AppTheme.Layout.sectionSpacing) {
-            ServerAdminSection(title: "Users") {
+            ServerAdminSection(title: String(localized: "Users")) {
               LazyVStack(spacing: AppTheme.Layout.stackSpacing) {
                 ForEach(users) { user in
                   NavigationLink {
@@ -1868,17 +1977,17 @@ struct ServerUserDetailView: View {
     ) {
       ServerAdminMetricTile(
         value: "\(inProgressCount)",
-        label: "In Progress",
+        label: String(localized: "In Progress"),
         valueColor: model.appearanceAccentColor
       )
       ServerAdminMetricTile(
         value: "\(finishedCount)",
-        label: "Finished",
+        label: String(localized: "Finished"),
         valueColor: AppTheme.success
       )
       ServerAdminMetricTile(
         value: "\(progressRows.count)",
-        label: "Total",
+        label: String(localized: "Total"),
         valueColor: model.appearancePalette.textPrimary
       )
     }
@@ -1892,7 +2001,7 @@ struct ServerUserDetailView: View {
         HStack {
           Image(systemName: "clock.arrow.circlepath")
             .foregroundStyle(model.appearanceAccentColor)
-          Text("Recent Sessions")
+          Text("Recent sessions")
             .fontWeight(.medium)
             .foregroundStyle(model.appearancePalette.textPrimary)
           Spacer()
@@ -1908,7 +2017,7 @@ struct ServerUserDetailView: View {
   @ViewBuilder
   private var libraryProgressSection: some View {
     if !progressRows.isEmpty {
-      ServerAdminSection(title: "Library Progress") {
+      ServerAdminSection(title: String(localized: "Library Progress")) {
         ForEach(progressRows) { row in
           BookRowCard(
             book: row.asBookStub(),
@@ -1979,7 +2088,7 @@ struct ServerUserListeningSessionsView: View {
       }
     }
     .background(model.appearancePalette.background.ignoresSafeArea())
-    .navigationTitle("Recent Sessions")
+    .navigationTitle("Recent sessions")
     .toolbarTitleDisplayMode(.inline)
     .tint(model.appearanceAccentColor)
     .task { await reload() }
@@ -2025,7 +2134,7 @@ struct ServerLibrariesListView: View {
                 .font(.caption)
                 .foregroundStyle(model.appearancePalette.textSecondary)
             }
-            ServerAdminSection(title: "Libraries") {
+            ServerAdminSection(title: String(localized: "Libraries")) {
               LazyVStack(spacing: AppTheme.Layout.stackSpacing) {
                 ForEach(sortedLibraries) { lib in
                   NavigationLink {
@@ -2072,7 +2181,7 @@ struct ServerLibrariesListView: View {
     defer { scanningId = nil }
     do {
       try await model.scanServerLibrary(libraryId: lib.id)
-      scanMessage = "Scan started for \(lib.name)."
+      scanMessage = String(localized: "Scan started for \(lib.name).")
     } catch {
       scanMessage = error.localizedDescription
     }
@@ -2093,15 +2202,15 @@ private struct ServerLibraryListRow: View {
 
   private var subtitle: String {
     if let stats {
-      let itemsLabel = library.isPodcastLibrary ? "Shows" : "Items"
-      let tracksLabel = library.isPodcastLibrary ? "Audio files" : "Audio tracks"
+      let itemsLabel = library.isPodcastLibrary ? String(localized: "Shows") : String(localized: "Items")
+      let tracksLabel = library.isPodcastLibrary ? String(localized: "Audio files") : String(localized: "Audio tracks")
       let duration = formatPlaybackDurationShortHuman(stats.totalDuration)
       return "\(stats.totalItems) \(itemsLabel) · \(duration) · \(stats.numAudioTrack) \(tracksLabel)"
     }
     if statsFailed {
-      return library.mediaType?.capitalized ?? "Library"
+      return library.mediaType?.capitalized ?? String(localized: "Library")
     }
-    return library.mediaType?.capitalized ?? "Library"
+    return library.mediaType?.capitalized ?? String(localized: "Library")
   }
 
   var body: some View {
@@ -2169,7 +2278,7 @@ struct ServerLibraryDetailView: View {
           AbstandInlineNotice(text: loadError, isError: true)
         } else {
           if let stats {
-            ServerAdminSection(title: "Overview") {
+            ServerAdminSection(title: String(localized: "Overview")) {
               overviewGrid(stats)
             }
             topGenresSection(stats)
@@ -2202,14 +2311,14 @@ struct ServerLibraryDetailView: View {
   }
 
   private func overviewGrid(_ stats: ABSLibraryStatsResponse) -> some View {
-    let itemsLabel = isPodcast ? "Shows" : "Items"
-    let tracksLabel = isPodcast ? "Audio files" : "Audio tracks"
+    let itemsLabel = isPodcast ? String(localized: "Shows") : String(localized: "Items")
+    let tracksLabel = isPodcast ? String(localized: "Audio files") : String(localized: "Audio tracks")
     let items: [(String, String)] = [
       (itemsLabel, "\(stats.totalItems)"),
-      ("Authors", "\(stats.totalAuthors)"),
-      ("Genres", "\(stats.totalGenres)"),
-      ("Duration", formatPlaybackDurationShortHuman(stats.totalDuration)),
-      ("Size", ByteCountFormatter.string(fromByteCount: stats.totalSize, countStyle: .file)),
+      (String(localized: "Authors"), "\(stats.totalAuthors)"),
+      (String(localized: "Genres"), "\(stats.totalGenres)"),
+      (String(localized: "Duration"), formatPlaybackDurationShortHuman(stats.totalDuration)),
+      (String(localized: "Size"), ByteCountFormatter.string(fromByteCount: stats.totalSize, countStyle: .file)),
       (tracksLabel, "\(stats.numAudioTrack)"),
     ]
     return LazyVGrid(
@@ -2226,7 +2335,7 @@ struct ServerLibraryDetailView: View {
   private func topGenresSection(_ stats: ABSLibraryStatsResponse) -> some View {
     let top = Array(stats.genresWithCount.sorted { $0.count > $1.count }.prefix(8))
     if !top.isEmpty {
-      ServerAdminSection(title: "Top Genres") {
+      ServerAdminSection(title: String(localized: "Top Genres")) {
         AbstandGroupedCard {
           VStack(spacing: 0) {
             ForEach(Array(top.enumerated()), id: \.element.genre) { index, row in
@@ -2252,7 +2361,7 @@ struct ServerLibraryDetailView: View {
   private func topAuthorsSection(_ stats: ABSLibraryStatsResponse) -> some View {
     let top = Array(stats.authorsWithCount.sorted { $0.count > $1.count }.prefix(8))
     if !top.isEmpty {
-      ServerAdminSection(title: "Top Authors") {
+      ServerAdminSection(title: String(localized: "Top Authors")) {
         AbstandGroupedCard {
           VStack(spacing: 0) {
             ForEach(Array(top.enumerated()), id: \.element.id) { index, row in
@@ -2279,13 +2388,13 @@ struct ServerLibraryDetailView: View {
   private func longestItemsSection(_ stats: ABSLibraryStatsResponse) -> some View {
     let top = Array(stats.longestItems.prefix(5))
     if !top.isEmpty {
-      ServerAdminSection(title: "Longest Items") {
+      ServerAdminSection(title: String(localized: "Longest Items")) {
         AbstandGroupedCard {
           VStack(spacing: 0) {
             ForEach(Array(top.enumerated()), id: \.element.id) { index, row in
               if index > 0 { SettingsCardDivider() }
               HStack {
-                Text(row.title.isEmpty ? "Untitled" : row.title)
+                Text(row.title.isEmpty ? String(localized: "Untitled") : row.title)
                   .font(.body)
                   .foregroundStyle(model.appearancePalette.textPrimary)
                   .lineLimit(2)
@@ -2306,13 +2415,13 @@ struct ServerLibraryDetailView: View {
   private func largestItemsSection(_ stats: ABSLibraryStatsResponse) -> some View {
     let top = Array(stats.largestItems.prefix(5))
     if !top.isEmpty {
-      ServerAdminSection(title: "Largest Items") {
+      ServerAdminSection(title: String(localized: "Largest Items")) {
         AbstandGroupedCard {
           VStack(spacing: 0) {
             ForEach(Array(top.enumerated()), id: \.element.id) { index, row in
               if index > 0 { SettingsCardDivider() }
               HStack {
-                Text(row.title.isEmpty ? "Untitled" : row.title)
+                Text(row.title.isEmpty ? String(localized: "Untitled") : row.title)
                   .font(.body)
                   .foregroundStyle(model.appearancePalette.textPrimary)
                   .lineLimit(2)
@@ -2336,21 +2445,21 @@ struct ServerLibraryDetailView: View {
     let issues = detail?.issues
     let hasMeta = !folders.isEmpty || (provider?.isEmpty == false) || issues != nil
     if hasMeta {
-      ServerAdminSection(title: "Library Info") {
+      ServerAdminSection(title: String(localized: "Library Info")) {
         AbstandGroupedCard {
           VStack(spacing: 0) {
             if let issues {
-              metaRow(title: "Issues", value: "\(issues)")
+              metaRow(title: String(localized: "Issues"), value: "\(issues)")
             }
             if let provider, !provider.isEmpty {
               if issues != nil { SettingsCardDivider() }
-              metaRow(title: "Provider", value: provider)
+              metaRow(title: String(localized: "Provider"), value: provider)
             }
             ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
               if index > 0 || issues != nil || (provider?.isEmpty == false) {
                 SettingsCardDivider()
               }
-              metaRow(title: "Folder", value: folder.fullPath)
+              metaRow(title: String(localized: "Folder"), value: folder.fullPath)
             }
           }
         }
@@ -2376,13 +2485,13 @@ struct ServerLibraryDetailView: View {
   private var episodeDownloadsSection: some View {
     let rows = episodeDownloads?.allRows ?? []
     if !rows.isEmpty {
-      ServerAdminSection(title: "Episode Downloads") {
+      ServerAdminSection(title: String(localized: "Episode Downloads")) {
         AbstandGroupedCard {
           VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
               if index > 0 { SettingsCardDivider() }
               VStack(alignment: .leading, spacing: AppTheme.Layout.hairlineSpacing) {
-                Text(row.episodeDisplayTitle ?? "Episode")
+                Text(row.episodeDisplayTitle ?? String(localized: "Episode"))
                   .font(.body.weight(.medium))
                   .foregroundStyle(model.appearancePalette.textPrimary)
                   .lineLimit(2)
@@ -2408,16 +2517,16 @@ struct ServerLibraryDetailView: View {
   }
 
   private func episodeDownloadStatus(_ row: ABSPodcastEpisodeDownload) -> String {
-    if row.failed == true { return "Failed" }
-    if row.isFinished == true { return "Finished" }
-    if episodeDownloads?.currentDownload?.id == row.id { return "Downloading" }
-    return "Queued"
+    if row.failed == true { return String(localized: "Failed") }
+    if row.isFinished == true { return String(localized: "Finished") }
+    if episodeDownloads?.currentDownload?.id == row.id { return String(localized: "Downloading") }
+    return String(localized: "Queued")
   }
 
   private func scanLibrary() async {
     do {
       try await model.scanServerLibrary(libraryId: library.id)
-      scanMessage = "Scan started."
+      scanMessage = String(localized: "Scan started.")
       loadError = nil
     } catch {
       scanMessage = nil
@@ -2494,15 +2603,15 @@ private struct ServerM4BProgressContent: View {
           AbstandInlineNotice(text: purgeMessage)
         }
 
-        ServerAdminSection(title: "Media Cache") {
+        ServerAdminSection(title: String(localized: "Media Cache")) {
           Button {
             confirmPurgeCache = true
           } label: {
             AbstandGroupedCard {
               SettingsCardActionRow(
                 icon: "trash",
-                title: "Delete media cache",
-                subtitle: "Clears /metadata/cache/items (originals after M4B merge).",
+                title: String(localized: "Delete media cache"),
+                subtitle: String(localized: "Clears /metadata/cache/items (originals after M4B merge)."),
                 tint: AppTheme.danger,
                 isEnabled: model.isNetworkReachable && !purgeBusy,
                 isBusy: purgeBusy
@@ -2514,12 +2623,12 @@ private struct ServerM4BProgressContent: View {
           .disabled(purgeBusy || !model.isNetworkReachable)
         }
 
-        ServerAdminSection(title: "Conversions") {
+        ServerAdminSection(title: String(localized: "Conversions")) {
           if activeJobs.isEmpty && recentJobs.isEmpty {
             AbstandGroupedCard {
               AbstandCardEmptyState(
-                title: "No conversions yet.",
-                message: "Start one from a book’s More menu."
+                title: String(localized: "No conversions yet."),
+                message: String(localized: "Start one from a book’s More menu.")
               )
             }
           } else {
@@ -2576,7 +2685,7 @@ private struct ServerM4BProgressContent: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(jobStatusColor(job))
             .monospacedDigit()
-          if !job.isActive, let message = job.message, !message.isEmpty, message != "Done" {
+          if !job.isActive, let message = job.message, !message.isEmpty, message != String(localized: "Done") {
             Text(message)
               .font(.caption2)
               .foregroundStyle(model.appearancePalette.textSecondary)
@@ -2599,12 +2708,12 @@ private struct ServerM4BProgressContent: View {
     switch job.status {
     case .running:
       if let pct = progressStore.percentLabel(for: job.id) {
-        return "Converting \(pct)"
+        return String(localized: "Converting \(pct)")
       }
-      return "Converting…"
-    case .finished: return "Finished"
-    case .failed: return "Failed"
-    case .cancelled: return "Cancelled"
+      return String(localized: "Converting…")
+    case .finished: return String(localized: "Finished")
+    case .failed: return String(localized: "Failed")
+    case .cancelled: return String(localized: "Cancelled")
     }
   }
 
@@ -2621,7 +2730,7 @@ private struct ServerM4BProgressContent: View {
     defer { purgeBusy = false }
     await model.purgeServerItemsMediaCache()
     if model.errorMessage == nil {
-      purgeMessage = "Media cache purged."
+      purgeMessage = String(localized: "Media cache purged.")
     }
   }
 }
@@ -2680,6 +2789,13 @@ private enum ServerAdminPodcastShowTab: String, CaseIterable, Identifiable {
   case settings = "Settings"
 
   var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .feed: String(localized: "Feed")
+    case .settings: String(localized: "Settings")
+    }
+  }
 }
 
 struct ServerAdminPodcastShowView: View {
@@ -2698,7 +2814,7 @@ struct ServerAdminPodcastShowView: View {
     VStack(alignment: .leading, spacing: 0) {
       Picker("Section", selection: $selectedTab) {
         ForEach(ServerAdminPodcastShowTab.allCases) { tab in
-          Text(tab.rawValue).tag(tab)
+          Text(tab.title).tag(tab)
         }
       }
       .pickerStyle(.segmented)
@@ -2771,7 +2887,7 @@ struct ServerAdminPodcastShowView: View {
     } message: {
       if let item = removeConfirmation {
         Text(
-          "\"\(item.title)\" will be deleted on the server. Local downloads for this show will be removed."
+          String(localized: "\"\(item.title)\" will be deleted on the server. Local downloads for this show will be removed.")
         )
       }
     }
@@ -2827,7 +2943,7 @@ private struct ServerAdminPodcastRssSection: View {
         if loading, drafts.isEmpty, libraryOnly.isEmpty, unavailable == nil {
           AbstandLoadingSpinner(verticalPadding: AppTheme.Layout.emptyStateVerticalPadding)
         } else if drafts.isEmpty, libraryOnly.isEmpty, unavailable == nil {
-          AbstandSectionEmptyState(text: "No episodes found in the feed.", isStandalone: true)
+          AbstandSectionEmptyState(text: String(localized: "No episodes found in the feed."), isStandalone: true)
         } else {
           ForEach(drafts) { draft in
             PodcastRssFeedDraftRow(
@@ -2837,7 +2953,7 @@ private struct ServerAdminPodcastRssSection: View {
             )
           }
           if !libraryOnly.isEmpty {
-            TabContentSectionTitle(title: "In library only")
+            TabContentSectionTitle(title: String(localized: "In library only"))
               .padding(.top, AppTheme.Layout.withinSectionSpacing)
             ForEach(libraryOnly, id: \.progressLookupKey) { episode in
               ServerAdminPodcastLibraryEpisodeRow(showId: showId, episode: episode)
@@ -2911,7 +3027,7 @@ private struct ServerAdminPodcastLibraryEpisodeRow: View {
               .truncationMode(.tail)
               .minimumScaleFactor(0.85)
               .fixedSize(horizontal: false, vertical: true)
-            LibraryRowCollapsedMetaLine(label: "Show", value: showTitle)
+            LibraryRowCollapsedMetaLine(label: String(localized: "Show"), value: showTitle)
             Spacer(minLength: 0)
             HStack(spacing: AppTheme.Layout.inlineSpacing) {
               Text(publishedCaption)
@@ -2928,7 +3044,7 @@ private struct ServerAdminPodcastLibraryEpisodeRow: View {
               .buttonStyle(.plain)
               .frame(minWidth: AppTheme.Layout.metaValueColumnMinWidth, alignment: .trailing)
               .disabled(!model.isNetworkReachable)
-              .accessibilityLabel("Delete episode from library")
+              .accessibilityLabel("Remove episode from library")
             }
           }
           .padding(.trailing, AppTheme.Layout.tightSpacing)
@@ -2936,13 +3052,13 @@ private struct ServerAdminPodcastLibraryEpisodeRow: View {
       }
     }
     .abstandThemeRefresh()
-    .alert("Delete episode?", isPresented: $deleteConfirmation) {
-      Button("Delete", role: .destructive) {
+    .alert("Remove episode?", isPresented: $deleteConfirmation) {
+      Button("Remove", role: .destructive) {
         Task { await model.deletePodcastEpisodeFromLibrary(showLibraryItemId: showId, episode: episode) }
       }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("\"\(episode.episodeTitle)\" will be removed from the server library.")
+      Text(PodcastEpisodeRemovalText.message(for: episode.episodeTitle))
     }
   }
 }
@@ -3004,7 +3120,7 @@ struct PodcastShowAutoDownloadSettingsContent: View {
           VStack(alignment: .leading, spacing: 0) {
             SettingsCardToggleRow(
               icon: "arrow.down.circle",
-              title: "Download new episodes automatically",
+              title: String(localized: "Download new episodes automatically"),
               isOn: autoDownloadBinding
             )
             .disabled(controlsDisabled)
@@ -3018,7 +3134,7 @@ struct PodcastShowAutoDownloadSettingsContent: View {
             SettingsCardDivider()
             SettingsCardStepperRow(
               icon: "tray.full",
-              title: "Max. episodes to keep",
+              title: String(localized: "Max. episodes to keep"),
               valueLabel: PodcastAutoDownloadLimitInfo.episodesToKeepLabel(
                 model.podcastMaxEpisodesToKeep),
               value: episodesToKeepBinding,
@@ -3029,7 +3145,7 @@ struct PodcastShowAutoDownloadSettingsContent: View {
             SettingsCardDivider()
             SettingsCardStepperRow(
               icon: "plus.rectangle.on.rectangle",
-              title: "Max. new episodes per check",
+              title: String(localized: "Max. new episodes per check"),
               valueLabel: PodcastAutoDownloadLimitInfo.newEpisodesPerCheckLabel(
                 model.podcastMaxNewEpisodesToDownload),
               value: newEpisodesPerCheckBinding,
@@ -3051,11 +3167,11 @@ struct PodcastShowAutoDownloadSettingsContent: View {
 
 private enum PodcastAutoDownloadLimitInfo {
   static func episodesToKeepLabel(_ value: Int) -> String {
-    value == 0 ? "All episodes" : "\(value)"
+    value == 0 ? String(localized: "All episodes") : "\(value)"
   }
 
   static func newEpisodesPerCheckLabel(_ value: Int) -> String {
-    value == 0 ? "No limit" : "\(value)"
+    value == 0 ? String(localized: "No limit") : "\(value)"
   }
 }
 
@@ -3072,13 +3188,13 @@ private enum PodcastShowTranscriptionLanguage: String, CaseIterable, Identifiabl
 
   var title: String {
     switch self {
-    case .automatic: return "Automatic"
-    case .german: return "German"
-    case .english: return "English"
-    case .french: return "French"
-    case .spanish: return "Spanish"
-    case .italian: return "Italian"
-    case .dutch: return "Dutch"
+    case .automatic: return String(localized: "Automatic")
+    case .german: return String(localized: "German")
+    case .english: return String(localized: "English")
+    case .french: return String(localized: "French")
+    case .spanish: return String(localized: "Spanish")
+    case .italian: return String(localized: "Italian")
+    case .dutch: return String(localized: "Dutch")
     }
   }
 }
@@ -3105,7 +3221,7 @@ private struct PodcastShowTranscriptionLanguageSettingsContent: View {
         } else {
           SettingsCardPickerRow(
             icon: "captions.bubble",
-            title: "Language",
+            title: String(localized: "Language"),
             selection: selection,
             options: PodcastShowTranscriptionLanguage.allCases.map {
               (id: $0.rawValue, label: $0.title)
@@ -3132,11 +3248,11 @@ private struct ServerAdminPodcastSettingsSection: View {
   var body: some View {
     ServerAdminScrollScreen {
       LazyVStack(alignment: .leading, spacing: AppTheme.Layout.sectionSpacing) {
-        ServerAdminSection(title: "Language") {
+        ServerAdminSection(title: String(localized: "Language")) {
           PodcastShowTranscriptionLanguageSettingsContent(showId: showId)
         }
 
-        ServerAdminSection(title: "Auto download") {
+        ServerAdminSection(title: String(localized: "Auto download")) {
           PodcastShowAutoDownloadSettingsContent(showId: showId)
         }
 
@@ -3147,7 +3263,7 @@ private struct ServerAdminPodcastSettingsSection: View {
             } label: {
               SettingsCardActionRow(
                 icon: "arrow.clockwise.circle",
-                title: "Check & download new episodes",
+                title: String(localized: "Check & download new episodes"),
                 isEnabled: model.isNetworkReachable
                   && model.podcastCheckNewInProgressShowId != showId,
                 isBusy: model.podcastCheckNewInProgressShowId == showId
@@ -3165,7 +3281,7 @@ private struct ServerAdminPodcastSettingsSection: View {
           } label: {
             SettingsCardActionRow(
               icon: "minus.circle",
-              title: "Remove from library",
+              title: String(localized: "Remove from library"),
               tint: AppTheme.danger,
               isEnabled: model.isNetworkReachable
             )
@@ -3200,6 +3316,7 @@ private struct SettingsDownloadsManageView: View {
     ServerAdminScrollScreen {
       LazyVStack(alignment: .leading, spacing: AppTheme.Layout.sectionSpacing) {
         activeSection
+        pausedSection
         savedSection
       }
     }
@@ -3235,7 +3352,7 @@ private struct SettingsDownloadsManageView: View {
     let activeId = model.downloads.activeItemId
     let queued = model.downloads.queuedItemIds
     if activeId != nil || !queued.isEmpty {
-      ServerAdminSection(title: "In progress") {
+      ServerAdminSection(title: String(localized: "In progress")) {
         LazyVStack(spacing: AppTheme.Layout.withinSectionSpacing) {
           if let activeId {
             let entry = model.downloadCatalogEntry(forStorageId: activeId)
@@ -3276,16 +3393,41 @@ private struct SettingsDownloadsManageView: View {
     }
   }
 
+  // MARK: Paused
+
+  /// Unterbrochene Downloads: laufen von selbst weiter, sobald es geht — oder hier per Hand.
+  @ViewBuilder
+  private var pausedSection: some View {
+    let paused = model.pausedDownloads
+    if !paused.isEmpty {
+      ServerAdminSection(title: String(localized: "Paused")) {
+        LazyVStack(spacing: AppTheme.Layout.withinSectionSpacing) {
+          ForEach(paused) { entry in
+            AbstandGroupedCard {
+              DownloadManagePausedRow(
+                entry: entry,
+                token: model.token,
+                coverURL: model.coverURL(for: entry.libraryItemId),
+                cacheAccount: model.coverImageCacheAccountDirectory(),
+                cacheRevision: model.coverImageCacheRevision(forBookId: entry.libraryItemId)
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+
   // MARK: Saved downloads
 
   @ViewBuilder
   private var savedSection: some View {
-    ServerAdminSection(title: "Saved offline") {
+    ServerAdminSection(title: String(localized: "Downloaded")) {
       if rows.isEmpty {
         AbstandGroupedCard {
           AbstandCardEmptyState(
-            title: "No downloads yet.",
-            message: "Downloads appear here once you save an audiobook or episode offline."
+            title: String(localized: "No downloads yet."),
+            message: String(localized: "Downloaded audiobooks and episodes appear here.")
           )
         }
       } else {
@@ -3294,7 +3436,7 @@ private struct SettingsDownloadsManageView: View {
             AbstandGroupedCard {
               SettingsCardInfoRow(
                 icon: "internaldrive",
-                title: "Total storage",
+                title: String(localized: "Total storage"),
                 subtitle: ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
               )
             }
@@ -3340,7 +3482,7 @@ private struct SettingsDownloadsManageView: View {
           storageId: id,
           libraryItemId: manifest.libraryItemId,
           episodeId: manifest.episodeId,
-          title: manifest.displayTitle ?? "Unknown title",
+          title: manifest.displayTitle ?? String(localized: "Unknown title"),
           author: manifest.displayAuthor,
           isPodcastEpisode: manifest.episodeId != nil,
           savedAtEpoch: manifest.savedAtEpoch,
@@ -3452,7 +3594,7 @@ private struct DownloadManageActiveRow: View {
   let onCancel: () -> Void
 
   private var titleText: String {
-    entry?.title?.nilIfEmpty ?? (isQueued ? "Waiting…" : "Downloading…")
+    entry?.title?.nilIfEmpty ?? (isQueued ? String(localized: "Waiting…") : String(localized: "Downloading…"))
   }
 
   var body: some View {
@@ -3513,7 +3655,75 @@ private struct DownloadManageActiveRow: View {
           .foregroundStyle(model.appearancePalette.textSecondary)
       }
       .buttonStyle(.plain)
-      .accessibilityLabel(isQueued ? "Remove from queue" : "Cancel download")
+      .accessibilityLabel("Cancel download")
+    }
+  }
+}
+
+/// Unterbrochener Download: Grund der Pause, Fortsetzen und Abbrechen.
+private struct DownloadManagePausedRow: View {
+  @EnvironmentObject private var model: AppModel
+  @Environment(\.themeAccent) private var themeAccent
+  let entry: UnfinishedDownload
+  let token: String
+  let coverURL: URL?
+  let cacheAccount: URL?
+  let cacheRevision: Int
+
+  var body: some View {
+    HStack(spacing: AppTheme.Layout.rowSpacing) {
+      ZStack {
+        model.appearancePalette.cardShadow
+        CoverImageView(
+          url: coverURL,
+          token: token,
+          itemId: entry.libraryItemId,
+          cacheAccount: cacheAccount,
+          cacheRevision: cacheRevision,
+          contentMode: .fill
+        )
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.Layout.coverCornerRadius, style: .continuous))
+      }
+      .frame(width: AppTheme.Layout.minTapTarget, height: AppTheme.Layout.minTapTarget)
+
+      VStack(alignment: .leading, spacing: AppTheme.Layout.tightSpacing) {
+        Text(entry.title)
+          .font(.body.weight(.medium))
+          .foregroundStyle(model.appearancePalette.textPrimary)
+          .lineLimit(2)
+        if !entry.author.isEmpty {
+          Text(entry.author)
+            .font(.caption)
+            .foregroundStyle(model.appearancePalette.textSecondary)
+            .lineLimit(1)
+        }
+        Text(entry.message ?? String(localized: "Continues when the connection is back."))
+          .font(.caption2)
+          .foregroundStyle(entry.needsUserAction ? AppTheme.danger : model.appearancePalette.textSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer(minLength: AppTheme.Layout.inlineSpacing)
+      Button {
+        model.resumeDownload(entry)
+      } label: {
+        Image(systemName: "arrow.clockwise.circle.fill")
+          .font(.title3)
+          .foregroundStyle(themeAccent)
+          .frame(minHeight: AppTheme.Layout.minTapTarget)
+      }
+      .buttonStyle(.plain)
+      .disabled(!model.mayUseServerNetwork)
+      .accessibilityLabel("Resume download")
+      Button {
+        model.removeLocalDownload(bookId: entry.storageItemId)
+      } label: {
+        Image(systemName: "xmark.circle.fill")
+          .font(.title3)
+          .foregroundStyle(model.appearancePalette.textSecondary)
+          .frame(minHeight: AppTheme.Layout.minTapTarget)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Cancel download")
     }
   }
 }
@@ -3586,19 +3796,8 @@ private struct DownloadManageSavedRow: View {
           .foregroundStyle(AppTheme.danger)
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("Delete download")
-      .confirmationDialog(
-        "Delete \"\(row.title)\"?",
-        isPresented: $confirmDelete,
-        titleVisibility: .visible
-      ) {
-        Button("Delete", role: .destructive) {
-          onDelete()
-        }
-        Button("Cancel", role: .cancel) {}
-      } message: {
-        Text("This removes the offline copy from this device. The item stays on your server.")
-      }
+      .accessibilityLabel("Remove download")
+      .removeDownloadAlert(isPresented: $confirmDelete, onRemove: onDelete)
     }
   }
 }
@@ -3614,13 +3813,13 @@ private struct DebugLogExportView: View {
   @State private var entries: [DebugLogCollector.Entry] = []
 
   var body: some View {
-    ServerAdminSection(title: "Debug Log") {
+    ServerAdminSection(title: String(localized: "Debug Log")) {
       AbstandGroupedCard {
         VStack(alignment: .leading, spacing: 0) {
           SettingsCardInfoRow(
             icon: "doc.text.magnifyingglass",
-            title: "Collected entries",
-            subtitle: entries.count == 1 ? "1 entry" : "\(entries.count) entries"
+            title: String(localized: "Collected entries"),
+            subtitle: entries.count == 1 ? String(localized: "1 entry") : String(localized: "\(entries.count) entries")
           )
           SettingsCardDivider()
           // Die drei Aktionen bleiben nebeneinander in einer Zeile — sie sind gleichrangig
@@ -3663,8 +3862,8 @@ private struct DebugLogExportView: View {
       if entries.isEmpty {
         AbstandGroupedCard {
           AbstandCardEmptyState(
-            title: "No log entries yet.",
-            message: "Entries appear here while the app runs."
+            title: String(localized: "No log entries yet."),
+            message: String(localized: "Entries appear here while the app runs.")
           )
         }
       } else {

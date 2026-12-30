@@ -168,12 +168,13 @@ enum PlayerTranscriptLibrary {
     return (start, existing.nextCoveredStart(after: start))
   }
 
-  /// Eine Lücke der Vorproduktion füllen: mit Vor-/Nachlauf produzieren und speichern. Hat der Producer
+  /// Eine Lücke füllen (Teleprompter und Vorproduktion): mit Vor-/Nachlauf produzieren und speichern. Hat der Producer
   /// belegbar bis zum Ende des Bereichs gefüttert (finaler Batch) und endet die Datei vor dem Bereichsende
   /// (Server-Dauer länger als das Dekodierbare), wird der Rest ohne Wörter als abgedeckt eingetragen —
   /// sonst bliebe die Lücke offen und jeder Lauf öffnete Datei und Sprachmodell erneut.
   /// Abbruch endet IMMER als Fehler (nie als „nichts produziert"), und vor dem Markieren prüft
   /// `isCurrent`, dass der Lauf noch gilt. Rückgabe: Sekunde, ab der die nächste Lücke gesucht wird.
+  /// `onBatch` meldet jedes Ergebnis sofort (Live-Anzeige), `onSaved` jedes gespeicherte Segment.
   /// `batches` nur für Tests (Producer-Ersatz).
   static func fillGap(
     bookId: String,
@@ -184,6 +185,7 @@ enum PlayerTranscriptLibrary {
     priority: TaskPriority = .utility,
     isCurrent: () -> Bool,
     onBatch: ((PlayerTranscriptProductionBatch) throws -> Void)? = nil,
+    onSaved: ((PlayerTranscriptTrackCache.Segment) -> Void)? = nil,
     batches: ((PlayerTranscriptRunWindow) -> AsyncThrowingStream<PlayerTranscriptProductionBatch, Error>)? = nil
   ) async throws -> Double {
     let window = PlayerTranscriptRunWindow(gapStart: gapStart, gapEnd: gapEnd)
@@ -194,7 +196,7 @@ enum PlayerTranscriptLibrary {
         locale: locale, priority: priority)
     let result = try await persistProduction(
       batches: stream, bookId: bookId, trackIndex: source.trackIndex, locale: locale, window: window,
-      onBatch: onBatch)
+      onBatch: onBatch, onSaved: onSaved)
     // Vor jedem Markieren: Lauf weder abgebrochen noch überholt.
     try Task.checkCancellation()
     guard isCurrent() else { throw CancellationError() }
@@ -203,11 +205,11 @@ enum PlayerTranscriptLibrary {
     if rangeEnd > markFrom {
       DebugLogCollector.shared.log(
         String(
-          format: "readAlong prefetch: track=%d audio ends at %.2f (fed), range ends %.2f — rest marked without words",
+          format: "readAlong: track=%d audio ends at %.2f (fed), range ends %.2f — rest marked without words",
           source.trackIndex, result.fedThrough, rangeEnd))
-      await mergeAndSave(
-        segment: PlayerTranscriptTrackCache.Segment(start: markFrom, end: rangeEnd, words: []),
-        bookId: bookId, trackIndex: source.trackIndex, locale: locale)
+      let rest = PlayerTranscriptTrackCache.Segment(start: markFrom, end: rangeEnd, words: [])
+      await mergeAndSave(segment: rest, bookId: bookId, trackIndex: source.trackIndex, locale: locale)
+      onSaved?(rest)
     }
     return max(result.through, rangeEnd)
   }
@@ -222,7 +224,8 @@ enum PlayerTranscriptLibrary {
     trackIndex: Int,
     locale: Locale,
     window: PlayerTranscriptRunWindow,
-    onBatch: ((PlayerTranscriptProductionBatch) throws -> Void)? = nil
+    onBatch: ((PlayerTranscriptProductionBatch) throws -> Void)? = nil,
+    onSaved: ((PlayerTranscriptTrackCache.Segment) -> Void)? = nil
   ) async throws -> PlayerTranscriptProductionResult {
     var pending: [PlayerTranscriptTrackCache.Word] = []
     // Gespeichert wird ab Lückenanfang — der Vorlauf gehört dem Segment davor.
@@ -235,13 +238,9 @@ enum PlayerTranscriptLibrary {
 
     func persist() async {
       guard through > segmentStart else { return }
-      await mergeAndSave(
-        segment: PlayerTranscriptTrackCache.Segment(
-          start: segmentStart, end: through, words: pending),
-        bookId: bookId,
-        trackIndex: trackIndex,
-        locale: locale
-      )
+      let segment = PlayerTranscriptTrackCache.Segment(start: segmentStart, end: through, words: pending)
+      await mergeAndSave(segment: segment, bookId: bookId, trackIndex: trackIndex, locale: locale)
+      onSaved?(segment)
       pending.removeAll()
       segmentStart = through
     }

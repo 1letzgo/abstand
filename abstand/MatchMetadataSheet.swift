@@ -45,7 +45,7 @@ struct MatchMetadataSheet: View {
         searchSection
         resultsSection
       }
-      .navigationTitle("Match Metadata")
+      .navigationTitle("Match metadata")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -70,22 +70,22 @@ struct MatchMetadataSheet: View {
 
   @ViewBuilder
   private var searchSection: some View {
-    MetadataSheetSection(title: "Search") {
+    MetadataSheetSection(title: String(localized: "Search")) {
       MetadataSheetCard {
         MetadataSheetTextField(
-          title: "Title",
+          title: String(localized: "Title"),
           text: $titleQuery,
           submitLabel: .search,
           onSubmit: { Task { await runSearch() } }
         )
         MetadataSheetTextField(
-          title: "Author",
+          title: String(localized: "Author"),
           text: $authorQuery,
           submitLabel: .search,
           onSubmit: { Task { await runSearch() } }
         )
         MetadataSheetMenuPicker(
-          title: "Provider",
+          title: String(localized: "Provider"),
           selection: $provider,
           options: availableProviders.map { (id: $0.value, label: $0.text) }
         )
@@ -119,7 +119,7 @@ struct MatchMetadataSheet: View {
     if isSearching {
       AbstandLoadingSpinner()
     } else if let searchError {
-      MetadataSheetSection(title: "Results") {
+      MetadataSheetSection(title: String(localized: "Results")) {
         MetadataSheetCard {
           AbstandInlineNotice(text: searchError, isError: true)
         }
@@ -127,7 +127,7 @@ struct MatchMetadataSheet: View {
     } else if results.isEmpty {
       emptyState
     } else {
-      MetadataSheetSection(title: "Results") {
+      MetadataSheetSection(title: String(localized: "Results")) {
         LazyVStack(spacing: AppTheme.Layout.withinSectionSpacing) {
           ForEach(results) { match in
             Button {
@@ -257,7 +257,7 @@ struct MatchMetadataSheet: View {
   private func fieldSelectionSheet(for match: ABSMetadataMatch) -> some View {
     NavigationStack {
       MetadataSheetScrollScreen {
-        MetadataSheetSection(title: "Match") {
+        MetadataSheetSection(title: String(localized: "Match")) {
           MetadataSheetCard(spacing: AppTheme.Layout.tightSpacing) {
             Text(match.title ?? "—")
               .font(.subheadline.weight(.semibold))
@@ -270,7 +270,7 @@ struct MatchMetadataSheet: View {
           }
         }
 
-        MetadataSheetSection(title: "Fields") {
+        MetadataSheetSection(title: String(localized: "Fields")) {
           MetadataSheetCard(spacing: 0) {
             let fields = availableFields(for: match)
             ForEach(Array(fields.enumerated()), id: \.element) { idx, field in
@@ -293,7 +293,7 @@ struct MatchMetadataSheet: View {
           }
         }
       }
-      .navigationTitle("Apply Match")
+      .navigationTitle("Apply match")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -425,7 +425,7 @@ struct MatchMetadataSheet: View {
 
     if let failure = await model.applyMetadataMatch(itemId: itemId, patch: patch, coverURL: coverURL) {
       applyError = failure.isEmpty
-        ? "Could not apply the selected fields. Check your connection and permissions."
+        ? String(localized: "Could not apply the selected fields. Check your connection and permissions.")
         : failure
     } else if selectedMatch != nil {
       dismissSheetAfterFieldSelectionCloses = true

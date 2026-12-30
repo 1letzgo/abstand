@@ -25,7 +25,7 @@ struct SearchTabRootView: View {
       }
       .abstandTabScreenChrome()
       .abstandScrollScreenBackground(ignoreSafeArea: true)
-      .navigationTitle(AppModel.MainTab.search.rawValue)
+      .navigationTitle(AppModel.MainTab.search.title)
       .toolbarTitleDisplayMode(.inline)
       .booksEntityDetailNavigation(for: .search)
       .searchable(text: $model.searchText, prompt: Text("Title, author, show, episode…"))
@@ -91,7 +91,7 @@ private struct BooksSearchBrowseView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: AppTheme.Layout.sectionSpacing) {
-        searchSection(title: "Books", isEmpty: model.searchBooks.isEmpty) {
+        searchSection(title: String(localized: "Books"), isEmpty: model.searchBooks.isEmpty) {
           if model.libraryBookCardStyle.usesMultiColumnGrid {
             LibraryHeroMultiColumnRows(
               items: model.searchBooks,
@@ -108,11 +108,11 @@ private struct BooksSearchBrowseView: View {
             }
           }
         }
-        searchSection(title: "Authors", isEmpty: model.searchAuthors.isEmpty) {
+        searchSection(title: String(localized: "Authors"), isEmpty: model.searchAuthors.isEmpty) {
           ForEach(model.searchAuthors) { a in
             searchNavRow(
               title: a.name,
-              detailLabel: "Books",
+              detailLabel: String(localized: "Books"),
               detailValue: a.numBooks.map { "\($0)" },
               cacheItemId: "author:\(a.id)",
               coverURL: model.authorImageURL(authorId: a.id),
@@ -122,13 +122,13 @@ private struct BooksSearchBrowseView: View {
             }
           }
         }
-        searchSection(title: "Series", isEmpty: model.searchSeries.isEmpty) {
+        searchSection(title: String(localized: "Series.plural", defaultValue: "Series", comment: "Plural: Liste mehrerer Buchreihen"), isEmpty: model.searchSeries.isEmpty) {
           ForEach(model.searchSeries) { s in
             let placeholder = "series-ph:\(s.id)"
             let bookIds = model.browseSeriesCoverBookIds(from: s.books)
             searchNavRow(
               title: s.name,
-              detailLabel: "Books",
+              detailLabel: String(localized: "Books"),
               detailValue: (s.books?.count).map { "\($0)" },
               cacheItemId: bookIds.first ?? placeholder,
               coverURL: bookIds.first.flatMap { model.coverURL(for: $0) },
@@ -140,12 +140,12 @@ private struct BooksSearchBrowseView: View {
             }
           }
         }
-        searchSection(title: "Narrators", isEmpty: model.searchNarrators.isEmpty) {
+        searchSection(title: String(localized: "Narrators"), isEmpty: model.searchNarrators.isEmpty) {
           ForEach(model.searchNarrators) { n in
             let bookId = model.browseNarratorCoverItemIdByNarratorName[n.name]
             searchNavRow(
               title: n.name,
-              detailLabel: "Books",
+              detailLabel: String(localized: "Books"),
               detailValue: n.numBooks.map { "\($0)" },
               cacheItemId: bookId ?? "narrator-ph:\(n.id)",
               coverURL: bookId.flatMap { model.coverURL(for: $0) }
@@ -154,19 +154,19 @@ private struct BooksSearchBrowseView: View {
             }
           }
         }
-        searchSection(title: "Tags", isEmpty: model.searchTags.isEmpty) {
+        searchSection(title: String(localized: "Tags"), isEmpty: model.searchTags.isEmpty) {
           ForEach(model.searchTags) { t in
             searchNavRow(
-              title: t.name, detailLabel: "Books", detailValue: t.numItems.map { "\($0)" }
+              title: t.name, detailLabel: String(localized: "Books"), detailValue: t.numItems.map { "\($0)" }
             ) {
               model.openTagDetail(tagName: t.name, numBooks: t.numItems)
             }
           }
         }
-        searchSection(title: "Genres", isEmpty: model.searchGenres.isEmpty) {
+        searchSection(title: String(localized: "Genres"), isEmpty: model.searchGenres.isEmpty) {
           ForEach(model.searchGenres) { g in
             searchNavRow(
-              title: g.name, detailLabel: "Books", detailValue: g.numItems.map { "\($0)" }
+              title: g.name, detailLabel: String(localized: "Books"), detailValue: g.numItems.map { "\($0)" }
             ) {
               model.openGenreDetail(genreName: g.name, numBooks: g.numItems)
             }
@@ -195,7 +195,7 @@ private extension BooksSearchBrowseView {
   @ViewBuilder
   func searchNavRow(
     title: String,
-    detailLabel: String = "Books",
+    detailLabel: String = String(localized: "Books"),
     detailValue: String? = nil,
     cacheItemId: String = "",
     coverURL: URL? = nil,
@@ -229,7 +229,7 @@ private struct PodcastLibrarySearchResultsView: View {
     VStack(alignment: .leading, spacing: AppTheme.Layout.sectionSpacing) {
       if !model.podcastLibrarySearchShows.isEmpty {
         LazyVStack(alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
-          TabContentSectionTitle(title: "Shows")
+          TabContentSectionTitle(title: String(localized: "Shows"))
           ForEach(model.podcastLibrarySearchShows) { show in
             Button {
               model.applyPodcastShowFilterSelection(show.id)
@@ -245,7 +245,7 @@ private struct PodcastLibrarySearchResultsView: View {
 
       if !model.podcastLibrarySearchEpisodes.isEmpty {
         VStack(alignment: .leading, spacing: AppTheme.Layout.withinSectionSpacing) {
-          TabContentSectionTitle(title: "Episodes")
+          TabContentSectionTitle(title: String(localized: "Episodes"))
           // Cover-Karten zweispaltig wie im Podcasts-Tab — sonst kompakte Zeilen untereinander.
           if model.libraryPodcastCardStyle == .heroCover {
             LibraryHeroTwoColumnRows(

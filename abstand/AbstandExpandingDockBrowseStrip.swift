@@ -111,8 +111,8 @@ struct AbstandPinnedBrowseStrip: View {
   /// Nur im Dock-Strip (eine Library): dieses Element bleibt links stehen, der Rest scrollt darunter durch.
   var pinnedLeadingItem: AbstandBrowseStripItem? = nil
   let onSelectSecondary: (String) -> Void
-  var secondaryAccessibilityLabel: String = "Browse"
-  var secondaryAccessibilityHint: String = "Chooses which section to browse"
+  var secondaryAccessibilityLabel: String = String(localized: "Browse")
+  var secondaryAccessibilityHint: String = String(localized: "Chooses which section to browse")
 
   private var showsLibraryPicker: Bool {
     onSelectLibrary != nil && libraryPickerItems.count > 1
@@ -125,8 +125,8 @@ struct AbstandPinnedBrowseStrip: View {
           items: libraryPickerItems,
           selectionID: libraryPickerSelectionID,
           fallbackSystemImage: "books.vertical.fill",
-          accessibilityLabel: "Library",
-          accessibilityHint: "Chooses which library to browse",
+          accessibilityLabel: String(localized: "Library"),
+          accessibilityHint: String(localized: "Chooses which library to browse"),
           onSelect: onSelectLibrary
         )
         .equatable()
@@ -172,7 +172,7 @@ struct AbstandBrowseStripDropdownPill: View, Equatable {
   let items: [AbstandBrowseStripItem]
   let selectionID: String
   var fallbackSystemImage: String = "books.vertical.fill"
-  var accessibilityLabel: String = "Menu"
+  var accessibilityLabel: String = String(localized: "Menu")
   var accessibilityHint: String = ""
   /// Feste Label-Breite. `Menu` schlägt seinem Label nicht in jedem Kontext eine Breite vor —
   /// im `HStack` des Browse-Strips verteilt der Stack, in einer Karte bleibt die Kapsel sonst

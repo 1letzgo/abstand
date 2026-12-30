@@ -76,7 +76,7 @@ struct EditMetadataSheet: View {
         metadataSection
         coverSearchSection
       }
-      .navigationTitle("Edit Metadata")
+      .navigationTitle(String(localized: "Edit metadata.sheet", defaultValue: "Edit metadata", comment: "Sheet title, keep it short: shares the bar with two buttons"))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -123,26 +123,26 @@ struct EditMetadataSheet: View {
 
   @ViewBuilder
   private var metadataSection: some View {
-    MetadataSheetSection(title: "Details") {
+    MetadataSheetSection(title: String(localized: "Details")) {
       MetadataSheetCard {
-        MetadataSheetTextField(title: "Title", text: $title)
-        MetadataSheetTextField(title: "Subtitle", text: $subtitle)
-        MetadataSheetTextField(title: "Author", text: $author, hint: "Comma separated")
-        MetadataSheetTextField(title: "Narrator", text: $narrator, hint: "Comma separated")
+        MetadataSheetTextField(title: String(localized: "Title"), text: $title)
+        MetadataSheetTextField(title: String(localized: "Subtitle"), text: $subtitle)
+        MetadataSheetTextField(title: String(localized: "Author"), text: $author, hint: String(localized: "Comma separated"))
+        MetadataSheetTextField(title: String(localized: "Narrator"), text: $narrator, hint: String(localized: "Comma separated"))
         seriesEditor
         MetadataSheetTextField(
-          title: "Description",
+          title: String(localized: "Description"),
           text: $descriptionText,
           axis: .vertical,
           lineLimit: 3...8
         )
-        MetadataSheetTextField(title: "Publisher", text: $publisher)
+        MetadataSheetTextField(title: String(localized: "Publisher"), text: $publisher)
         HStack(alignment: .top, spacing: AppTheme.Layout.rowSpacing) {
-          MetadataSheetTextField(title: "Year", text: $publishedYear, keyboardType: .numberPad)
-          MetadataSheetTextField(title: "Language", text: $language)
+          MetadataSheetTextField(title: String(localized: "Year"), text: $publishedYear, keyboardType: .numberPad)
+          MetadataSheetTextField(title: String(localized: "Language"), text: $language)
         }
-        MetadataSheetTextField(title: "Genres", text: $genres, hint: "Comma separated")
-        MetadataSheetTextField(title: "Tags", text: $tagsText, hint: "Comma separated")
+        MetadataSheetTextField(title: String(localized: "Genres"), text: $genres, hint: String(localized: "Comma separated"))
+        MetadataSheetTextField(title: String(localized: "Tags"), text: $tagsText, hint: String(localized: "Comma separated"))
         MetadataSheetTextField(
           title: "ASIN",
           text: $asin,
@@ -157,7 +157,7 @@ struct EditMetadataSheet: View {
   @ViewBuilder
   private var seriesEditor: some View {
     VStack(alignment: .leading, spacing: DetailMetaLayoutMetrics.labelToContentSpacing) {
-      MetadataSheetFieldLabel(title: "Series", hint: "Search from 3 letters")
+      MetadataSheetFieldLabel(title: String(localized: "Series"), hint: String(localized: "Search from 3 letters"))
       ForEach($seriesRows) { $row in
         let rowId = row.id
         VStack(alignment: .leading, spacing: AppTheme.Layout.compactSpacing) {
@@ -341,22 +341,22 @@ struct EditMetadataSheet: View {
 
   @ViewBuilder
   private var coverSearchSection: some View {
-    MetadataSheetSection(title: "Cover") {
+    MetadataSheetSection(title: String(localized: "Cover")) {
       MetadataSheetCard {
         MetadataSheetTextField(
-          title: "Title",
+          title: String(localized: "Title"),
           text: $coverTitle,
           submitLabel: .search,
           onSubmit: { Task { await runCoverSearch() } }
         )
         MetadataSheetTextField(
-          title: "Author",
+          title: String(localized: "Author"),
           text: $coverAuthor,
           submitLabel: .search,
           onSubmit: { Task { await runCoverSearch() } }
         )
         MetadataSheetMenuPicker(
-          title: "Provider",
+          title: String(localized: "Provider"),
           selection: $coverProvider,
           options: coverProviders.map { (id: $0.value, label: $0.label) }
         )
@@ -385,7 +385,7 @@ struct EditMetadataSheet: View {
     } else if coverResults.isEmpty {
       if hasSearchedCovers {
         MetadataSheetCard {
-          AbstandInlineNotice(text: "No covers found.")
+          AbstandInlineNotice(text: String(localized: "No covers found."))
         }
       }
     } else {
@@ -483,7 +483,7 @@ struct EditMetadataSheet: View {
       .map { .init(name: $0.name, sequence: $0.sequence.nilIfEmpty) }
 
     if let failure = await model.applyMetadataMatch(itemId: itemId, patch: patch, coverURL: nil) {
-      saveError = failure.isEmpty ? "Could not save metadata. Check your connection and permissions." : failure
+      saveError = failure.isEmpty ? String(localized: "Could not save metadata. Check your connection and permissions.") : failure
     } else {
       dismiss()
     }
@@ -512,7 +512,7 @@ struct EditMetadataSheet: View {
     isApplyingCover = true
     defer { isApplyingCover = false }
     if let failure = await model.applyCoverURL(itemId: itemId, url: url) {
-      coverApplyError = failure.isEmpty ? "Could not apply the cover. Check your connection and permissions." : failure
+      coverApplyError = failure.isEmpty ? String(localized: "Could not apply the cover. Check your connection and permissions.") : failure
     } else {
       pendingCoverURL = nil
       dismiss()

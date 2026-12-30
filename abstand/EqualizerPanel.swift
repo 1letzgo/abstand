@@ -203,16 +203,16 @@ struct EqualizerPanel: View {
 
   private func gainText(_ gain: Double) -> String {
     let number = gain.formatted(.number.precision(.fractionLength(0...1)).sign(strategy: .always(includingZero: false)))
-    return "\(number) dB"
+    return String(localized: "\(number) dB")
   }
 
   private func bandLabel(_ band: Int) -> String {
     let frequency = AudioEQBands.frequencies[band]
     if frequency >= 1000 {
       let kilohertz = (frequency / 1000).formatted(.number.precision(.fractionLength(0...1)))
-      return "\(kilohertz) kHz"
+      return String(localized: "\(kilohertz) kHz")
     }
-    return "\(Int(frequency)) Hz"
+    return String(localized: "\(Int(frequency)) Hz")
   }
 
   private var bandLabels: some View {
@@ -250,11 +250,11 @@ struct EqualizerPanel: View {
 
   private func chipTitle(_ option: AudioEQPreset) -> String {
     switch option {
-    case .flat: return "Flat"
-    case .voiceFocus: return "Voice"
-    case .bassBoost: return "Bass"
-    case .trebleBoost: return "Treble"
-    case .custom: return "Custom"
+    case .flat: return String(localized: "Flat")
+    case .voiceFocus: return String(localized: "Voice")
+    case .bassBoost: return String(localized: "Bass")
+    case .trebleBoost: return String(localized: "Treble")
+    case .custom: return String(localized: "Custom")
     }
   }
 }

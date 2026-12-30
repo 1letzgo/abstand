@@ -31,6 +31,18 @@ struct ABSUser: Decodable {
   let type: String?
   let mediaProgress: [ABSUserMediaProgress]?
   let bookmarks: [ABSAudioBookmark]?
+  let permissions: Permissions?
+
+  /// Serverseitige Rechte — nur was die App zum Ein- und Ausblenden braucht.
+  struct Permissions: Decodable {
+    let update: Bool?
+    let delete: Bool?
+    let upload: Bool?
+  }
+
+  var canUpdate: Bool { permissions?.update ?? isAdmin }
+  var canDelete: Bool { permissions?.delete ?? isAdmin }
+  var canUpload: Bool { permissions?.upload ?? isAdmin }
 
   var normalizedType: String {
     type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
@@ -61,10 +73,11 @@ struct ABSUser: Decodable {
     type = try c.decodeIfPresent(String.self, forKey: .type)
     mediaProgress = try c.decodeIfPresent([ABSUserMediaProgress].self, forKey: .mediaProgress)
     bookmarks = try c.decodeIfPresent([ABSAudioBookmark].self, forKey: .bookmarks)
+    permissions = try? c.decodeIfPresent(Permissions.self, forKey: .permissions)
   }
 
   enum CodingKeys: String, CodingKey {
-    case id, username, token, accessToken, refreshToken, type, mediaProgress, bookmarks
+    case id, username, token, accessToken, refreshToken, type, mediaProgress, bookmarks, permissions
   }
 }
 
@@ -450,7 +463,7 @@ struct ABSRecentPodcastEpisodeDTO: Codable {
     libraryItemId = (try? c.decode(String.self, forKey: .libraryItemId)) ?? ""
     id = (try? c.decode(String.self, forKey: .id)) ?? ""
     let rawTitle = (try? c.decode(String.self, forKey: .title))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    title = rawTitle.isEmpty ? "Episode" : rawTitle
+    title = rawTitle.isEmpty ? String(localized: "Episode") : rawTitle
     subtitle = try? c.decode(String.self, forKey: .subtitle)
     description = try? c.decode(String.self, forKey: .description)
     pubDate = try? c.decode(String.self, forKey: .pubDate)
@@ -519,7 +532,7 @@ struct ABSPodcastRssFeedEpisodeDraft: Identifiable, Hashable {
       guard JSONSerialization.isValidJSONObject(ep) else { continue }
       let payload = try JSONSerialization.data(withJSONObject: ep)
       let titleRaw = (ep["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      let title = titleRaw.isEmpty ? "Episode" : titleRaw
+      let title = titleRaw.isEmpty ? String(localized: "Episode") : titleRaw
       let subRaw = (ep["subtitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       let subtitle: String? = subRaw.isEmpty ? nil : subRaw
       let publishedAt = int64Millis(from: ep["publishedAt"]) ?? int64Millis(from: ep["pubDate"])
@@ -686,7 +699,7 @@ struct ABSPodcastFeedPreviewEpisode: Identifiable, Hashable {
 
   init(json ep: [String: Any], fallbackIndex: Int) {
     let rawTitle = ABSPodcastFeedPreview.string(ep["title"]) ?? ""
-    let resolvedTitle = rawTitle.isEmpty ? "Episode \(fallbackIndex + 1)" : rawTitle
+    let resolvedTitle = rawTitle.isEmpty ? String(localized: "Episode \(fallbackIndex + 1)") : rawTitle
     title = resolvedTitle
     // GUIDs fehlen in manchen Feeds — dann Index + Titel als stabiler Listenschlüssel.
     id = ABSPodcastFeedPreview.string(ep["guid"])
@@ -840,11 +853,17 @@ struct ABSPodcastEpisodeListItem: Identifiable, Hashable, Codable {
     return progressLookupKey
   }
 
+  /// Ersatztitel für Folgen ohne Namen. Gespeicherte Zeilen können aus einer anderen App-Sprache
+  /// stammen, deshalb zählen alle Übersetzungen als Platzhalter.
+  private static func isPlaceholderTitle(_ title: String) -> Bool {
+    title.isEmpty || ["Episode", "Folge", String(localized: "Episode")].contains(title)
+  }
+
   /// Höher = vollständigere Anzeige (Titel, Sendung, Datum).
   var metadataRichnessScore: Int {
     var score = 0
     let et = episodeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !et.isEmpty, et != "Episode" { score += 4 }
+    if !Self.isPlaceholderTitle(et) { score += 4 }
     let st = showTitle.trimmingCharacters(in: .whitespacesAndNewlines)
     if !st.isEmpty, st != "—" { score += 3 }
     let al = authorLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -886,7 +905,7 @@ struct ABSPodcastEpisodeListItem: Identifiable, Hashable, Codable {
     let eid = e.id.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !lid.isEmpty, !eid.isEmpty else { return nil }
     let et = e.title.trimmingCharacters(in: .whitespacesAndNewlines)
-    let episodeTitle = et.isEmpty ? "Episode" : et
+    let episodeTitle = et.isEmpty ? String(localized: "Episode") : et
     var show = e.podcast?.metadata?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if show.isEmpty, let s = fallbackShow {
       let t = s.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -943,7 +962,7 @@ struct ABSPodcastEpisodeListItem: Identifiable, Hashable, Codable {
       libraryItemId: progress.libraryItemId,
       libraryId: libraryId,
       episodeId: eid,
-      episodeTitle: "Episode",
+      episodeTitle: String(localized: "Episode"),
       showTitle: "—",
       authorLine: "—",
       duration: dur,
@@ -1289,20 +1308,20 @@ enum ABSMatchField: String, CaseIterable, Identifiable {
   var id: String { rawValue }
   var label: String {
     switch self {
-    case .title: return "Title"
-    case .subtitle: return "Subtitle"
-    case .author: return "Author"
-    case .narrator: return "Narrator"
-    case .description: return "Description"
-    case .publisher: return "Publisher"
-    case .publishedYear: return "Published Year"
+    case .title: return String(localized: "Title")
+    case .subtitle: return String(localized: "Subtitle")
+    case .author: return String(localized: "Author")
+    case .narrator: return String(localized: "Narrator")
+    case .description: return String(localized: "Description")
+    case .publisher: return String(localized: "Publisher")
+    case .publishedYear: return String(localized: "Published Year")
     case .asin: return "ASIN"
     case .isbn: return "ISBN"
-    case .language: return "Language"
-    case .genres: return "Genres"
-    case .tags: return "Tags"
-    case .series: return "Series"
-    case .cover: return "Cover"
+    case .language: return String(localized: "Language")
+    case .genres: return String(localized: "Genres")
+    case .tags: return String(localized: "Tags")
+    case .series: return String(localized: "Series")
+    case .cover: return String(localized: "Cover")
     }
   }
 }
@@ -1543,38 +1562,52 @@ struct ABSAudioTrack: Codable {
   let title: String?
   /// Bibliotheksdatei-Inode (ABS); ermöglicht direkten Download statt Session-Stream.
   let ino: String?
+  /// Dateigröße in Bytes (`metadata.size`) — für die Speicherplatz-Prüfung vor einem Download.
+  let byteCount: Int64?
+  /// Pfad relativ zum Titelordner (`metadata.relPath`), ordnet Untertitel zu.
+  let relPath: String?
+  /// Dateityp für Chromecast (`audio/mp4` …).
+  let mimeType: String?
 
   enum CodingKeys: String, CodingKey {
-    case index, startOffset, duration, title, ino, metadata
+    case index, startOffset, duration, title, ino, metadata, mimeType
   }
 
   private enum MetadataKeys: String, CodingKey {
-    case ino
+    case ino, size, relPath
   }
 
-  init(index: Int, startOffset: Double, duration: Double, title: String?, ino: String? = nil) {
+  init(
+    index: Int, startOffset: Double, duration: Double, title: String?, ino: String? = nil,
+    byteCount: Int64? = nil, relPath: String? = nil, mimeType: String? = nil
+  ) {
     self.index = index
     self.startOffset = startOffset
     self.duration = duration
     self.title = title
     self.ino = ino
+    self.byteCount = byteCount
+    self.relPath = relPath
+    self.mimeType = mimeType
   }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
+    mimeType = (try? c.decodeIfPresent(String.self, forKey: .mimeType)) ?? nil
     index = try c.decode(Int.self, forKey: .index)
     startOffset = try c.decodeIfPresent(Double.self, forKey: .startOffset) ?? 0
     duration = try c.decode(Double.self, forKey: .duration)
     title = try c.decodeIfPresent(String.self, forKey: .title)
+    let meta = try? c.nestedContainer(keyedBy: MetadataKeys.self, forKey: .metadata)
+    byteCount = (try? meta?.decodeIfPresent(Int64.self, forKey: .size)) ?? nil
+    relPath = (try? meta?.decodeIfPresent(String.self, forKey: .relPath)) ?? nil
     var resolvedIno: String?
     if let s = try? c.decodeIfPresent(String.self, forKey: .ino), !s.isEmpty {
       resolvedIno = s
     } else if let n = try c.decodeIfPresent(Int64.self, forKey: .ino) {
       resolvedIno = String(n)
     }
-    if resolvedIno == nil,
-      let meta = try? c.nestedContainer(keyedBy: MetadataKeys.self, forKey: .metadata)
-    {
+    if resolvedIno == nil, let meta {
       if let s = try? meta.decodeIfPresent(String.self, forKey: .ino), !s.isEmpty {
         resolvedIno = s
       } else if let n = try meta.decodeIfPresent(Int64.self, forKey: .ino) {
@@ -1584,7 +1617,7 @@ struct ABSAudioTrack: Codable {
     ino = resolvedIno
   }
 
-  /// Handgeschrieben: `CodingKeys.metadata` ist nur ein Decoder-Fallback (verschachteltes `ino`), keine Property.
+  /// Handgeschrieben: `CodingKeys.metadata` trägt nur die verschachtelte Dateigröße (und beim Lesen `ino`).
   func encode(to encoder: Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
     try c.encode(index, forKey: .index)
@@ -1592,6 +1625,12 @@ struct ABSAudioTrack: Codable {
     try c.encode(duration, forKey: .duration)
     try c.encodeIfPresent(title, forKey: .title)
     try c.encodeIfPresent(ino, forKey: .ino)
+    try c.encodeIfPresent(mimeType, forKey: .mimeType)
+    if byteCount != nil || relPath != nil {
+      var meta = c.nestedContainer(keyedBy: MetadataKeys.self, forKey: .metadata)
+      try meta.encodeIfPresent(byteCount, forKey: .size)
+      try meta.encodeIfPresent(relPath, forKey: .relPath)
+    }
   }
 }
 
@@ -1616,6 +1655,8 @@ struct ABSLibraryFile: Codable {
     let ext: String?
     let format: String?
     let size: Int64?
+    /// Pfad relativ zum Titelordner, ordnet Untertitel ihrer Audiodatei zu.
+    let relPath: String?
   }
 
   enum CodingKeys: String, CodingKey {
@@ -2033,7 +2074,7 @@ extension ABSBookMediaMetadata {
 
   /// Für Offline-Stubs aus `download.json` (kein vollständiges Server-JSON).
   init(offlineTitle: String, authorLine: String) {
-    title = offlineTitle.isEmpty ? "Audiobook" : offlineTitle
+    title = offlineTitle.isEmpty ? String(localized: "Audiobook") : offlineTitle
     titleIgnorePrefix = nil
     subtitle = nil
     let trimmedAuthor = authorLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2305,7 +2346,7 @@ extension ABSBook {
   /// Hörbuch nur aus lokalem `ABSDownloadManifest` (Offline-Liste / Wiedergabe ohne Item-API).
   static func fromDownloadManifest(_ m: ABSDownloadManifest) -> ABSBook {
     let t = m.displayTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    let title = t.isEmpty ? "Audiobook" : t
+    let title = t.isEmpty ? String(localized: "Audiobook") : t
     let a = m.displayAuthor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let authorLine = a.isEmpty ? "—" : a
     let trackModels = m.tracks.map { row in
@@ -2490,7 +2531,8 @@ struct ABSStartShelfSection: Identifiable {
   ) {
     self.id = id
     self.category = category
-    self.displayTitle = displayTitle
+    // Gespeicherte Regale tragen den Titel der damaligen App-Sprache: bekannte Kategorien immer neu auflösen.
+    self.displayTitle = ABSStartShelfLocalization.displayTitle(category: category, serverLabel: displayTitle)
     self.books = books
     self.podcastEpisodes = podcastEpisodes
     self.authors = authors
@@ -2598,16 +2640,16 @@ enum ABSStartShelfLocalization {
   static let homeListeningSummaryCategory = "listeningSummary"
 
   static let categoryTitles: [String: String] = [
-    "recentlyListened": "Continue listening",
-    "listeningSummary": "Your Listening",
-    "continueEbooks": "Continue reading",
-    "continueSeries": "Continue series",
-    "newestEpisodes": "New episodes",
-    "newestItems": "Recently added",
-    "newestSeries": "Recent series",
-    "recommended": "Recommended",
-    "recentlyFinished": "Listen again",
-    "newestAuthors": "New authors",
+    "recentlyListened": String(localized: "Continue listening"),
+    "listeningSummary": String(localized: "Your listening"),
+    "continueEbooks": String(localized: "Continue reading"),
+    "continueSeries": String(localized: "Continue series"),
+    "newestEpisodes": String(localized: "New episodes"),
+    "newestItems": String(localized: "Recently added"),
+    "newestSeries": String(localized: "Recent series"),
+    "recommended": String(localized: "Recommended"),
+    "recentlyFinished": String(localized: "Listen again"),
+    "newestAuthors": String(localized: "New authors"),
   ]
 
   static func displayTitle(category: String, serverLabel: String) -> String {
@@ -3142,6 +3184,65 @@ struct ABSPlaySessionRequest: Encodable {
   }
 }
 
+/// Eintrag für `POST /api/session/local-all`.
+struct ABSLocalSession: Encodable {
+  let id: String
+  let libraryItemId: String
+  let episodeId: String?
+  let mediaType: String
+  let displayTitle: String?
+  let displayAuthor: String?
+  let duration: Double
+  let currentTime: Double
+  let timeListening: Int
+  let startedAt: Int64
+  let updatedAt: Int64
+  let date: String
+  let dayOfWeek: String?
+  /// 3 = lokale Datei (`PlayMethod.LOCAL`).
+  let playMethod = 3
+  let mediaPlayer = "ios"
+
+  enum CodingKeys: String, CodingKey {
+    case id, libraryItemId, episodeId, mediaType, displayTitle, displayAuthor, duration, currentTime
+    case timeListening, startedAt, updatedAt, date, dayOfWeek, playMethod, mediaPlayer
+  }
+
+  init(_ entry: OfflineListeningEntry) {
+    id = entry.id
+    libraryItemId = entry.libraryItemId
+    episodeId = entry.episodeId
+    mediaType = entry.episodeId == nil ? "book" : "podcast"
+    displayTitle = entry.title
+    displayAuthor = entry.author
+    duration = entry.duration
+    currentTime = entry.position
+    timeListening = entry.seconds
+    startedAt = entry.startedAt
+    updatedAt = entry.updatedAt
+    date = entry.day
+    dayOfWeek = OfflineListeningLog.weekday(ofDay: entry.day)
+  }
+}
+
+struct ABSLocalSessionSyncBody: Encodable {
+  let sessions: [ABSLocalSession]
+  let deviceInfo: ABSPlaySessionRequest.DeviceInfo
+}
+
+struct ABSLocalSessionSyncResult: Decodable, Sendable {
+  let id: String
+  let success: Bool
+  let error: String?
+
+  /// Titel gibt es auf dem Server nicht mehr — erneutes Senden ist zwecklos.
+  var isGone: Bool { !success && (error ?? "").localizedCaseInsensitiveContains("not found") }
+}
+
+struct ABSLocalSessionSyncResponse: Decodable {
+  let results: [ABSLocalSessionSyncResult]
+}
+
 struct ABSPlaySession: Decodable {
   let id: String
   let userId: String?
@@ -3519,12 +3620,12 @@ struct ABSAdminUserDetail {
   }
 
   var lastSeenCaption: String {
-    guard let ms = lastSeen, ms > 0 else { return "Never signed in" }
+    guard let ms = lastSeen, ms > 0 else { return String(localized: "Never signed in") }
     let d = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
     let rel = RelativeDateTimeFormatter()
-    rel.locale = Locale(identifier: "en_US")
+    rel.locale = .current
     rel.unitsStyle = .short
-    return "● Last seen \(rel.localizedString(for: d, relativeTo: Date()))"
+    return String(localized: "● Last seen \(rel.localizedString(for: d, relativeTo: Date()))")
   }
 
   var mediaProgressSorted: [ABSAdminMediaProgressRow] {
@@ -3612,7 +3713,7 @@ struct ABSAdminMediaProgressRow: Identifiable {
   }
 
   var progressCaption: String {
-    isFinished ? "Finished" : "\(Int((displayProgressFraction * 100).rounded()))%"
+    isFinished ? String(localized: "Finished") : "\(Int((displayProgressFraction * 100).rounded()))%"
   }
 
   var durationCaption: String {
@@ -4307,9 +4408,11 @@ struct ABSProgressPatch: Encodable {
   var isFinished: Bool? = nil
   /// E-Book-Lesefortschritt 0…1 — eigene Spalte in der Progress-Zeile, unabhängig vom Hör-Fortschritt.
   var ebookProgress: Double? = nil
+  /// Millisekunden: Zeitpunkt eines nachgereichten Stands. Ohne Angabe nimmt der Server „jetzt“.
+  var lastUpdate: Int64? = nil
 
   enum CodingKeys: String, CodingKey {
-    case currentTime, duration, progress, isFinished, ebookProgress
+    case currentTime, duration, progress, isFinished, ebookProgress, lastUpdate
   }
 
   func encode(to encoder: Encoder) throws {
@@ -4319,6 +4422,7 @@ struct ABSProgressPatch: Encodable {
     try c.encodeIfPresent(progress, forKey: .progress)
     try c.encodeIfPresent(isFinished, forKey: .isFinished)
     try c.encodeIfPresent(ebookProgress, forKey: .ebookProgress)
+    try c.encodeIfPresent(lastUpdate, forKey: .lastUpdate)
   }
 }
 
@@ -4354,6 +4458,39 @@ struct ABSListeningStatsResponse: Decodable {
     dayOfWeek = Self.decodeStringIntDictionary(c, forKey: .dayOfWeek)
     items = Self.decodeItemsSkippingBroken(c)
     recentSessions = Self.decodeRecentSessionsLenient(c)
+  }
+
+  private init(
+    totalTime: Int, today: Int, days: [String: Int], dayOfWeek: [String: Int],
+    items: [String: ABSListeningStatsItemAggregate], recentSessions: [ABSListeningStatsRecentSession]
+  ) {
+    self.totalTime = totalTime
+    self.today = today
+    self.days = days
+    self.dayOfWeek = dayOfWeek
+    self.items = items
+    self.recentSessions = recentSessions
+  }
+
+  /// Server-Statistik plus Hörzeit, die darin noch fehlt (noch nicht übertragen oder seitdem dazugekommen).
+  func adding(_ log: OfflineListeningLog, now: Date = Date()) -> ABSListeningStatsResponse {
+    let byDay = log.uncountedSecondsByDay
+    guard !byDay.isEmpty else { return self }
+    var weekdays = dayOfWeek
+    for (day, seconds) in byDay {
+      if let name = OfflineListeningLog.weekday(ofDay: day) { weekdays[name, default: 0] += seconds }
+    }
+    var merged = items
+    for (id, seconds) in log.uncountedSecondsByItem {
+      let item = merged[id]
+      merged[id] = ABSListeningStatsItemAggregate(
+        id: id, timeListening: (item?.timeListening ?? 0) + seconds, mediaMetadata: item?.mediaMetadata)
+    }
+    return ABSListeningStatsResponse(
+      totalTime: totalTime + byDay.values.reduce(0, +),
+      today: today + (byDay[OfflineListeningLog.dayKey(now)] ?? 0),
+      days: days.merging(byDay, uniquingKeysWith: +), dayOfWeek: weekdays, items: merged,
+      recentSessions: recentSessions)
   }
 
   /// Tag / Wochentag → Sekunden (Server liefert manchmal `Double`).
@@ -4958,11 +5095,11 @@ extension ABSListeningStatsResponse {
       let pretty = prettyFormatter.string(from: item.date)
       let a11y: String
       if !item.inMonth {
-        a11y = "\(pretty), outside month"
+        a11y = String(localized: "\(pretty), outside month")
       } else if item.seconds > 0 {
         a11y = "\(pretty), \(formatPlaybackDurationShortHuman(Double(item.seconds)))"
       } else {
-        a11y = "\(pretty), no listening"
+        a11y = String(localized: "\(pretty), no listening")
       }
       cells.append(
         ABSListeningMonthHeatmap.Cell(
@@ -5063,7 +5200,7 @@ extension ABSListeningStatsResponse {
       let a11y =
         item.seconds > 0
         ? "\(pretty), \(formatPlaybackDurationShortHuman(Double(item.seconds)))"
-        : "\(pretty), no listening"
+        : String(localized: "\(pretty), no listening")
       cells.append(
         ABSListeningYearHeatmap.Cell(
           id: item.key,
@@ -5168,11 +5305,11 @@ extension String {
   /// Ein POSIX-Segment für Server-Bibliothekspfade (Unterordner unter dem Bibliotheksordner).
   func absSanitizedLibraryPathSegment() -> String {
     let t = trimmingCharacters(in: .whitespacesAndNewlines)
-    let base = t.isEmpty ? "Podcast" : t
+    let base = t.isEmpty ? String(localized: "Podcast") : t
     let invalid = CharacterSet(charactersIn: "/\\:?*\"<>|\u{0000}")
     var s = base.components(separatedBy: invalid).joined(separator: "_")
     s = s.replacingOccurrences(of: "..", with: "_")
-    if s.isEmpty { return "Podcast" }
+    if s.isEmpty { return String(localized: "Podcast") }
     return String(s.prefix(120))
   }
 }

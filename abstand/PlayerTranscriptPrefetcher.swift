@@ -12,6 +12,16 @@ struct PlayerTranscriptJob {
   let title: String
   let languageTag: String?
   let sources: [PlayerTranscriptTrackSource]
+  /// Für den Abgleich mit Untertitel-Dateien auf dem Server; nur Hörbücher.
+  var share: Share?
+
+  struct Share {
+    let itemId: String
+    /// Download-Ordner.
+    let folder: URL
+    /// Track-Index des Servers je Position in `sources`.
+    let serverTrackIndices: [Int]
+  }
 }
 
 /// Produziert Read-Along-Transkripte für heruntergeladene Titel im Voraus — der laufende Titel
@@ -41,6 +51,7 @@ final class PlayerTranscriptPrefetcher: ObservableObject {
   private weak var player: PlaybackController?
   private var jobsProvider: (() -> [PlayerTranscriptJob])?
   private var isEnabled = false
+  let sharing = TranscriptSharing()
   /// Titel, der gerade vorbereitet wird (Einstellungen-Anzeige).
   @Published private(set) var currentJobTitle: String?
 
@@ -90,11 +101,7 @@ final class PlayerTranscriptPrefetcher: ObservableObject {
     guard appState == .active || backgroundTask != nil else {
       return Self.log("not started: app \(Self.name(of: appState)), no background task")
     }
-    guard SpeechTranscriber.isAvailable else {
-      Self.log("not started: SpeechTranscriber unavailable")
-      finishBackgroundTask(success: true)
-      return
-    }
+    // Ohne `SpeechTranscriber` läuft nur der Abgleich mit dem Server: vorhandene Untertitel-Dateien holen.
     runGeneration &+= 1
     let generation = runGeneration
     Self.log("run gen=\(generation) started (app \(Self.name(of: appState)), bg=\(backgroundTask != nil))")
@@ -231,6 +238,7 @@ final class PlayerTranscriptPrefetcher: ObservableObject {
     runLeftWorkPending = false
 
     // Reihenfolge: laufender Titel (ab Abspielposition), dann alle anderen Downloads.
+    let downloaded = jobsProvider?() ?? []
     var jobs: [(job: PlayerTranscriptJob, startGlobal: Double?)] = []
     if let player, player.isReadAlongDownloadReady, let activeId = player.transcriptionStorageId {
       let sources = player.localTranscriptionTrackSources()
@@ -240,14 +248,15 @@ final class PlayerTranscriptPrefetcher: ObservableObject {
             storageId: activeId,
             title: player.activeBook?.displayTitle ?? "",
             languageTag: player.preferredTranscriptionLanguageTag,
-            sources: sources
+            sources: sources,
+            share: downloaded.first { $0.storageId == activeId }?.share
           ),
           player.liveGlobalPlaybackPosition
         ))
       }
     }
     let activeId = jobs.first?.job.storageId
-    for job in jobsProvider?() ?? [] where job.storageId != activeId {
+    for job in downloaded where job.storageId != activeId {
       jobs.append((job, nil))
     }
     guard !jobs.isEmpty else { return Self.log("run gen=\(generation) ended: no downloaded jobs") }
@@ -265,6 +274,10 @@ final class PlayerTranscriptPrefetcher: ObservableObject {
       if localeByTag[tag] == nil {
         localeByTag[tag] = await Self.installedLocale(forLanguageTag: job.languageTag, installed: installed)
       }
+      // Vorhandene Untertitel-Dateien holen, eigene fertige Transkripte ablegen.
+      await sharing.sync(job, locale: localeByTag[tag] ?? nil)
+      if Task.isCancelled { return Self.log("run gen=\(generation) ended: cancelled") }
+      let covered = sharing.coveredTracks(of: job)
       // Nur die Buchsprache und nur installierte Modelle — kein Download im Hintergrund, kein
       // stundenlanges Transkribieren in einer fremden Sprache.
       guard let locale = localeByTag[tag] ?? nil else {
@@ -280,11 +293,18 @@ final class PlayerTranscriptPrefetcher: ObservableObject {
       let ordered = Array(sources[currentIndex...]) + Array(sources[..<currentIndex])
       for source in ordered {
         if Task.isCancelled { return Self.log("run gen=\(generation) ended: cancelled") }
+        // Die Untertitel-Datei ersetzt die eigene Erkennung.
+        if covered.contains(source.trackIndex) {
+          preparedTracks += 1
+          continue
+        }
         // Laufender Track ab Abspielposition, alle anderen von vorn.
         let from =
           (startGlobal != nil && source.trackIndex == sources[currentIndex].trackIndex)
           ? max(0, (startGlobal ?? 0) - source.globalOffset)
           : 0
+        let wasComplete =
+          await PlayerTranscriptLibrary.nextGap(bookId: job.storageId, source: source, locale: locale, from: 0) == nil
         var completed = await prepare(
           bookId: job.storageId, source: source, locale: locale, from: from, generation: generation)
         // Beim laufenden Track danach auch den Anfang vor der Hörposition — sonst fehlt er bei
@@ -300,6 +320,8 @@ final class PlayerTranscriptPrefetcher: ObservableObject {
         // den es nicht gibt (abgebrochene oder fehlgeschlagene Tracks).
         if completed {
           preparedTracks += 1
+          // Schon vorher fertige Tracks hat der Abgleich oben behandelt.
+          if !wasComplete { await sharing.sync(job, locale: locale, finishedTrack: true) }
         } else {
           runLeftWorkPending = true
         }

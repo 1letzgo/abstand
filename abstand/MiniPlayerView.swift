@@ -118,7 +118,7 @@ private struct FullPlayerProgressTrack: View {
   var showsScrubThumb = false
   var trackHeight: CGFloat = FullPlayerProgressLayout.trackHeight
   var rowHeight: CGFloat = FullPlayerProgressLayout.rowHeight
-  var accessibilityLabelText = "Playback position"
+  var accessibilityLabelText = String(localized: "Playback position")
   var onSeek: ((Double) -> Void)?
 
   private var fraction: Double {
@@ -186,8 +186,8 @@ private struct FullPlayerProgressTrack: View {
 
   private var fullPlayerProgressAccessibilityValue: String {
     let pct = Int((fraction * 100).rounded())
-    guard !chapterMarkers.isEmpty else { return "\(pct) percent" }
-    return "\(pct) percent, \(chapterMarkers.count + 1) chapters"
+    guard !chapterMarkers.isEmpty else { return String(localized: "\(pct) percent") }
+    return String(localized: "\(pct) percent, \(chapterMarkers.count + 1) chapters")
   }
 }
 
@@ -310,7 +310,7 @@ private struct FullPlayerScrubberSection: View {
             value: chPos,
             total: chapter.duration,
             showsScrubThumb: isChapterScrubbing,
-            accessibilityLabelText: "Chapter position",
+            accessibilityLabelText: String(localized: "Chapter position"),
             // Spur zeigt kapitel-relative Zeit — VoiceOver-Schritte auf die globale Zeit umrechnen.
             onSeek: { player.seek(global: chapter.start + $0) }
           )
@@ -346,7 +346,7 @@ private struct FullPlayerScrubberSection: View {
   private var chapterCaption: String {
     let raw = currentChapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
     if !raw.isEmpty { return raw }
-    if currentChapterOrdinal > 0 { return "Chapter \(currentChapterOrdinal)" }
+    if currentChapterOrdinal > 0 { return String(localized: "Chapter \(currentChapterOrdinal)") }
     return String(localized: "Chapter", comment: "Player chapter progress label")
   }
 
@@ -430,7 +430,61 @@ private final class InlineRoutePickerView: AVRoutePickerView {
   override var intrinsicContentSize: CGSize { CGSize(width: 44, height: 44) }
 }
 
-private struct FullPlayerAirPlayButton: View {
+/// Steuerzeile: AirPlay-Auswahl des Systems; mit eingeschaltetem Chromecast eine eigene Auswahl für beides.
+private struct FullPlayerOutputControl: View {
+  @ObservedObject var cast: CastOutput
+  @EnvironmentObject private var model: AppModel
+  @Environment(\.themeAccent) private var themeAccent
+  @State private var showsOutputs = false
+
+  var body: some View {
+    if cast.isEnabled {
+      Button {
+        showsOutputs = true
+      } label: {
+        column(caption: cast.connected.map { Text($0.name) } ?? Text("Output", comment: "Player control label")) {
+          Image(systemName: cast.connected == nil ? "airplay.audio" : "tv.and.hifispeaker.fill")
+            .font(.title3)
+            .foregroundStyle(cast.connected == nil ? model.appearancePalette.textPrimary : themeAccent)
+        }
+      }
+      .accessibilityLabel(
+        cast.connected.map { String(localized: "Audio output, \($0.name)", comment: "Accessibility") }
+          ?? String(localized: "Audio output", comment: "Accessibility")
+      )
+      .sheet(isPresented: $showsOutputs) {
+        AudioOutputSheet(cast: cast)
+      }
+    } else {
+      column(caption: Text("AirPlay", comment: "Player control label")) {
+        FullPlayerAirPlayButton()
+          .frame(width: AppTheme.Layout.minTapTarget, height: AppTheme.Layout.minTapTarget)
+      }
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(String(localized: "AirPlay", comment: "Accessibility"))
+    }
+  }
+
+  private func column<Icon: View>(caption: Text, @ViewBuilder icon: () -> Icon) -> some View {
+    VStack(spacing: FullPlayerUtilityBarLayout.rowSpacing) {
+      icon()
+        .frame(
+          maxWidth: .infinity,
+          minHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
+          maxHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
+          alignment: .center
+        )
+      caption
+        .font(.caption2)
+        .lineLimit(1)
+        .foregroundStyle(model.appearancePalette.textSecondary)
+    }
+    .frame(maxWidth: .infinity)
+    .contentShape(Rectangle())
+  }
+}
+
+struct FullPlayerAirPlayButton: View {
   @Environment(\.themeAccent) private var themeAccent
 
   var body: some View {
@@ -483,7 +537,7 @@ private struct SleepTimerUtilityLabel: View {
           }
         } else if case .chapters(let n) = player.sleepTimerMode, n > 0 {
           Text(String(
-            localized: "\(n) ch\(n == 1 ? "" : "s")",
+            localized: "\(n) ch",
             comment: "Sleep timer chapter countdown label"
           ))
           .font(.subheadline.weight(.medium))
@@ -569,6 +623,7 @@ private struct FullPlayerUtilityBar: View, Equatable {
   let isDownloaded: Bool
   let isDownloading: Bool
   let isQueued: Bool
+  let isDownloadPaused: Bool
   let downloadProgressBucket: Int
   let isLoggedIn: Bool
   let isSleepTimerPanelActive: Bool
@@ -579,6 +634,8 @@ private struct FullPlayerUtilityBar: View, Equatable {
   let onOpenPlaybackRate: () -> Void
   let onOpenEqualizer: () -> Void
 
+  @State private var confirmRemoveDownload = false
+
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.playbackRate == rhs.playbackRate
       && lhs.eqPreset == rhs.eqPreset
@@ -586,6 +643,7 @@ private struct FullPlayerUtilityBar: View, Equatable {
       && lhs.isDownloaded == rhs.isDownloaded
       && lhs.isDownloading == rhs.isDownloading
       && lhs.isQueued == rhs.isQueued
+      && lhs.isDownloadPaused == rhs.isDownloadPaused
       && lhs.downloadProgressBucket == rhs.downloadProgressBucket
       && lhs.isLoggedIn == rhs.isLoggedIn
       && lhs.isSleepTimerPanelActive == rhs.isSleepTimerPanelActive
@@ -677,24 +735,7 @@ private struct FullPlayerUtilityBar: View, Equatable {
         onOpen: onOpenSleepTimer
       )
 
-      VStack(spacing: FullPlayerUtilityBarLayout.rowSpacing) {
-        FullPlayerAirPlayButton()
-          .frame(width: AppTheme.Layout.minTapTarget, height: AppTheme.Layout.minTapTarget)
-          .frame(
-            maxWidth: .infinity,
-            minHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
-            maxHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
-            alignment: .center
-          )
-          .accessibilityLabel(String(localized: "AirPlay", comment: "Accessibility"))
-        Text("AirPlay", comment: "Player control label")
-          .font(.caption2)
-          .foregroundStyle(model.appearancePalette.textSecondary)
-      }
-      .frame(maxWidth: .infinity)
-      .contentShape(Rectangle())
-      .accessibilityElement(children: .combine)
-      .accessibilityLabel(String(localized: "AirPlay", comment: "Accessibility"))
+      FullPlayerOutputControl(cast: model.player.cast)
 
       downloadControl
         .frame(maxWidth: .infinity)
@@ -705,93 +746,82 @@ private struct FullPlayerUtilityBar: View, Equatable {
 
   @ViewBuilder
   private var downloadControl: some View {
-    if offlineStorageId != nil {
-      if isDownloaded {
-        Button {
-          model.removeLocalDownloadForActivePlayback()
-        } label: {
-          VStack(spacing: FullPlayerUtilityBarLayout.rowSpacing) {
-            Image(systemName: "arrow.down.circle.fill")
-              .font(.title3)
-              .foregroundStyle(themeAccent)
-              .frame(
-                maxWidth: .infinity,
-                minHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
-                maxHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
-                alignment: .center
-              )
-            Text("Download", comment: "Player download control caption")
-              .font(.caption2)
-              .foregroundStyle(model.appearancePalette.textSecondary)
+    if let offlineStorageId {
+      Group {
+        if isDownloaded {
+          Button {
+            confirmRemoveDownload = true
+          } label: {
+            downloadControlLabel(String(localized: "Downloaded.caption", defaultValue: "Downloaded", comment: "Player download button caption, keep it very short")) {
+              Image(systemName: "arrow.down.circle.fill")
+                .foregroundStyle(themeAccent)
+            }
           }
-          .frame(maxWidth: .infinity)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!isLoggedIn)
-        .accessibilityLabel("Remove download")
-      } else if isDownloading {
-        VStack(spacing: FullPlayerUtilityBarLayout.rowSpacing) {
-          ProgressView(value: Double(downloadProgressBucket) / 20.0)
-            .tint(themeAccent)
-            .scaleEffect(x: 1, y: 0.9, anchor: .center)
-            .frame(
-              maxWidth: .infinity,
-              minHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
-              maxHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
-              alignment: .center
-            )
-          Text("Download", comment: "Player download control caption")
-            .font(.caption2)
-            .foregroundStyle(model.appearancePalette.textSecondary)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Download in progress")
-      } else if isQueued {
-        VStack(spacing: FullPlayerUtilityBarLayout.rowSpacing) {
-          Image(systemName: "circle.dashed")
-            .font(.title3)
-            .foregroundStyle(themeAccent)
-            .frame(
-              maxWidth: .infinity,
-              minHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
-              maxHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
-              alignment: .center
-            )
-          Text("Download", comment: "Player download control caption")
-            .font(.caption2)
-            .foregroundStyle(model.appearancePalette.textSecondary)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Queued")
-      } else {
-        Button {
-          model.startDownloadForActivePlayback()
-        } label: {
-          VStack(spacing: FullPlayerUtilityBarLayout.rowSpacing) {
-            Image(systemName: "arrow.down.circle")
-              .font(.title3)
-              .foregroundStyle(model.appearancePalette.textPrimary)
-              .frame(
-                maxWidth: .infinity,
-                minHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
-                maxHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
-                alignment: .center
-              )
-            Text("Download", comment: "Player download control caption")
-              .font(.caption2)
-              .foregroundStyle(model.appearancePalette.textSecondary)
+          .disabled(!isLoggedIn)
+          .accessibilityLabel("Remove download")
+        } else if isDownloading {
+          DownloadProgressMenu(storageId: offlineStorageId) {
+            downloadControlLabel(String(localized: "Download.caption", defaultValue: "Download", comment: "Player download button caption, keep it very short")) {
+              ProgressView(value: Double(downloadProgressBucket) / 20.0)
+                .tint(themeAccent)
+                .scaleEffect(x: 1, y: 0.9, anchor: .center)
+            }
           }
-          .frame(maxWidth: .infinity)
-          .contentShape(Rectangle())
+          .accessibilityLabel("Downloading")
+        } else if isQueued {
+          DownloadProgressMenu(storageId: offlineStorageId) {
+            downloadControlLabel(String(localized: "Queued.caption", defaultValue: "Queued", comment: "Player download button caption, keep it very short")) {
+              Image(systemName: "circle.dashed")
+                .foregroundStyle(themeAccent)
+            }
+          }
+          .accessibilityLabel("Queued")
+        } else if isDownloadPaused {
+          DownloadProgressMenu(storageId: offlineStorageId) {
+            downloadControlLabel(String(localized: "Paused")) {
+              Image(systemName: "pause.circle")
+                .foregroundStyle(themeAccent)
+            }
+          }
+          .accessibilityLabel("Download paused")
+        } else {
+          Button {
+            model.startDownloadForActivePlayback()
+          } label: {
+            downloadControlLabel(String(localized: "Download.caption", defaultValue: "Download", comment: "Player download button caption, keep it very short")) {
+              Image(systemName: "arrow.down.circle")
+                .foregroundStyle(model.appearancePalette.textPrimary)
+            }
+          }
+          .disabled(!isLoggedIn)
+          .accessibilityLabel("Download")
         }
-        .buttonStyle(.plain)
-        .disabled(!isLoggedIn)
-        .accessibilityLabel("Download")
+      }
+      .buttonStyle(.plain)
+      .removeDownloadAlert(isPresented: $confirmRemoveDownload) {
+        model.removeLocalDownloadForActivePlayback()
       }
     }
+  }
+
+  private func downloadControlLabel<Icon: View>(
+    _ caption: String, @ViewBuilder icon: () -> Icon
+  ) -> some View {
+    VStack(spacing: FullPlayerUtilityBarLayout.rowSpacing) {
+      icon()
+        .font(.title3)
+        .frame(
+          maxWidth: .infinity,
+          minHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
+          maxHeight: FullPlayerUtilityBarLayout.primaryRowHeight,
+          alignment: .center
+        )
+      Text(caption)
+        .font(.caption2)
+        .foregroundStyle(model.appearancePalette.textSecondary)
+    }
+    .frame(maxWidth: .infinity)
+    .contentShape(Rectangle())
   }
 }
 
@@ -813,6 +843,7 @@ struct FullPlayerChromeSnapshot: Equatable {
   let isDownloaded: Bool
   let isDownloading: Bool
   let isQueued: Bool
+  let isDownloadPaused: Bool
   let downloadProgressBucket: Int
   let isLoggedIn: Bool
   let sleepTimerModeSignature: Int
@@ -832,6 +863,7 @@ struct FullPlayerChromeSnapshot: Equatable {
     isDownloaded: false,
     isDownloading: false,
     isQueued: false,
+    isDownloadPaused: false,
     downloadProgressBucket: -1,
     isLoggedIn: false,
     sleepTimerModeSignature: 0
@@ -865,6 +897,7 @@ struct FullPlayerChromeSnapshot: Equatable {
       isDownloaded: sid.map { model.downloadedItemIds.contains($0) } ?? false,
       isDownloading: isDownloading,
       isQueued: isQueued,
+      isDownloadPaused: sid.map { model.pausedDownload(storageItemId: $0) != nil } ?? false,
       downloadProgressBucket: isDownloading ? Int(model.downloads.progress * 20) : -1,
       isLoggedIn: model.isLoggedIn,
       sleepTimerModeSignature: sleepSig
@@ -1051,6 +1084,9 @@ struct NowPlayingDetailView: View {
   @State private var chromeSnapshot = FullPlayerChromeSnapshot.empty
   @State private var activeBook: ABSBook?
   @State private var isTeleprompterActive = false
+  /// Gespiegelt wie `isTeleprompterActive`: Diese View beobachtet den Player nicht, ein direktes
+  /// Lesen aus dem Controller zeigte das Sheet erst beim nächsten zufälligen Neuzeichnen.
+  @State private var wordLookupSelection: PlayerTranscriptWordLookupSelection?
   @AppStorage(PlayerTeleprompterMetrics.fontSizeStorageKey) private var teleprompterFontSizeStorage: Double = 0
   @State private var coverPanel: FullPlayerCoverPanel = .artwork
   @State private var panelBookDetail: ABSBook?
@@ -1059,7 +1095,7 @@ struct NowPlayingDetailView: View {
   @State private var coverImageForTint: UIImage?
   @State private var cachedCoverAverageRGB: (r: Double, g: Double, b: Double)?
   @State private var didSeedCoverTintFromCache = false
-  /// EPUB zum Hörbuch liegt auf dem Gerät — Voraussetzung für „Jump to ebook position".
+  /// EPUB zum Hörbuch liegt auf dem Gerät — Voraussetzung für „Jump to eBook position".
   @State private var hasCachedEbook = false
 
   private var player: PlaybackController { model.player }
@@ -1151,7 +1187,9 @@ struct NowPlayingDetailView: View {
         }
       }
       .onChange(of: player.liveTranscription.errorMessage) { _, err in
-        if let err, !AbstandErrorFilter.isBenignCancellationMessage(err) {
+        // Die Karte zeigt den Fehler schon, samt „Try again“. Ein Hinweisfenster nur, wenn ein
+        // anderes Panel sie verdeckt — sonst stünde dieselbe Meldung doppelt da.
+        if coverPanel != .artwork, let err, !AbstandErrorFilter.isBenignCancellationMessage(err) {
           model.errorMessage = err
         }
       }
@@ -1173,11 +1211,12 @@ struct NowPlayingDetailView: View {
       }
       // Am stabilen Player-Root statt in der Teleprompter-View: die Translation-Session
       // crasht (fatalError), wenn ihre Anker-View verschwindet (Rotation, Card-Swap).
+      .onReceive(player.liveTranscription.$wordLookupSelection.receive(on: DispatchQueue.main)) {
+        wordLookupSelection = $0
+      }
       .sheet(
-        item: Binding(
-          get: { player.liveTranscription.wordLookupSelection },
-          set: { player.liveTranscription.wordLookupSelection = $0 }
-        )
+        item: $wordLookupSelection,
+        onDismiss: { player.liveTranscription.wordLookupSelection = nil }
       ) { selection in
         PlayerTranscriptWordLookupSheet(
           selection: selection,
@@ -1447,8 +1486,12 @@ struct NowPlayingDetailView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
   }
 
+  private var showsReadAlongButton: Bool {
+    player.liveTranscription.isReadAlongAvailable || player.currentSubtitleSource != nil
+  }
+
   private var showsFullPlayerPanelControls: Bool {
-    player.liveTranscription.isReadAlongAvailable
+    showsReadAlongButton
       || showsDescriptionButton
       || activeAudiobookBookmarkId != nil
       || showsChaptersButton
@@ -1697,18 +1740,19 @@ struct NowPlayingDetailView: View {
     case .artwork:
       EmptyView()
     case .description:
-      fullPlayerCoverPanelContent(title: "Description") {
+      fullPlayerCoverPanelContent(title: String(localized: "Description")) {
         BookDescriptionPanelView(text: resolvedBookDescriptionText(for: book))
       }
     case .chapters:
       if let chapterBook = panelChapterBook {
         fullPlayerCoverPanelContent(
-          title: "Chapters",
+          title: String(localized: "Chapters"),
           scrollTarget: currentChapterScrollTarget(in: chapterBook)
         ) {
           BookChapterListView(
             book: chapterBook,
-            progress: model.progressByItemId[chapterBook.id]
+            progress: model.progressByItemId[chapterBook.id],
+            position: player.playbackGlobalPosition()
           ) { chapter in
             Task {
               await model.play(book: chapterBook, resumeAtOverride: chapter.start, autoPlay: true)
@@ -1716,28 +1760,32 @@ struct NowPlayingDetailView: View {
           }
         }
       }
+    case .upNext:
+      fullPlayerControlCoverPanelContent(title: String(localized: "Up next")) {
+        UpNextPanel(store: model.upNext, player: player)
+      }
     case .sleepTimer:
-      fullPlayerControlCoverPanelContent(title: "Sleep Timer") {
+      fullPlayerControlCoverPanelContent(title: String(localized: "Sleep Timer")) {
         SleepTimerPanel(player: player)
       }
     case .playbackRate:
-      fullPlayerControlCoverPanelContent(title: "Tempo") {
+      fullPlayerControlCoverPanelContent(title: String(localized: "Tempo")) {
         PlaybackRatePanel(player: player)
       }
     case .equalizer:
-      fullPlayerControlCoverPanelContent(title: "Equalizer") {
+      fullPlayerControlCoverPanelContent(title: String(localized: "Equalizer")) {
         EqualizerPanel(player: player)
       }
     case .sessions:
-      fullPlayerCoverPanelContent(title: "Listening history") {
+      fullPlayerCoverPanelContent(title: String(localized: "Listening history")) {
         let isEpisode = model.podcastEpisodeForActivePlayback() != nil
         ListeningHistorySessionList(
           sessions: panelListeningSessions,
           isNetworkReachable: model.isNetworkReachable,
           emptyOnlineText: isEpisode
-            ? "No listening sessions recorded for this episode yet."
-            : "No listening sessions recorded for this book yet.",
-          emptyOfflineText: "No listening history cached yet.",
+            ? String(localized: "No listening sessions recorded for this episode yet.")
+            : String(localized: "No listening sessions recorded for this book yet."),
+          emptyOfflineText: String(localized: "No listening history cached yet."),
           onJumpToSessionStart: { session in
             Task {
               if let episode = model.podcastEpisodeForActivePlayback() {
@@ -1861,7 +1909,7 @@ struct NowPlayingDetailView: View {
   private func loadCoverPanelDataIfNeeded() async {
     guard let activeBook = player.activeBook else { return }
     switch coverPanel {
-    case .artwork, .bookmarks, .sleepTimer, .playbackRate, .equalizer:
+    case .artwork, .bookmarks, .upNext, .sleepTimer, .playbackRate, .equalizer:
       break
     case .description, .chapters:
       if panelBookDetail?.id != activeBook.id {
@@ -1920,7 +1968,7 @@ struct NowPlayingDetailView: View {
   private func fullPlayerPanelControlRow() -> some View {
     if showsFullPlayerPanelControls {
       let items = fullPlayerPanelControlKinds(
-        showsReadAlong: player.liveTranscription.isReadAlongAvailable
+        showsReadAlong: showsReadAlongButton
       )
       HStack(spacing: 0) {
         ForEach(Array(items.enumerated()), id: \.element.id) { index, kind in
@@ -1941,6 +1989,7 @@ struct NowPlayingDetailView: View {
     case description
     case bookmarkList
     case chapters
+    case upNext
     case sessions
     /// Lokale Zusammenfassung eines eigenständig transkribierten Fünf-Minuten-Fensters.
     case readAlong
@@ -1951,6 +2000,7 @@ struct NowPlayingDetailView: View {
       case .description: "description"
       case .bookmarkList: "bookmarkList"
       case .chapters: "chapters"
+      case .upNext: "upNext"
       case .sessions: "sessions"
       case .readAlong: "readAlong"
       }
@@ -1960,6 +2010,7 @@ struct NowPlayingDetailView: View {
   private func fullPlayerPanelControlKinds(showsReadAlong: Bool) -> [FullPlayerPanelControlKind] {
     var items: [FullPlayerPanelControlKind] = []
     if showsChaptersButton { items.append(.chapters) }
+    items.append(.upNext)
     if activeAudiobookBookmarkId != nil {
       items.append(.bookmarkList)
     }
@@ -1978,7 +2029,7 @@ struct NowPlayingDetailView: View {
       FullPlayerCoverOverlayButton(
         systemName: "doc.text",
         isActive: coverPanel == .description,
-        accessibilityLabel: coverPanel == .description ? "Hide description" : "Show description"
+        accessibilityLabel: coverPanel == .description ? String(localized: "Hide description") : String(localized: "Show description")
       ) {
         toggleCoverPanel(.description)
       }
@@ -1986,7 +2037,7 @@ struct NowPlayingDetailView: View {
       FullPlayerCoverOverlayButton(
         systemName: "text.book.closed",
         isActive: coverPanel == .bookmarks,
-        accessibilityLabel: coverPanel == .bookmarks ? "Hide bookmarks" : "Show bookmarks"
+        accessibilityLabel: coverPanel == .bookmarks ? String(localized: "Hide bookmarks") : String(localized: "Show bookmarks")
       ) {
         toggleCoverPanel(.bookmarks)
       }
@@ -1994,15 +2045,23 @@ struct NowPlayingDetailView: View {
       FullPlayerCoverOverlayButton(
         systemName: "list.bullet",
         isActive: coverPanel == .chapters,
-        accessibilityLabel: coverPanel == .chapters ? "Hide chapters" : "Show chapters"
+        accessibilityLabel: coverPanel == .chapters ? String(localized: "Hide chapters") : String(localized: "Show chapters")
       ) {
         toggleCoverPanel(.chapters)
+      }
+    case .upNext:
+      FullPlayerCoverOverlayButton(
+        systemName: "text.line.first.and.arrowtriangle.forward",
+        isActive: coverPanel == .upNext,
+        accessibilityLabel: coverPanel == .upNext ? String(localized: "Hide up next") : String(localized: "Show up next")
+      ) {
+        toggleCoverPanel(.upNext)
       }
     case .sessions:
       FullPlayerCoverOverlayButton(
         systemName: "clock.arrow.circlepath",
         isActive: coverPanel == .sessions,
-        accessibilityLabel: coverPanel == .sessions ? "Hide listening history" : "Show listening history"
+        accessibilityLabel: coverPanel == .sessions ? String(localized: "Hide listening history") : String(localized: "Show listening history")
       ) {
         toggleCoverPanel(.sessions)
       }
@@ -2114,6 +2173,7 @@ struct NowPlayingDetailView: View {
         .padding(.bottom, FullPlayerCoverOverlayMetrics.verticalInset)
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityLabel(String(localized: "Read along transcript", comment: "Accessibility"))
   }
 
@@ -2141,6 +2201,7 @@ struct NowPlayingDetailView: View {
       isDownloaded: chromeSnapshot.isDownloaded,
       isDownloading: chromeSnapshot.isDownloading,
       isQueued: chromeSnapshot.isQueued,
+      isDownloadPaused: chromeSnapshot.isDownloadPaused,
       downloadProgressBucket: chromeSnapshot.downloadProgressBucket,
       isLoggedIn: chromeSnapshot.isLoggedIn,
       isSleepTimerPanelActive: coverPanel == .sleepTimer,
@@ -2171,7 +2232,7 @@ struct NowPlayingDetailView: View {
   }
 }
 
-/// „Jump to ebook position": spielt ab der Stelle, an der man im eBook zuletzt gelesen hat
+/// „Jump to eBook position": spielt ab der Stelle, an der man im eBook zuletzt gelesen hat
 /// (Gegenstück zum Reader-Button „Audiobook position", Abgleich über `EbookNarrationSync`).
 private struct EbookPositionPanelButton: View {
   @EnvironmentObject private var model: AppModel
@@ -2184,7 +2245,7 @@ private struct EbookPositionPanelButton: View {
     let time = formatPlaybackTime(target.position)
     let place = target.chapterTitle.map { "\($0) · \(time)" } ?? time
     return String(
-      localized: "Playback continues at \(place), where you're reading in the ebook. Your current listening position will be replaced.",
+      localized: "Playback continues at \(place), where you're reading in the eBook. Your current listening position will be replaced.",
       comment: "Confirmation message")
   }
 
@@ -2195,7 +2256,7 @@ private struct EbookPositionPanelButton: View {
       isBusy: isBusy,
       // Gleiche Größe wie ± in derselben Zeile der Read-Along-Karte.
       compact: true,
-      accessibilityLabel: String(localized: "Jump to ebook position", comment: "Accessibility")
+      accessibilityLabel: String(localized: "Jump to eBook position", comment: "Accessibility")
     ) {
       guard !isBusy else { return }
       isBusy = true
@@ -2209,7 +2270,7 @@ private struct EbookPositionPanelButton: View {
     }
     // Mittiger Alert statt `.confirmationDialog` — der erscheint auf iOS 26 als kleines Popover am Button.
     .alert(
-      String(localized: "Jump to ebook position?", comment: "Confirmation title"),
+      String(localized: "Jump to eBook position?", comment: "Confirmation title"),
       isPresented: Binding(get: { pendingTarget != nil }, set: { if !$0 { pendingTarget = nil } }),
       presenting: pendingTarget
     ) { target in
@@ -2221,9 +2282,9 @@ private struct EbookPositionPanelButton: View {
       Text(confirmationMessage(for: target))
     }
     .accessibilityHint(
-      String(localized: "Plays from where you're reading in the ebook.", comment: "Accessibility"))
+      String(localized: "Plays from where you're reading in the eBook.", comment: "Accessibility"))
     .alert(
-      String(localized: "Can't jump to the ebook position", comment: "Alert title"),
+      String(localized: "Can't jump to the eBook position", comment: "Alert title"),
       isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })
     ) {
       Button(String(localized: "OK", comment: "Dismiss"), role: .cancel) {}
@@ -2244,7 +2305,7 @@ private struct ReadAlongPanelButton: View {
 
   var body: some View {
     let tx = player.liveTranscription
-    let isDownloadReady = player.isReadAlongDownloadReady
+    let isDownloadReady = player.canStartReadAlong
     FullPlayerCoverOverlayButton(
       systemName: "text.word.spacing",
       isActive: tx.isTeleprompterModeActive,
@@ -2268,10 +2329,8 @@ private struct ReadAlongPanelButton: View {
       }
       Task { @MainActor in
         defer { isHandlingTap = false }
+        // Ein Fehler steht danach auf der Karte (`showsReadAlongErrorCard`).
         await tx.toggle(player: player)
-        if let err = tx.errorMessage, !AbstandErrorFilter.isBenignCancellationMessage(err) {
-          model.errorMessage = err
-        }
       }
     }
     .opacity(isDownloadReady ? 1 : 0.45)
@@ -2361,6 +2420,7 @@ private enum FullPlayerCoverPanel: Equatable {
   case bookmarks
   case chapters
   case sessions
+  case upNext
   case sleepTimer
   case playbackRate
   case equalizer

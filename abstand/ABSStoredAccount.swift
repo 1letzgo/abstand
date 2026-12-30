@@ -22,6 +22,8 @@ struct ABSStoredAccount: Codable, Identifiable, Equatable {
   var primaryEbooksLibraryId: String? = nil
   /// Aktive eBook-Library-IDs (inkl. eBook-Primary); `nil` = noch nicht migriert.
   var activeEbooksLibraryIds: [String]? = nil
+  /// Zweite Adresse desselben Servers (zu Hause / unterwegs); `serverURL` bleibt die Identität.
+  var alternateServerURL: String? = nil
   var lastUsedAt: Date
 
   var id: String { accountKey }
@@ -40,7 +42,7 @@ struct ABSStoredAccount: Codable, Identifiable, Equatable {
 
   var displayUsername: String {
     let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
-    return name.isEmpty ? "Account" : name
+    return name.isEmpty ? String(localized: "Account") : name
   }
 }
 

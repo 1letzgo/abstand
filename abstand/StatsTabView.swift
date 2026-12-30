@@ -9,6 +9,13 @@ enum SettingsStatsCategory: String, CaseIterable, Identifiable {
 
   var id: String { rawValue }
 
+  var title: String {
+    switch self {
+    case .topListened: String(localized: "Top 10")
+    case .sessions: String(localized: "Sessions")
+    }
+  }
+
   var icon: String {
     switch self {
     case .topListened: return "list.star"
@@ -18,8 +25,8 @@ enum SettingsStatsCategory: String, CaseIterable, Identifiable {
 
   var subtitle: String {
     switch self {
-    case .topListened: return "Most listened titles"
-    case .sessions: return "Recent playback sessions"
+    case .topListened: return String(localized: "Most listened titles")
+    case .sessions: return String(localized: "Recent playback sessions")
     }
   }
 
@@ -65,7 +72,7 @@ private struct StatsContentSection<Content: View>: View {
 // MARK: - Shared stats layout
 
 private enum StatsLayout {
-  static let statsLocale = Locale(identifier: "en_US")
+  static let statsLocale = Locale.current
   static let statsCalendar: Calendar = {
     var cal = Calendar(identifier: .gregorian)
     cal.firstWeekday = 2 // Montag
@@ -126,11 +133,11 @@ struct StatsDetailScrollScreen<Content: View>: View {
           content(stats)
         } else if !model.isNetworkReachable {
           AbstandSectionEmptyState(
-            text: "No saved statistics. Connect to the server to load and cache your listening data.",
+            text: String(localized: "No saved statistics. Connect to the server to load and cache your listening data."),
             isStandalone: true
           )
         } else {
-          AbstandSectionEmptyState(text: "No statistics loaded.", isStandalone: true)
+          AbstandSectionEmptyState(text: String(localized: "No statistics loaded."), isStandalone: true)
         }
       }
     }
@@ -188,7 +195,7 @@ struct StatsLevelSectionView: View {
       model.listeningAchievementsSnapshot.achievements
     )
     let columns = StatsLayout.levelColumns(isRegularWidth: horizontalSizeClass == .regular)
-    return StatsContentSection(title: "Level", showsTitle: showsSectionTitle) {
+    return StatsContentSection(title: String(localized: "Level"), showsTitle: showsSectionTitle) {
       LazyVGrid(columns: columns, spacing: AppTheme.Layout.withinSectionSpacing) {
         ForEach(levelAchievements) { achievement in
           ListeningAchievementCard(achievement: achievement, compact: true)
@@ -203,7 +210,7 @@ struct StatsTimelineHubSectionView: View {
   var showsSectionTitle: Bool = true
 
   var body: some View {
-    StatsContentSection(title: "Timeline", showsTitle: showsSectionTitle) {
+    StatsContentSection(title: String(localized: "Timeline"), showsTitle: showsSectionTitle) {
       if model.listeningStatsLoading, model.listeningStats == nil {
         AbstandLoadingSpinner(verticalPadding: AppTheme.Layout.blockSpacing)
       } else if let stats = model.listeningStats {
@@ -226,10 +233,10 @@ struct StatsTopListenedSectionView: View {
   var body: some View {
     let topItems = Array(stats.itemsSortedByListeningTime.prefix(10))
     let columns = StatsLayout.detailListColumns(isRegularWidth: horizontalSizeClass == .regular)
-    return StatsContentSection(title: "Top 10", showsTitle: showsSectionTitle) {
+    return StatsContentSection(title: String(localized: "Top 10"), showsTitle: showsSectionTitle) {
       if topItems.isEmpty {
         AbstandSectionEmptyState(
-          text: "No listening history for individual titles yet.",
+          text: String(localized: "No listening history for individual titles yet."),
           isStandalone: true
         )
       } else {
@@ -256,9 +263,9 @@ struct StatsSessionsSectionView: View {
   var body: some View {
     let sessions = stats.recentSessions
     let columns = StatsLayout.detailListColumns(isRegularWidth: horizontalSizeClass == .regular)
-    return StatsContentSection(title: "Sessions", showsTitle: showsSectionTitle) {
+    return StatsContentSection(title: String(localized: "Sessions"), showsTitle: showsSectionTitle) {
       if sessions.isEmpty {
-        AbstandSectionEmptyState(text: "No listening sessions yet.", isStandalone: true)
+        AbstandSectionEmptyState(text: String(localized: "No listening sessions yet."), isStandalone: true)
       } else {
         LazyVGrid(columns: columns, spacing: AppTheme.Layout.withinSectionSpacing) {
           ForEach(sessions) { session in
@@ -455,7 +462,7 @@ private struct StatsTopListenedBookCard: View {
 private struct StatsRecentSessionCard: View {
   private static let sessionDateFormatter: DateFormatter = {
     let f = DateFormatter()
-    f.locale = Locale(identifier: "en_US")
+    f.locale = .current
     f.dateStyle = .medium
     f.timeStyle = .short
     return f

@@ -25,11 +25,11 @@ enum AudioEQPreset: String, CaseIterable, Identifiable {
 
   var label: String {
     switch self {
-    case .flat: return "Flat"
-    case .voiceFocus: return "Voice Focus"
-    case .bassBoost: return "Bass Boost"
-    case .trebleBoost: return "Treble Boost"
-    case .custom: return "Custom"
+    case .flat: return String(localized: "Flat")
+    case .voiceFocus: return String(localized: "Voice Focus")
+    case .bassBoost: return String(localized: "Bass Boost")
+    case .trebleBoost: return String(localized: "Treble Boost")
+    case .custom: return String(localized: "Custom")
     }
   }
 
@@ -223,6 +223,100 @@ struct AudioEQBiquadCoefficients {
   }
 }
 
+// MARK: - Lautstärke angleichen
+
+/// Laufender Zustand des Angleichers, alle Kanäle gemeinsam (das Stereobild bleibt stehen).
+nonisolated struct AudioLevelerState {
+  /// Mittlere Leistung der letzten Sekundenbruchteile.
+  var power: Double = 0
+  /// Aktueller Pegelausgleich in dB.
+  var gainDB: Double = 0
+  /// Dämpfung des Begrenzers, 1 = keine.
+  var limiter: Double = 1
+}
+
+/// Hebt leise Sprache an und nimmt laute zurück: langsamer Pegelausgleich auf einen Zielpegel,
+/// danach ein Begrenzer gegen Spitzen. Pausen und Rauschen werden nicht hochgezogen.
+nonisolated struct AudioLevelerSettings {
+  private static let targetDB: Double = -19
+  private static let maxBoostDB: Double = 12
+  private static let maxCutDB: Double = 10
+  /// Darunter ist es Pause oder Rauschen: Ausgleich stehen lassen.
+  private static let gateDB: Double = -48
+  private static let ceiling: Double = 0.89
+  /// Der Ausgleich wird blockweise gerechnet, der Verlauf dazwischen linear.
+  private static let blockFrames = 64
+
+  private let powerCoefficient: Double
+  private let boostStepDB: Double
+  private let cutStepDB: Double
+  private let limiterRelease: Double
+
+  init(sampleRate: Double) {
+    let rate = max(sampleRate, 8000)
+    let block = Double(Self.blockFrames) / rate
+    powerCoefficient = 1 - exp(-block / 0.4)
+    // Lauter darf es nur langsam werden (6 dB/s), leiser schnell (30 dB/s).
+    boostStepDB = 6 * block
+    cutStepDB = 30 * block
+    limiterRelease = 1 - exp(-1 / (0.12 * rate))
+  }
+
+  /// Keine Allokation, kein Lock: läuft im Render-Callback.
+  func process(
+    buffers: UnsafeMutableAudioBufferListPointer, channelCount: Int, frames: Int,
+    state: inout AudioLevelerState
+  ) {
+    guard channelCount > 0 else { return }
+    var start = 0
+    while start < frames {
+      let count = min(Self.blockFrames, frames - start)
+      var sum = 0.0
+      for channel in 0..<channelCount {
+        guard let data = buffers[channel].mData?.assumingMemoryBound(to: Float.self) else { continue }
+        for frame in start..<(start + count) {
+          let value = Double(data[frame])
+          sum += value * value
+        }
+      }
+      let power = sum / Double(count * channelCount)
+      state.power += (power - state.power) * powerCoefficient
+      let levelDB = 10 * log10(max(state.power, 1e-10))
+      let previousGain = pow(10, state.gainDB / 20)
+      if levelDB > Self.gateDB {
+        let wanted = min(max(Self.targetDB - levelDB, -Self.maxCutDB), Self.maxBoostDB)
+        let change = min(max(wanted - state.gainDB, -cutStepDB), boostStepDB)
+        state.gainDB += change
+      }
+      let gain = pow(10, state.gainDB / 20)
+      let slope = (gain - previousGain) / Double(count)
+      for offset in 0..<count {
+        let frame = start + offset
+        let current = previousGain + slope * Double(offset + 1)
+        var peak = 0.0
+        for channel in 0..<channelCount {
+          guard let data = buffers[channel].mData?.assumingMemoryBound(to: Float.self) else { continue }
+          peak = max(peak, abs(Double(data[frame])) * current)
+        }
+        let allowed = peak > Self.ceiling ? Self.ceiling / peak : 1
+        if allowed < state.limiter {
+          state.limiter = allowed
+        } else {
+          state.limiter += (1 - state.limiter) * limiterRelease
+          // Beim Lösen nie über die Grenze.
+          if state.limiter > allowed { state.limiter = allowed }
+        }
+        let factor = Float(current * state.limiter)
+        for channel in 0..<channelCount {
+          guard let data = buffers[channel].mData?.assumingMemoryBound(to: Float.self) else { continue }
+          data[frame] *= factor
+        }
+      }
+      start += count
+    }
+  }
+}
+
 // MARK: - DSP-Prozessor
 
 /// Biquad-Kaskade pro Kanal mit Zustandsspeicher (Direct-Form-II transposed).
@@ -240,8 +334,11 @@ final class AudioEQProcessor {
     let states: UnsafeMutablePointer<StageState>
     let stageCount: Int
     let channelCount: Int
+    /// Lautstärke angleichen; `nil` = aus.
+    let leveler: AudioLevelerSettings?
 
-    init(coefficients: [AudioEQBiquadCoefficients], channelCount: Int) {
+    init(coefficients: [AudioEQBiquadCoefficients], channelCount: Int, leveler: AudioLevelerSettings? = nil) {
+      self.leveler = leveler
       self.coefficients = coefficients
       self.stageCount = coefficients.count
       self.channelCount = channelCount
@@ -282,6 +379,8 @@ final class AudioEQProcessor {
   /// (nur der Render-Thread ersetzt `active`, und er aktualisiert diesen Zeiger im selben Schritt),
   /// das Objekt lebt also mindestens so lange wie dieser Zeiger gilt.
   private var lastRendered: Unmanaged<Configuration>
+  /// Nur der Render-Thread liest und schreibt.
+  private var levelerState = AudioLevelerState()
 
   init() {
     let initial = Configuration(coefficients: [], channelCount: 2)
@@ -292,9 +391,12 @@ final class AudioEQProcessor {
   /// Konfiguriert die Filterkette neu. Aufrufbar vom Main-Thread oder aus `prepare` (Audio-Pipeline,
   /// nicht der Render-Callback). Legt die neue Konfiguration nur bereit — übernommen wird sie im
   /// nächsten `process`. Freigaben (abgelöste bzw. nie übernommene Konfiguration) passieren hier.
-  func configure(filters: [AudioEQBiquadFilter], sampleRate: Double, channelCount: Int) {
+  func configure(
+    filters: [AudioEQBiquadFilter], sampleRate: Double, channelCount: Int, leveling: Bool = false
+  ) {
     let coeffs = filters.map { AudioEQBiquadCoefficients.compute(filter: $0, sampleRate: sampleRate) }
-    let newConfig = Configuration(coefficients: coeffs, channelCount: max(1, channelCount))
+    let newConfig = Configuration(coefficients: coeffs, channelCount: max(1, channelCount),
+      leveler: leveling ? AudioLevelerSettings(sampleRate: sampleRate) : nil)
     let garbage = swapState.withLockUnchecked { state -> (Configuration?, Configuration?) in
       let dropped = (state.retired, state.pending)
       state.retired = nil
@@ -322,10 +424,21 @@ final class AudioEQProcessor {
     // Unretained lesen: kein Release auf dem Audio-Thread; das Objekt hält `swapState.active`.
     let config = lastRendered.takeUnretainedValue()
     let stages = config.stageCount
-    guard stages > 0 else { return }
+    guard stages > 0 || config.leveler != nil else {
+      levelerState = AudioLevelerState()
+      return
+    }
     let frames = Int(frameCount)
     guard frames > 0 else { return }
     let channelCount = min(buffers.count, config.channelCount)
+    defer {
+      if let leveler = config.leveler {
+        leveler.process(buffers: buffers, channelCount: channelCount, frames: frames, state: &levelerState)
+      } else {
+        levelerState = AudioLevelerState()
+      }
+    }
+    guard stages > 0 else { return }
 
     for ch in 0..<channelCount {
       guard let data = buffers[ch].mData else { continue }
@@ -370,8 +483,12 @@ final class AudioEQTapContext {
   /// Letzte bekannte Kanalzahl aus `prepare`/`process`. Für Live-Reconfigure gebraucht.
   private var lastChannelCount: Int = 2
 
-  init(processor: AudioEQProcessor, filters: [AudioEQBiquadFilter]) {
+  /// Nur Main schreibt, `prepare` liest: wie die Filter hinter dem Lock.
+  private let leveling: OSAllocatedUnfairLock<Bool>
+
+  init(processor: AudioEQProcessor, filters: [AudioEQBiquadFilter], leveling: Bool) {
     self.processor = processor
+    self.leveling = OSAllocatedUnfairLock(initialState: leveling)
     self.filters = OSAllocatedUnfairLock(initialState: filters)
   }
 
@@ -380,14 +497,21 @@ final class AudioEQTapContext {
     lastSampleRate = processingFormat.pointee.mSampleRate
     lastChannelCount = Int(processingFormat.pointee.mChannelsPerFrame)
     processor.configure(
-      filters: filters.withLock { $0 }, sampleRate: lastSampleRate, channelCount: lastChannelCount)
+      filters: filters.withLock { $0 }, sampleRate: lastSampleRate, channelCount: lastChannelCount,
+      leveling: leveling.withLock { $0 })
+  }
+
+  func setLeveling(_ enabled: Bool) {
+    leveling.withLock { $0 = enabled }
+    reconfigure(filters: filters.withLock { $0 })
   }
 
   /// Live-Wechsel — nur Filterkoeffizienten tauschen; übernommen im nächsten Render-Callback.
   func reconfigure(filters newFilters: [AudioEQBiquadFilter]) {
     filters.withLock { $0 = newFilters }
     processor.configure(
-      filters: newFilters, sampleRate: lastSampleRate, channelCount: lastChannelCount)
+      filters: newFilters, sampleRate: lastSampleRate, channelCount: lastChannelCount,
+      leveling: leveling.withLock { $0 })
   }
 }
 
